@@ -30,10 +30,10 @@ pub(crate) fn extract_ffmpeg_version(source: &str) -> String {
         let Some(value) = quoted_value(rest) else {
             continue;
         };
-        if !is_x_y_z(&value) {
+        if !is_release_version(&value) {
             panic!(
                 "unsupported ffmpeg version {value:?} in scripts/fetch_sidecars.py; \
-                 expected a full x.y.z release like 9.0.1"
+                 expected a release like 9.0.1 or 9.1"
             );
         }
         return value;
@@ -49,9 +49,11 @@ fn quoted_value(s: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
-fn is_x_y_z(value: &str) -> bool {
+/// FFmpeg's initial branch releases carry no patch number (the 9.1 tag is
+/// just "9.1"), so a pin is x.y or x.y.z.
+fn is_release_version(value: &str) -> bool {
     let parts: Vec<&str> = value.split('.').collect();
-    parts.len() == 3
+    (2..=3).contains(&parts.len())
         && parts
             .iter()
             .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
