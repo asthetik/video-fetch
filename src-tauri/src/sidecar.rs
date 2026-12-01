@@ -142,10 +142,26 @@ fn digest_gate(expected: bool, verdict: Option<Result<(), String>>) -> Result<()
 
 fn digest_file(path: &std::path::Path) -> Result<String, String> {
     use sha2::Digest;
+    use std::io::Read;
     let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).map_err(|e| e.to_string())?;
-    Ok(format!("{:x}", hasher.finalize()))
+    // sha2 0.11 dropped the io::Write impl on hashers and LowerHex on the
+    // output array: feed chunks through update and hex-encode by hand.
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buf).map_err(|e| e.to_string())?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        write!(hex, "{byte:02x}").map_err(|e| e.to_string())?;
+    }
+    Ok(hex)
 }
 
 fn verdicts() -> std::sync::MutexGuard<
