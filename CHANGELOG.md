@@ -19,7 +19,7 @@
 - 架构：resolve 编排层抽出平台接口——当前仍是单一的 B 站实现，编排器可用测试替身驱动，解析流程的关键不变量（请求新旧门控、事件序列、缓存命中短路）首次可以在无网络、无窗口的环境下逐条钉测；对外行为零变化。
 - 测试基建：`types.ts` 与 Rust 线格式以 golden fixture 双端钉死（字段增删改名即刻红灯，覆盖 camelCase 命令族与枚举值集）；修复过期边界钉测跨时钟秒沿的偶发失败（改为固定时钟确定性钉测）；sidecar 上游检查器的网络层补上离线测试。
 - 随包 ffmpeg 升至 9.1 系：Linux/Windows 为 BtbN autobuild 2026-11-30 快照（n9.1-7-gb19b76de55），macOS 为 martin-riedl 9.1 构建——上游已停建 9.0 分支，本次为分支跟进升级；随包产物经摘要重验。yt-dlp 维持 2026.11.23（上游最新）。
-- 依赖例行更新：后端 sha2 升至 0.11（摘要校验适配其新接口，NIST 已知向量钉测保证输出逐字节不变）并例行刷新 cargo 锁内依赖；前端例行升级 @tauri-apps api 与 cli 至 2.13、lucide-react、vite、@types/react。
+- 依赖例行更新：后端 sha2 升至 0.11（摘要校验适配其新接口，NIST 已知向量钉测保证输出逐字节不变）、tauri 全家升至 2.13（Rust 最低版本随之升至 1.92）并例行刷新 cargo 锁内依赖；前端例行升级 @tauri-apps api 与 cli 至 2.13、lucide-react、vite、@types/react。
 
 ## [0.4.6] - 2026-11-25
 
