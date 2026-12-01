@@ -34,9 +34,9 @@ Video Fetch（影取）在发版包中捆绑以下独立可执行文件与字体
 
 | 常量 | 当前取值 |
 |------|---------|
-| `FFMPEG_VERSION` | `9.0.2` |
-| `FFMPEG_BTBN_TAG` | `autobuild-2026-11-24-12-41` |
-| `FFMPEG_MACOS_BUILD` | `1789931890_9.0.2` |
+| `FFMPEG_VERSION` | `9.1` |
+| `FFMPEG_BTBN_TAG` | `autobuild-2026-11-30-12-45` |
+| `FFMPEG_MACOS_BUILD` | `1795207104_9.1` |
 | `FFMPEG_MACOS_SIGNER` | `Martin Riedl` |
 | `FFMPEG_MACOS_TEAM_ID` | `KU3N25YGLU` |
 

@@ -540,8 +540,13 @@ class TestFfmpegBranch(unittest.TestCase):
     def test_derives_major_minor(self) -> None:
         self.assertEqual(ffmpeg_branch("9.0.1"), "9.0")
 
+    def test_a_patchless_branch_release_is_its_own_branch(self) -> None:
+        # FFmpeg's initial branch releases carry no patch number (the 9.1
+        # tag is just "9.1").
+        self.assertEqual(ffmpeg_branch("9.1"), "9.1")
+
     def test_unsupported_shapes_die(self) -> None:
-        for raw in ("9", "9.0", "9.0.1.1", "9.0.x", "x.y.z"):
+        for raw in ("9", "9.0.1.1", "9.0.x", "x.y.z"):
             with self.subTest(raw=raw):
                 with self.assertRaises(SystemExit):
                     ffmpeg_branch(raw)
@@ -562,7 +567,7 @@ class TestFfmpegUrl(unittest.TestCase):
         u = ffmpeg_download_url("Linux", "x86_64")
         assert u is not None
         self.assertRegex(
-            u, rf"/ffmpeg-n{self.branch()}\..+-linux64-gpl-{self.branch()}\.tar\.xz$"
+            u, rf"/ffmpeg-n{self.branch()}(?:\.\d+)?-\d+-g[0-9a-f]+-linux64-gpl-{self.branch()}\.tar\.xz$"
         )
 
     def test_linux_arm64(self) -> None:
@@ -570,21 +575,21 @@ class TestFfmpegUrl(unittest.TestCase):
         assert u is not None
         self.assertRegex(
             u,
-            rf"/ffmpeg-n{self.branch()}\..+-linuxarm64-gpl-{self.branch()}\.tar\.xz$",
+            rf"/ffmpeg-n{self.branch()}(?:\.\d+)?-\d+-g[0-9a-f]+-linuxarm64-gpl-{self.branch()}\.tar\.xz$",
         )
 
     def test_windows_x64(self) -> None:
         u = ffmpeg_download_url("Windows", "x86_64")
         assert u is not None
         self.assertRegex(
-            u, rf"/ffmpeg-n{self.branch()}\..+-win64-gpl-{self.branch()}\.zip$"
+            u, rf"/ffmpeg-n{self.branch()}(?:\.\d+)?-\d+-g[0-9a-f]+-win64-gpl-{self.branch()}\.zip$"
         )
 
     def test_windows_arm64(self) -> None:
         u = ffmpeg_download_url("Windows", "arm64")
         assert u is not None
         self.assertRegex(
-            u, rf"/ffmpeg-n{self.branch()}\..+-winarm64-gpl-{self.branch()}\.zip$"
+            u, rf"/ffmpeg-n{self.branch()}(?:\.\d+)?-\d+-g[0-9a-f]+-winarm64-gpl-{self.branch()}\.zip$"
         )
 
     def test_urls_use_the_pinned_snapshot_tag(self) -> None:
@@ -601,7 +606,7 @@ class TestFfmpegUrl(unittest.TestCase):
                 self.assertNotIn("/download/latest/", u)
 
     def test_ffmpeg_version_shape(self) -> None:
-        self.assertRegex(FFMPEG_VERSION, r"^\d+\.\d+\.\d+$")
+        self.assertRegex(FFMPEG_VERSION, r"^\d+\.\d+(\.\d+)?$")
 
 
 class TestThirdPartySync(TmpDirTestCase):
@@ -1026,9 +1031,10 @@ class TestPinKeyFromUrl(unittest.TestCase):
     def test_ffmpeg_btbn_uses_pinned_asset_basename(self) -> None:
         u = ffmpeg_download_url("Linux", "x86_64")
         assert u is not None
+        branch = ffmpeg_branch(FFMPEG_VERSION).replace(".", "\\.")
         self.assertRegex(
             pin_key_from_url(u),
-            r"^ffmpeg-n9\.0\.\S+-(linux64|linuxarm64|win64|winarm64)-gpl-9\.0\.(tar\.xz|zip)$",
+            rf"^ffmpeg-n{branch}(?:\.\d+)?-\d+-g[0-9a-f]+-(linux64|linuxarm64|win64|winarm64)-gpl-{branch}\.(tar\.xz|zip)$",
         )
         self.assertIn(FFMPEG_BTBN_TAG, u)
 

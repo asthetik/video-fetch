@@ -2345,7 +2345,12 @@ mod engine_version_tests {
 
         let ffmpeg = env!("SIDECAR_FFMPEG_VERSION");
         let parts: Vec<&str> = ffmpeg.split('.').collect();
-        assert_eq!(parts.len(), 3, "ffmpeg version {ffmpeg:?}");
+        // x.y or x.y.z: FFmpeg's initial branch releases carry no patch
+        // number (the 9.1 tag is just "9.1").
+        assert!(
+            parts.len() == 2 || parts.len() == 3,
+            "ffmpeg version {ffmpeg:?}"
+        );
         assert!(
             parts
                 .iter()

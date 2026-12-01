@@ -88,7 +88,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 YTDLP_DOWNLOAD_BASE = "https://github.com/yt-dlp/yt-dlp/releases/download"
-FFMPEG_BTBN_TAG = "autobuild-2026-11-24-12-41"
+FFMPEG_BTBN_TAG = "autobuild-2026-11-30-12-45"
 FFMPEG_BTBN_BASE = (
     "https://github.com/BtbN/FFmpeg-Builds/releases/download/" + FFMPEG_BTBN_TAG
 )
@@ -96,7 +96,7 @@ FFMPEG_MACOS_BASE = "https://ffmpeg.martin-riedl.de/download/macos/arm64"
 # Immutable build id (timestamp_version) in the path. Never the
 # /redirect/latest/... endpoint: it floats to whatever upstream published
 # last, which would silently invalidate the pinned digest.
-FFMPEG_MACOS_BUILD = "1789931890_9.0.2"
+FFMPEG_MACOS_BUILD = "1795207104_9.1"
 FFMPEG_MACOS_SIGNER = "Martin Riedl"
 FFMPEG_MACOS_TEAM_ID = "KU3N25YGLU"
 
@@ -112,7 +112,7 @@ HTTP_TIMEOUT_SECONDS = 60
 # snapshot's matching release-branch builds (n<x.y>); macOS uses the
 # martin-riedl arm64 build pinned as FFMPEG_MACOS_BUILD. Bumped manually —
 # see the module docstring.
-FFMPEG_VERSION = "9.0.2"
+FFMPEG_VERSION = "9.1"
 
 REQUIREMENTS_FILE = Path(__file__).resolve().parent / "requirements-sidecars.txt"
 PINS_FILE = Path(__file__).resolve().parent / "sidecar_pins.json"
@@ -691,10 +691,12 @@ def ytdlp_pin_key(artifact: str, version: str) -> str:
 
 
 def ffmpeg_branch(version: str = FFMPEG_VERSION) -> str:
-    """Release branch of an x.y.z version (9.0.1 -> 9.0), as used by BtbN."""
+    """Release branch of an x.y[.z] version (9.0.1 -> 9.0, 9.1 -> 9.1), as
+    used by BtbN. FFmpeg's initial branch releases carry no patch number
+    (the 9.1 tag is just "9.1"), so both shapes name a release."""
     parts = version.split(".")
-    if len(parts) != 3 or any(not p.isdigit() for p in parts):
-        die(f"FFMPEG_VERSION {version!r} must be a full x.y.z release like 9.0.1")
+    if len(parts) not in (2, 3) or any(not p.isdigit() for p in parts):
+        die(f"FFMPEG_VERSION {version!r} must be a release like 9.0.1 or 9.1")
     return ".".join(parts[:2])
 
 
