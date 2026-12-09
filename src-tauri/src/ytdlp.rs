@@ -1145,12 +1145,30 @@ pub(crate) fn has_fragment_infix(name: &str) -> bool {
         let digits = after.bytes().take_while(|b| b.is_ascii_digit()).count();
         if digits > 0
             && let Some(ext) = after[digits..].strip_prefix('.')
-            && !ext.is_empty()
-            && !ext.contains('.')
         {
-            return true;
+            // yt-dlp's concurrent-fragment temp keeps the stream name and
+            // appends `.part-Frag<N>` (`clip.f256.mp4.part-Frag6`); the
+            // fragment identity sits in the `.f<digits>.` infix before that
+            // tail, so strip it before the plain-extension test. Without
+            // this, a `-Frag` temp walked past every fragment guard: the
+            // `.part` suffix test misses it too (soak delivered one as the
+            // finished product).
+            let ext = ext.split_once(".part-Frag").map_or(ext, |(head, _)| head);
+            if !ext.is_empty() && !ext.contains('.') {
+                return true;
+            }
         }
         rest = after;
+    }
+    // A fragment temp whose target carries no `.f<digits>.` infix (a single
+    // stream, or a `/best`-style fallback) still writes the concurrent-
+    // fragment tail directly: `Title.mp4.part-Frag3`. The loop above can
+    // never see it, so match the tail itself — one check here covers every
+    // consumer of this predicate (product finder, unmerged verdict, coexist
+    // guard). The digits requirement keeps a title that merely embeds
+    // `.part-Frag` mid-name (`Foo.part-Frag6.mp4`) a product.
+    if let Some((_, frag)) = name.rsplit_once(".part-Frag") {
+        return !frag.is_empty() && frag.bytes().all(|b| b.is_ascii_digit());
     }
     false
 }
@@ -2204,6 +2222,15 @@ mod tests {
         assert!(!has_fragment_infix("clip.f.mp4"));
         assert!(!has_fragment_infix("clip.f1a.mp4"));
         assert!(!has_fragment_infix("clip.f30016.backup.mp4"));
+        // Concurrent-fragment temps: the `.f<digits>.` infix sits before the
+        // `.part-Frag<N>` tail.
+        assert!(has_fragment_infix("clip.f256.mp4.part-Frag6"));
+        assert!(has_fragment_infix("标题.f30280.m4a.part-Frag12"));
+        // ...and without an infix at all (a single stream / best fallback
+        // target): the tail alone marks it a fragment.
+        assert!(has_fragment_infix("Title.mp4.part-Frag3"));
+        // A title that merely embeds the token mid-name stays a product.
+        assert!(!has_fragment_infix("Foo.part-Frag6.mp4"));
     }
 
     #[test]

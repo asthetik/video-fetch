@@ -164,9 +164,14 @@ fn find_work_product_pass(work: &Path, media_only: bool) -> Option<PathBuf> {
             // never a product: an early pause leaves only `<stream>.part` +
             // `<stream>.ytdl`, and relocating the sidecar delivered a 50-byte
             // JSON as the finished download (pause→resume bug).
+            // `.f<digits>.` names are stream fragments by construction; the
+            // concurrent-fragment temp shape ends with `-FragN`, so the
+            // `.part` suffix test alone misses it (a leaked runner delivered
+            // one as the product — soak's "duplicate products").
             if !name.ends_with(".part")
                 && !name.ends_with(".ytdl")
                 && !is_merge_temp
+                && !crate::ytdlp::has_fragment_infix(&name)
                 // A candidate that vanished or turned unreadable between
             // is_file() and metadata() is skipped, not fatal: aborting the
             // whole pass here would strand a finished product (the same skip
@@ -679,6 +684,45 @@ mod tests {
         fs::write(work.join("clip.mp4.part"), b"x").unwrap();
         fs::write(work.join("clip.mp4"), b"video").unwrap();
         assert_eq!(find_work_product(&work), Some(work.join("clip.mp4")));
+    }
+
+    /// Concurrent-fragment temp files end with `-FragN`, not `.part`, so the
+    /// old suffix exclusion let `find_work_product` hand a mid-flight
+    /// fragment to the completion fallback — which delivered it to the save
+    /// dir as the finished download (soak's "duplicate products": a
+    /// `.part-Frag6` stranded beside the real product after a leaked runner
+    /// finished a crashed run). Fragment-shaped names (`.f<digits>.`) are
+    /// never products, in either pass.
+    #[test]
+    fn find_work_product_never_returns_a_mid_flight_fragment() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("job-1");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("clip.f256.mp4.part-Frag6"), b"frag").unwrap();
+        assert_eq!(
+            find_work_product(&work),
+            None,
+            "a lone concurrent-fragment temp must not be returned as the product"
+        );
+
+        // The real merged product wins over any coexisting fragment (a
+        // keep-fragments config leaves them behind).
+        fs::write(work.join("clip.mp4"), b"video").unwrap();
+        assert_eq!(find_work_product(&work), Some(work.join("clip.mp4")));
+
+        // A fragment temp without the `.f<digits>.` infix (single-stream /
+        // best fallback target) is excluded on its own too, and the coexist
+        // guard reports it beside a product.
+        std::fs::remove_dir_all(&work).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("Title.mp4.part-Frag3"), b"frag").unwrap();
+        assert_eq!(find_work_product(&work), None);
+        fs::write(work.join("Title.mp4"), b"video").unwrap();
+        assert_eq!(find_work_product(&work), Some(work.join("Title.mp4")));
+        assert!(
+            has_fragment_leftovers(&work),
+            "the coexisting Frag temp must keep the recovery guard refusing"
+        );
     }
 
     #[test]
