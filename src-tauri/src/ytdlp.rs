@@ -1160,6 +1160,16 @@ pub(crate) fn has_fragment_infix(name: &str) -> bool {
         }
         rest = after;
     }
+    // A fragment temp whose target carries no `.f<digits>.` infix (a single
+    // stream, or a `/best`-style fallback) still writes the concurrent-
+    // fragment tail directly: `Title.mp4.part-Frag3`. The loop above can
+    // never see it, so match the tail itself — one check here covers every
+    // consumer of this predicate (product finder, unmerged verdict, coexist
+    // guard). The digits requirement keeps a title that merely embeds
+    // `.part-Frag` mid-name (`Foo.part-Frag6.mp4`) a product.
+    if let Some((_, frag)) = name.rsplit_once(".part-Frag") {
+        return !frag.is_empty() && frag.bytes().all(|b| b.is_ascii_digit());
+    }
     false
 }
 
@@ -2216,6 +2226,11 @@ mod tests {
         // `.part-Frag<N>` tail.
         assert!(has_fragment_infix("clip.f256.mp4.part-Frag6"));
         assert!(has_fragment_infix("标题.f30280.m4a.part-Frag12"));
+        // ...and without an infix at all (a single stream / best fallback
+        // target): the tail alone marks it a fragment.
+        assert!(has_fragment_infix("Title.mp4.part-Frag3"));
+        // A title that merely embeds the token mid-name stays a product.
+        assert!(!has_fragment_infix("Foo.part-Frag6.mp4"));
     }
 
     #[test]

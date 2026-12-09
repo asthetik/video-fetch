@@ -709,6 +709,20 @@ mod tests {
         // keep-fragments config leaves them behind).
         fs::write(work.join("clip.mp4"), b"video").unwrap();
         assert_eq!(find_work_product(&work), Some(work.join("clip.mp4")));
+
+        // A fragment temp without the `.f<digits>.` infix (single-stream /
+        // best fallback target) is excluded on its own too, and the coexist
+        // guard reports it beside a product.
+        std::fs::remove_dir_all(&work).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("Title.mp4.part-Frag3"), b"frag").unwrap();
+        assert_eq!(find_work_product(&work), None);
+        fs::write(work.join("Title.mp4"), b"video").unwrap();
+        assert_eq!(find_work_product(&work), Some(work.join("Title.mp4")));
+        assert!(
+            has_fragment_leftovers(&work),
+            "the coexisting Frag temp must keep the recovery guard refusing"
+        );
     }
 
     #[test]

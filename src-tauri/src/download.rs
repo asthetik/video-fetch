@@ -1930,6 +1930,10 @@ fn exact_output_path_record(dest: &Path) -> Option<Vec<u8>> {
 
 /// Prefer the path yt-dlp reported when it exists; otherwise scan the work dir.
 /// Needed because `--print after_move:filepath` can be garbled on Windows locales.
+/// The reported path is returned unvetted by design: the completion path
+/// applies `looks_unmerged` to it before this call, so a reported fragment is
+/// already refused there. Only the fallback needs its own guard, and
+/// `find_work_product` never returns fragment-shaped names (see its pass).
 fn resolve_work_product(work: &Path, reported: &Path) -> Option<PathBuf> {
     if reported.is_file() {
         return Some(reported.to_path_buf());
