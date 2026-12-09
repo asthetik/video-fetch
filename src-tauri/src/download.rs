@@ -3,7 +3,7 @@ use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -405,6 +405,12 @@ pub struct DownloadManager {
     /// the maintenance thread holds it while sweeping, `spawn_runner` takes
     /// it before spilling any runner, so no runner races the sweep.
     startup_maintenance: Arc<std::sync::Mutex<()>>,
+    /// Set once by `shutdown_for_exit`, before the aborts and kills: a
+    /// runner that still wakes (a freed permit can reach an aborted task
+    /// before its cancellation lands — the exit-teardown flake) must find
+    /// this flag and retire instead of starting a download the exit path
+    /// has no teardown left to stop.
+    abandoned: Arc<AtomicBool>,
 }
 
 /// Structured outcome of one enqueue attempt. The single-video command maps
@@ -467,6 +473,7 @@ impl DownloadManager {
             runner_tokens: Arc::new(Mutex::new(HashMap::new())),
             next_token: Arc::new(AtomicU64::new(0)),
             startup_maintenance: Arc::new(std::sync::Mutex::new(())),
+            abandoned: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -955,6 +962,10 @@ impl DownloadManager {
     /// process tree does not: a crash leaves yt-dlp alive, this teardown kills
     /// it.)
     pub fn shutdown_for_exit(&self) {
+        // Before the aborts and kills: abort delivery is asynchronous, and
+        // the kill below frees permits that reach parked runners before
+        // their own abort does. The flag is what makes those wakes inert.
+        self.abandoned.store(true, Ordering::SeqCst);
         self.abort_runners();
         self.kill_all_children();
     }
@@ -1312,6 +1323,13 @@ impl DownloadManager {
             Ok(permit) => RunnerPermit::new(permit, &self.concurrency),
             Err(_) => return,
         };
+
+        // A wake delivered after the exit teardown (the kill's freed permit
+        // can beat the abort's cancellation) must not start anything: the
+        // process is going away and no teardown is left to stop it.
+        if self.abandoned.load(Ordering::SeqCst) {
+            return;
+        }
 
         if let Some(d) = self.stop_disposition_for(&job_id, token) {
             self.apply_stop_disposition(&job_id, d).await;
@@ -2001,7 +2019,7 @@ pub fn cleanup_orphan_work_dirs(work_root: &Path, keep_job_ids: &[String]) -> us
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use tokio::time::{Duration, sleep};
+    use tokio::time::{Duration, Instant, sleep};
 
     struct MockDownloader {
         progress: f64,
@@ -2431,16 +2449,23 @@ mod tests {
     }
 
     async fn wait_for_status(manager: &DownloadManager, id: &str, status: JobStatus) {
-        for _ in 0..100 {
+        // A wall-clock ceiling, not a poll count: slow CI runners (the
+        // 2-second family this loop used to budget) turned scheduling skew
+        // into red builds. A hung runner still fails, with the same message,
+        // but only after a duration no legitimate transition approaches.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
             let jobs = manager.list().unwrap();
             if let Some(job) = jobs.iter().find(|j| j.id == id)
                 && job.status == status
             {
                 return;
             }
+            if Instant::now() >= deadline {
+                panic!("timed out waiting for status {status:?}");
+            }
             sleep(Duration::from_millis(20)).await;
         }
-        panic!("timed out waiting for status {status:?}");
     }
 
     /// Retry-until for a semaphore permit count, same shape as
@@ -2450,8 +2475,13 @@ mod tests {
     /// The trailing assert doubles as the timeout failure, so the caller's
     /// regression message is what surfaces when the count never settles.
     async fn wait_for_available_permits(manager: &DownloadManager, expected: usize, msg: &str) {
-        for _ in 0..100 {
+        // Same wall-clock ceiling as wait_for_status, for the same reason.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
             if manager.semaphore.available_permits() == expected {
+                break;
+            }
+            if Instant::now() >= deadline {
                 break;
             }
             sleep(Duration::from_millis(20)).await;
@@ -2558,7 +2588,8 @@ mod tests {
 
         let mut saw_running = false;
         let mut saw_half = false;
-        for _ in 0..100 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             while let Ok(event) = rx.try_recv() {
                 if event.id == job.id && event.status == JobStatus::Running {
                     saw_running = true;
@@ -2615,7 +2646,8 @@ mod tests {
             .unwrap();
 
         let mut saw_structured = false;
-        for _ in 0..100 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             while let Ok(event) = rx.try_recv() {
                 if event.id == job.id
                     && event.status == JobStatus::Running
@@ -3146,7 +3178,8 @@ mod tests {
         // a failure); the registered pid is the proof the downloader ran.
         let pid = {
             let mut seen = None;
-            for _ in 0..100 {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < deadline {
                 seen = *pid.lock().unwrap();
                 if seen.is_some() {
                     break;
@@ -3777,7 +3810,8 @@ mod tests {
                 // job does get enqueued it must still finish cleanly — never on
                 // a relocation collision with the pre-existing copy.
                 let mut terminal = None;
-                for _ in 0..100 {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while Instant::now() < deadline {
                     let listed = manager.list().unwrap();
                     let cur = listed.into_iter().find(|x| x.id == enqueued.id).unwrap();
                     if matches!(cur.status, JobStatus::Done | JobStatus::Failed) {
@@ -4211,7 +4245,8 @@ mod tests {
 
         // Concurrency is pinned to 1 in test_settings — only one should run.
         let mut saw_one_running = false;
-        for _ in 0..100 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             let jobs = manager.list().unwrap();
             let running = jobs
                 .iter()
@@ -4237,7 +4272,8 @@ mod tests {
         manager.update_settings(settings).unwrap();
 
         // After raising the limit, the waiting job should start.
-        for _ in 0..150 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             let jobs = manager.list().unwrap();
             let running = jobs
                 .iter()
@@ -4416,11 +4452,10 @@ mod tests {
         enqueue_distinct_jobs(&manager, "job-toggle", 5);
 
         // Saturate: three permits held by runs that never finish on their own,
-        // two runners parked on the semaphore.
-        for _ in 0..200 {
-            if downloader.running_ids().len() == 3 {
-                break;
-            }
+        // two runners parked on the semaphore. A wall-clock ceiling — the old
+        // 4-second poll budget turned slow CI runners into red builds.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while downloader.running_ids().len() != 3 && Instant::now() < deadline {
             sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(
@@ -4441,9 +4476,12 @@ mod tests {
         manager.update_settings(restored).unwrap();
 
         // The two parked runners must stay parked: the toggle may not raise
-        // effective concurrency past the stated limit of 3.
+        // effective concurrency past the stated limit of 3. Watched over a
+        // wall-clock window; inflation is a steady state, not a race, so a
+        // couple of poll ticks is enough to observe it.
         let mut inflated: Option<Vec<String>> = None;
-        for _ in 0..100 {
+        let watch = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < watch {
             let running = downloader.running_ids();
             if running.len() > 3 {
                 inflated = Some(running);
@@ -4507,7 +4545,8 @@ mod tests {
 
         // Saturate: three permits held by runs that never finish on their own,
         // three runners parked on the semaphore.
-        for _ in 0..200 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             if downloader.running_ids().len() == 3 {
                 break;
             }
@@ -4588,7 +4627,8 @@ mod tests {
         manager.update_settings(settings).unwrap();
         let ids = enqueue_distinct_jobs(&manager, "job-down", 5);
 
-        for _ in 0..200 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             if downloader.running_ids().len() == 3 {
                 break;
             }
@@ -4609,7 +4649,8 @@ mod tests {
             downloader.release(id);
         }
         let mut fresh_running = String::new();
-        for _ in 0..100 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             let running = downloader.running_ids();
             let fresh: Vec<String> = running
                 .iter()
@@ -5687,7 +5728,8 @@ mod tests {
         assert!(manager.children.lock().unwrap().is_empty());
 
         let mut dead = false;
-        for _ in 0..100 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             if unsafe { libc::kill(pid, 0) } != 0 {
                 dead = true;
                 break;
@@ -5752,6 +5794,36 @@ mod tests {
         assert!(
             !runs.contains(&"job-b".to_string()),
             "a parked runner started a download after the exit teardown: {runs:?}"
+        );
+    }
+
+    /// The teardown is also a latch, pinned deterministically here: a runner
+    /// spawned after `shutdown_for_exit` must never reach the downloader,
+    /// however late its abort lands. This is the parked-runner wake the
+    /// sibling test can only observe through timing — the flake it carries.
+    ///
+    /// Value: protects=the abandoned latch checked right after the permit;
+    /// fails_when=the wake proceeds into a download after the teardown
+    /// (abort delivery lost the race against the freed permit — the
+    /// teardown flake the sibling test observes on windows and macos);
+    /// why_new=abort_runners only schedules cancellation, so a permit freed
+    /// by kill_all_children can reach an aborted-but-still-running task
+    /// first; seam=none
+    #[tokio::test]
+    async fn exit_teardown_makes_a_later_runner_inert() {
+        let (_dir, downloader, manager) = exit_teardown_fixture().await;
+        let before = downloader.runs.lock().unwrap().len();
+
+        manager.shutdown_for_exit();
+        // A fresh runner over the untouched row stands in for every wake the
+        // teardown can still deliver: with the latch it retires on sight.
+        manager.spawn_runner("job-b".to_string());
+        sleep(Duration::from_millis(300)).await;
+
+        assert_eq!(
+            downloader.runs.lock().unwrap().len(),
+            before,
+            "a runner spawned after the teardown must never reach the downloader"
         );
     }
 
@@ -5999,7 +6071,8 @@ mod tests {
         manager.enqueue(job, false).unwrap();
         wait_for_status(&manager, job_id, JobStatus::Running).await;
 
-        for _ in 0..200 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             if !seen.lock().unwrap().is_empty() {
                 break;
             }
@@ -6010,7 +6083,8 @@ mod tests {
         // Cross a wall-clock second so any re-bake at resume produces different bytes.
         sleep(Duration::from_millis(1100)).await;
         manager.resume(job_id).await.unwrap();
-        for _ in 0..200 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             if seen.lock().unwrap().len() >= 2 {
                 break;
             }
@@ -6077,7 +6151,8 @@ mod tests {
         manager.enqueue(job, false).unwrap();
         wait_for_status(&manager, job_id, JobStatus::Running).await;
 
-        for _ in 0..200 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             if !seen.lock().unwrap().is_empty() {
                 break;
             }
@@ -6087,7 +6162,8 @@ mod tests {
         // No clock crossing here: for a CJK template the resume drift under
         // the old bake came from re-encoding mojibake, not from the clock.
         manager.resume(job_id).await.unwrap();
-        for _ in 0..200 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             if seen.lock().unwrap().len() >= 2 {
                 break;
             }
@@ -6842,7 +6918,8 @@ mod tests {
         );
         // Abort drops the task's future asynchronously; wait for the probe to
         // flip instead of asserting straight off the cancel call.
-        for _ in 0..200 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             if aborted.load(std::sync::atomic::Ordering::SeqCst) {
                 break;
             }

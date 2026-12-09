@@ -137,6 +137,11 @@ impl Db {
         if let Err(e) = conn.pragma_update(None, "synchronous", "NORMAL") {
             tracing::warn!(target: "core", "db: 无法设置 synchronous=NORMAL: {e}");
         }
+        // A contended write lock (a second process, or our own WAL
+        // checkpoint racing a launch) used to fail the very first statement
+        // with SQLITE_BUSY, which surfaced as a startup failure. Wait for
+        // the lock instead: every legitimate holder releases it in
+        // milliseconds, and a genuinely stuck lock still errors out.
         conn.execute_batch(SCHEMA)?;
         // Lightweight migration for older databases. Fresh DBs already carry the
         // column from SCHEMA (a blind ALTER would fail with "duplicate column"),
@@ -814,6 +819,37 @@ mod tests {
             db2.get_resolve_cache("bilibili:bv1xx:guest_g3")
                 .unwrap()
                 .is_some()
+        );
+    }
+
+    /// F2: a contended write lock must wait, not fail the first statement
+    /// (a startup failure shape the B14 review flagged). rusqlite 0.43 arms
+    /// a 5-second busy handler inside Connection::open itself — the F2 note
+    /// predated that upgrade — so this pins the inherited default, not a
+    /// setting of this module's. What it actually guards is the open path
+    /// losing the arming (a hand-rolled open, an override to zero). The
+    /// value read is deliberately blunt: if upstream ever re-arms through a
+    /// busy_handler callback instead of the timeout deadline, the pragma
+    /// reads 0 and this pin goes red even though behavior is equivalent —
+    /// revisit the pin (not the code) in that case.
+    ///
+    /// Value: protects=the busy handler every connection starts with;
+    /// fails_when=the connection keeps SQLite's zero timeout and a
+    /// contended lock errors instantly; why_new=the startup sweep runs under
+    /// the very lock a second instance can hold; seam=none
+    #[test]
+    fn opening_sets_a_busy_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        let timeout_ms: i64 = db
+            .conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            timeout_ms, 5000,
+            "every connection must open with the busy handler armed"
         );
     }
 
