@@ -1145,10 +1145,18 @@ pub(crate) fn has_fragment_infix(name: &str) -> bool {
         let digits = after.bytes().take_while(|b| b.is_ascii_digit()).count();
         if digits > 0
             && let Some(ext) = after[digits..].strip_prefix('.')
-            && !ext.is_empty()
-            && !ext.contains('.')
         {
-            return true;
+            // yt-dlp's concurrent-fragment temp keeps the stream name and
+            // appends `.part-Frag<N>` (`clip.f256.mp4.part-Frag6`); the
+            // fragment identity sits in the `.f<digits>.` infix before that
+            // tail, so strip it before the plain-extension test. Without
+            // this, a `-Frag` temp walked past every fragment guard: the
+            // `.part` suffix test misses it too (soak delivered one as the
+            // finished product).
+            let ext = ext.split_once(".part-Frag").map_or(ext, |(head, _)| head);
+            if !ext.is_empty() && !ext.contains('.') {
+                return true;
+            }
         }
         rest = after;
     }
@@ -2204,6 +2212,10 @@ mod tests {
         assert!(!has_fragment_infix("clip.f.mp4"));
         assert!(!has_fragment_infix("clip.f1a.mp4"));
         assert!(!has_fragment_infix("clip.f30016.backup.mp4"));
+        // Concurrent-fragment temps: the `.f<digits>.` infix sits before the
+        // `.part-Frag<N>` tail.
+        assert!(has_fragment_infix("clip.f256.mp4.part-Frag6"));
+        assert!(has_fragment_infix("标题.f30280.m4a.part-Frag12"));
     }
 
     #[test]
