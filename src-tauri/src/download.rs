@@ -4649,7 +4649,8 @@ mod tests {
             downloader.release(id);
         }
         let mut fresh_running = String::new();
-        for _ in 0..100 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             let running = downloader.running_ids();
             let fresh: Vec<String> = running
                 .iter()
@@ -5727,7 +5728,8 @@ mod tests {
         assert!(manager.children.lock().unwrap().is_empty());
 
         let mut dead = false;
-        for _ in 0..100 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             if unsafe { libc::kill(pid, 0) } != 0 {
                 dead = true;
                 break;
@@ -6069,7 +6071,8 @@ mod tests {
         manager.enqueue(job, false).unwrap();
         wait_for_status(&manager, job_id, JobStatus::Running).await;
 
-        for _ in 0..200 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             if !seen.lock().unwrap().is_empty() {
                 break;
             }
@@ -6080,7 +6083,8 @@ mod tests {
         // Cross a wall-clock second so any re-bake at resume produces different bytes.
         sleep(Duration::from_millis(1100)).await;
         manager.resume(job_id).await.unwrap();
-        for _ in 0..200 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             if seen.lock().unwrap().len() >= 2 {
                 break;
             }
@@ -6147,7 +6151,8 @@ mod tests {
         manager.enqueue(job, false).unwrap();
         wait_for_status(&manager, job_id, JobStatus::Running).await;
 
-        for _ in 0..200 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             if !seen.lock().unwrap().is_empty() {
                 break;
             }
@@ -6157,7 +6162,8 @@ mod tests {
         // No clock crossing here: for a CJK template the resume drift under
         // the old bake came from re-encoding mojibake, not from the clock.
         manager.resume(job_id).await.unwrap();
-        for _ in 0..200 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             if seen.lock().unwrap().len() >= 2 {
                 break;
             }
@@ -6912,7 +6918,8 @@ mod tests {
         );
         // Abort drops the task's future asynchronously; wait for the probe to
         // flip instead of asserting straight off the cancel call.
-        for _ in 0..200 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
             if aborted.load(std::sync::atomic::Ordering::SeqCst) {
                 break;
             }

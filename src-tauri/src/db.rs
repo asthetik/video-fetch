@@ -826,8 +826,12 @@ mod tests {
     /// (a startup failure shape the B14 review flagged). rusqlite 0.43 arms
     /// a 5-second busy handler inside Connection::open itself — the F2 note
     /// predated that upgrade — so this pins the inherited default, not a
-    /// setting of this module's: a rusqlite downgrade or an open-path change
-    /// that loses the handler turns it red.
+    /// setting of this module's. What it actually guards is the open path
+    /// losing the arming (a hand-rolled open, an override to zero). The
+    /// value read is deliberately blunt: if upstream ever re-arms through a
+    /// busy_handler callback instead of the timeout deadline, the pragma
+    /// reads 0 and this pin goes red even though behavior is equivalent —
+    /// revisit the pin (not the code) in that case.
     ///
     /// Value: protects=the busy handler every connection starts with;
     /// fails_when=the connection keeps SQLite's zero timeout and a
