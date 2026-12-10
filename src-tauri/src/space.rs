@@ -162,12 +162,31 @@ fn parse_length(s: &str) -> u64 {
 }
 
 /// Bilibili covers are often protocol-relative (`//i0.hdslb.com/...`); complete to https.
-fn normalize_cover(pic: &str) -> String {
+pub(crate) fn normalize_cover(pic: &str) -> String {
+    // Protocol-relative URLs first: Url::parse rejects them without a base.
     if let Some(rest) = pic.strip_prefix("//") {
-        format!("https://{rest}")
-    } else {
-        pic.to_string()
+        return format!("https://{rest}");
     }
+    // The webview CSP allows https://*.hdslb.com only: a plain-http cover
+    // would be blocked and render as a broken tile. Parse instead of
+    // string-matching the authority, so host case and port forms cannot
+    // dodge the upgrade.
+    let Ok(mut url) = url::Url::parse(pic) else {
+        return pic.to_string();
+    };
+    if url.scheme() == "http" {
+        let is_hdslb = url
+            .host_str()
+            .map(|host| {
+                host.eq_ignore_ascii_case("hdslb.com")
+                    || host.to_ascii_lowercase().ends_with(".hdslb.com")
+            })
+            .unwrap_or(false);
+        if is_hdslb && url.set_scheme("https").is_ok() {
+            return url.to_string();
+        }
+    }
+    pic.to_string()
 }
 
 /// Bvid shape: "BV" + 10 ASCII alphanumerics. Batch items cross the IPC
@@ -251,7 +270,7 @@ pub fn parse_flat_playlist(v: &Value, start: u64, end: u64) -> AppResult<SpacePa
                     .and_then(|t| t.get("url"))
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
-                    .map(|s| s.to_string()),
+                    .map(normalize_cover),
             });
         }
     }
@@ -328,6 +347,38 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// The webview CSP admits https://*.hdslb.com only; a cover URL left on
+    /// plain http renders as a broken tile. Protocol-relative and plain-http
+    /// hdslb URLs both come out https; other hosts are untouched.
+    #[test]
+    fn normalize_cover_upgrades_http_hdslb_only() {
+        assert_eq!(
+            normalize_cover("//i0.hdslb.com/bfs/archive/a.jpg"),
+            "https://i0.hdslb.com/bfs/archive/a.jpg"
+        );
+        assert_eq!(
+            normalize_cover("http://i0.hdslb.com/bfs/archive/a.jpg"),
+            "https://i0.hdslb.com/bfs/archive/a.jpg"
+        );
+        assert_eq!(
+            normalize_cover("http://hdslb.com/x.jpg"),
+            "https://hdslb.com/x.jpg"
+        );
+        // Url parsing makes the host checks case-correct and port-aware.
+        assert_eq!(
+            normalize_cover("HTTP://I0.HDSLB.COM/x.jpg"),
+            "https://i0.hdslb.com/x.jpg"
+        );
+        assert_eq!(
+            normalize_cover("http://example.com/x.jpg"),
+            "http://example.com/x.jpg"
+        );
+        assert_eq!(
+            normalize_cover("http://evil-hdslb.com/x.jpg"),
+            "http://evil-hdslb.com/x.jpg"
+        );
+    }
+
     #[test]
     fn space_order_parse_and_str() {
         assert_eq!(SpaceOrder::parse("pubdate"), Some(SpaceOrder::Pubdate));
@@ -398,6 +449,30 @@ mod tests {
         assert_eq!(parse_acc_info(&body).unwrap(), "蔡雅奇刑法");
         let bad = json!({ "code": -400, "message": "啥都木有" });
         assert!(parse_acc_info(&bad).is_err());
+    }
+
+    /// The yt-dlp flat-playlist fallback builds covers from the entry
+    /// thumbnails: they must pass the same https normalization as the API
+    /// paths (protocol-relative and plain-http material upgraded).
+    #[test]
+    fn parse_flat_playlist_normalizes_covers() {
+        let body = json!({
+            "entries": [
+                { "id": "BV1", "title": "a", "thumbnails": [{ "url": "//i0.hdslb.com/a.jpg" }] },
+                { "id": "BV2", "title": "b", "thumbnails": [{ "url": "http://i0.hdslb.com/b.jpg" }] },
+                { "id": "BV3", "title": "c", "thumbnails": [{ "url": "https://i0.hdslb.com/c.jpg" }] }
+            ]
+        });
+        let page = parse_flat_playlist(&body, 1, 50).unwrap();
+        let covers: Vec<Option<&str>> = page.items.iter().map(|i| i.cover.as_deref()).collect();
+        assert_eq!(
+            covers,
+            vec![
+                Some("https://i0.hdslb.com/a.jpg"),
+                Some("https://i0.hdslb.com/b.jpg"),
+                Some("https://i0.hdslb.com/c.jpg"),
+            ]
+        );
     }
 
     #[test]

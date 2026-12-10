@@ -18,8 +18,44 @@ import { join } from "node:path";
 // developer's machine and fail on a clean checkout.
 
 const ROOT = join(import.meta.dirname, "..", "..");
-const CAPABILITY = join(ROOT, "src-tauri", "capabilities", "default.json");
+const CAPABILITY_DIR = join(ROOT, "src-tauri", "capabilities");
 const FRONTEND = join(ROOT, "src");
+
+interface CapabilityFile {
+  windows?: string[];
+  webviews?: string[];
+  permissions: string[];
+}
+
+/**
+ * Every capability file, not just default.json: a permission split into a
+ * second file must still satisfy the frontend scan, and a second file that
+ * targets another window would hand that window an ACL surface nobody
+ * reviewed.
+ */
+function loadCapabilities(): CapabilityFile[] {
+  const entries = readdirSync(CAPABILITY_DIR, { withFileTypes: true }).filter(
+    // Only OS droppings are exempt: a hidden `.json` still loads in Tauri
+    // (its glob does not skip dotfiles) and must be validated like any other.
+    (entry) => entry.name !== ".DS_Store",
+  );
+  const forms = entries
+    .filter((entry) => !entry.isFile() || !entry.name.endsWith(".json"))
+    .map((entry) => entry.name);
+  assert.deepEqual(
+    forms,
+    [],
+    "capabilities/ must hold only top-level .json capability files: another " +
+      "form (a .toml or a nested directory) would silently skip every check below",
+  );
+  return entries
+    .map((entry) => entry.name)
+    .sort()
+    .map(
+      (name) =>
+        JSON.parse(readFileSync(join(CAPABILITY_DIR, name), "utf8")) as CapabilityFile,
+    );
+}
 
 /** `getCurrentWindow().method(` on one line, called directly on the literal. */
 const DIRECT_CALL = /getCurrentWindow\(\)\s*\.\s*([A-Za-z]+)\s*\(/g;
@@ -65,9 +101,33 @@ function scanFrontend() {
   return { calls, mentions, matched };
 }
 
+test("every capability file targets the main window only", () => {
+  // Per file, not a union: one file's [main] must not mask another file's
+  // silence. (Tauri 2.13 itself resolves an omitted list to no window, but
+  // declaring it keeps the target explicit and survives a future semantic
+  // change; `webviews` is refused outright — this app grants nothing by
+  // webview label.)
+  for (const capability of loadCapabilities()) {
+    assert.deepEqual(
+      capability.windows,
+      ["main"],
+      "every capability file must declare exactly windows: [main]: a stray " +
+        "label hands ACL to a window that was never reviewed for it, and an " +
+        "omitted list is ambiguous across Tauri versions",
+    );
+    assert.deepEqual(
+      capability.webviews ?? [],
+      [],
+      "capability files must not target webviews: the bilibili-login webview " +
+        "loads an external page and must keep zero IPC permissions",
+    );
+  }
+});
+
 test("the capability grants a permission for every window method the frontend calls", () => {
-  const capability = JSON.parse(readFileSync(CAPABILITY, "utf8")) as { permissions: string[] };
-  const granted = new Set(capability.permissions);
+  const granted = new Set(
+    loadCapabilities().flatMap((capability) => capability.permissions),
+  );
   const { calls, mentions, matched } = scanFrontend();
 
   // A scan that finds nothing is a stale scan, not a passing one: the reveal in
@@ -95,7 +155,7 @@ test("the capability grants a permission for every window method the frontend ca
     assert.ok(
       granted.has(permission),
       `${where.join(", ")} calls getCurrentWindow().${method}(), and ` +
-        `src-tauri/capabilities/default.json does not grant ${permission}. ` +
+        `no file under src-tauri/capabilities grants ${permission}. ` +
         `Grant it there. If ${method} is not an ACL-gated command (the event ` +
         `helpers, such as onFocusChanged, are not), extend this test rather than ` +
         `granting a permission that does not exist: tauri-build rejects an ` +

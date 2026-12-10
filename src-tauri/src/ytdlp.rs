@@ -187,13 +187,13 @@ fn map_video_meta(v: &serde_json::Value) -> AppResult<VideoMeta> {
     let mut thumbnail = v
         .get("thumbnail")
         .and_then(|x| x.as_str())
-        .map(str::to_string);
+        .map(crate::space::normalize_cover);
     if thumbnail.is_none() {
         let media_source = media_source_value(v);
         thumbnail = media_source
             .get("thumbnail")
             .and_then(|x| x.as_str())
-            .map(str::to_string);
+            .map(crate::space::normalize_cover);
     }
     // Playlists may only carry duration per entry, mirroring the thumbnail
     // fallback to the first media-bearing source.
@@ -1519,8 +1519,11 @@ pub(crate) fn register_child(
 /// always 0 for these registrations.
 pub(crate) async fn kill_stale_resolves(children: &DownloadChildren) -> usize {
     let victims: Vec<RegisteredChild> = {
-        let Ok(mut guard) = children.lock() else {
-            return 0;
+        // Poison recovery, same rule as kill_download: a panicked writer must
+        // not leave a superseded parse running.
+        let mut guard = match children.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
         };
         let keys: Vec<String> = guard
             .keys()
@@ -1545,8 +1548,11 @@ pub(crate) async fn kill_registered_child(
     token: u64,
 ) -> bool {
     let entry = {
-        let Ok(mut guard) = children.lock() else {
-            return false;
+        // Poison recovery, same rule as kill_download: refusing on a poisoned
+        // lock would leave the child alive with nothing left to reap it.
+        let mut guard = match children.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
         };
         if guard.get(job_id).map(|entry| entry.token) != Some(token) {
             return false;
@@ -1599,8 +1605,12 @@ pub enum KillOutcome {
 /// is released before the kill: a std mutex guard must not live across the await.
 pub async fn kill_download(children: &DownloadChildren, job_id: &str) -> KillOutcome {
     let entry = {
-        let Ok(mut guard) = children.lock() else {
-            return KillOutcome::NoChild;
+        // Poison recovery, same rule as kill_download_blocking: a panicked
+        // writer must not hide a live child behind "NoChild" — cancel treats
+        // NoChild as "nothing is writing" and wipes the work dir under it.
+        let mut guard = match children.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
         };
         guard.remove(job_id)
     };
@@ -1640,8 +1650,7 @@ pub fn kill_download_blocking(children: &DownloadChildren, job_id: &str) -> bool
 /// Windows the kill blocks on `taskkill`, so it runs on the blocking pool; the
 /// Unix group SIGKILL is fire-and-forget and runs inline. Returns whether the
 /// whole tree is confirmed dead.
-async fn kill_entry_async(entry: RegisteredChild) -> bool {
-    let mut entry = entry;
+async fn kill_entry_async(mut entry: RegisteredChild) -> bool {
     #[cfg(windows)]
     {
         tokio::task::spawn_blocking(move || kill_child_process_tree(&mut entry.child))
@@ -3038,5 +3047,111 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             KillOutcome::NoChild
         );
         assert!(!kill_registered_child(&children, "ghost", 1).await);
+    }
+
+    /// A poisoned registry lock must not surface as NoChild: cancel treats
+    /// NoChild as "nothing is writing" and wipes the work dir under a child
+    /// that is still alive. The kill recovers the guard (the entries are
+    /// valid data; poison only means some writer panicked) and reaps.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_download_recovers_a_poisoned_registry() {
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let child = tokio::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = child.id().expect("pid");
+        register_child(&children, "job-poison", 7, child).expect("registration");
+        // A second registration exercises the token-checked sibling, which
+        // has the same poison rule.
+        let sibling = tokio::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let sibling_pid = sibling.id().expect("pid");
+        register_child(&children, "job-poison-sibling", 8, sibling).expect("registration");
+
+        // Poison the registry lock the way a panicking holder would.
+        let registry = Arc::clone(&children);
+        let _ = std::thread::spawn(move || {
+            let _guard = registry.lock().unwrap();
+            panic!("poison the registry");
+        })
+        .join();
+
+        let outcome = kill_download(&children, "job-poison").await;
+        assert_eq!(
+            outcome,
+            KillOutcome::TreeConfirmed,
+            "a poisoned lock must still reap the registered child"
+        );
+        assert!(
+            !children
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key("job-poison"),
+            "the entry must be removed despite the poison"
+        );
+        // The return value is not the contract: poll the pid itself.
+        assert_pid_dead(pid).await;
+        assert!(
+            kill_registered_child(&children, "job-poison-sibling", 8).await,
+            "the token-checked kill must recover the same poisoned lock"
+        );
+        assert_pid_dead(sibling_pid).await;
+    }
+
+    /// The supersede sweep has the same poison rule: a panicked writer must
+    /// not leave a superseded parse running to completion.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_stale_resolves_recovers_a_poisoned_registry() {
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let child = tokio::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = child.id().expect("pid");
+        register_child(&children, "meta:resolve:1", 0, child).expect("registration");
+
+        let registry = Arc::clone(&children);
+        let _ = std::thread::spawn(move || {
+            let _guard = registry.lock().unwrap();
+            panic!("poison the registry");
+        })
+        .join();
+
+        assert_eq!(
+            kill_stale_resolves(&children).await,
+            1,
+            "the sweep must still count and reap the superseded parse"
+        );
+        assert_pid_dead(pid).await;
+    }
+
+    /// Poll liveness itself: a returned kill that leaves the process alive
+    /// would satisfy every value-level assertion.
+    #[cfg(unix)]
+    async fn assert_pid_dead(pid: u32) {
+        let pid = pid as libc::pid_t;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            // SAFETY: kill(pid, 0) only probes liveness; the caller owns the pid.
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the reaped child must actually die, not just report a kill"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 }

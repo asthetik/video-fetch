@@ -4499,14 +4499,23 @@ mod tests {
             "peak concurrent downloads must never exceed the stated limit"
         );
 
-        for id in &[
+        // Release every latch first, then wait: which jobs hold permits is
+        // whichever runners acquired first, not a stable 1..3 — releasing
+        // one at a time in id order parks the whole drain whenever the
+        // first-released id happens to be one of the QUEUED jobs (its
+        // release wakes no permit, so its Done never arrives). The macOS CI
+        // runner hung 30 seconds on exactly that schedule.
+        let all = [
             "job-toggle-1",
             "job-toggle-2",
             "job-toggle-3",
             "job-toggle-4",
             "job-toggle-5",
-        ] {
+        ];
+        for id in &all {
             downloader.release(id);
+        }
+        for id in &all {
             wait_for_status(&manager, id, JobStatus::Done).await;
         }
 
@@ -4593,8 +4602,14 @@ mod tests {
         // 3 — not the inflated leftover the repeated toggles would leave.
         // Retry-until, not a one-shot read: Done is committed before the
         // runner's permit is returned, so a direct read can catch the gap.
+        // Release every latch before waiting, same rule as the single
+        // round-trip test: the queued subset is arbitrary, and releasing a
+        // queued job first would park the whole drain (a release wakes no
+        // permit while nothing is latched onto it).
         for id in &ids {
             downloader.release(id);
+        }
+        for id in &ids {
             wait_for_status(&manager, id, JobStatus::Done).await;
         }
         wait_for_available_permits(
@@ -5812,7 +5827,6 @@ mod tests {
     #[tokio::test]
     async fn exit_teardown_makes_a_later_runner_inert() {
         let (_dir, downloader, manager) = exit_teardown_fixture().await;
-        let before = downloader.runs.lock().unwrap().len();
 
         manager.shutdown_for_exit();
         // A fresh runner over the untouched row stands in for every wake the
@@ -5820,9 +5834,17 @@ mod tests {
         manager.spawn_runner("job-b".to_string());
         sleep(Duration::from_millis(300)).await;
 
-        assert_eq!(
-            downloader.runs.lock().unwrap().len(),
-            before,
+        // By id, not by count: the fixture's own job-a runner can still be
+        // between its Running write and its downloader entry (no await in
+        // between), so it may legitimately record itself after any baseline
+        // sampled here — the windows CI run proved the count raced exactly
+        // that window.
+        assert!(
+            !downloader
+                .runs
+                .lock()
+                .unwrap()
+                .contains(&"job-b".to_string()),
             "a runner spawned after the teardown must never reach the downloader"
         );
     }
