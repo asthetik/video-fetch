@@ -23,13 +23,13 @@ function directive(source: string, name: string): string {
   return m[1];
 }
 
-test("index.html keeps no inline script body (anti-FOUC lives in an external sync script)", () => {
-  // Every script tag either loads an external source or has an empty body.
-  // A single-line `<script>x</script>` slipped past the old newline-anchored
-  // regex while still requiring unsafe-inline (or a hash) at runtime.
-  const tags = html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi);
+/** Every inline (no real `src` attribute) script body in `source`. */
+function inlineScriptBodies(source: string): string[] {
+  const bodies: string[] = [];
   let seen = 0;
-  for (const [, attrs, body] of tags) {
+  for (const [, attrs, body] of source.matchAll(
+    /<script\b([^>]*)>([\s\S]*?)<\/script>/gi,
+  )) {
     seen += 1;
     // An attribute name boundary, not \b: `\bsrc=` also matches data-src.
     // Quoted values are blanked first so `data-x=" src="` cannot pose as a
@@ -38,22 +38,54 @@ test("index.html keeps no inline script body (anti-FOUC lives in an external syn
     if (/(?:^|\s)src\s*=/i.test(bare)) {
       continue;
     }
-    assert.equal(
-      body.trim(),
-      "",
-      `an inline script body would need unsafe-inline or a fragile hash: <script${attrs}>${body.slice(0, 40)}…`,
-    );
+    if (body.trim() !== "") {
+      bodies.push(body);
+    }
   }
   // An unclosed tag never matches the pair regex; count the openers so it
   // cannot slip past silently.
-  const opens = (html.match(/<script\b/gi) ?? []).length;
-  assert.equal(seen, opens, "every <script> tag must be closed; a malformed tag would escape this scan");
-  assert.ok(seen > 0, "index.html must still carry its external scripts");
+  const opens = (source.match(/<script\b/gi) ?? []).length;
+  assert.equal(
+    seen,
+    opens,
+    "every <script> tag must be closed; a malformed tag would escape this scan",
+  );
+  return bodies;
+}
+
+test("index.html keeps no inline script body (anti-FOUC lives in an external sync script)", () => {
+  // Every script tag either loads an external source or has an empty body.
+  // A single-line `<script>x</script>` slipped past the old newline-anchored
+  // regex while still requiring unsafe-inline (or a hash) at runtime.
+  const bodies = inlineScriptBodies(html);
+  assert.deepEqual(
+    bodies,
+    [],
+    `an inline script body would need unsafe-inline or a fragile hash: ${bodies[0]?.slice(0, 40)}…`,
+  );
+  assert.ok(
+    (html.match(/<script\b/gi) ?? []).length > 0,
+    "index.html must still carry its external scripts",
+  );
   assert.match(
     html,
     /<script src="\/anti-fouc\.js"><\/script>/,
     "the anti-FOUC script must load synchronously before React mounts",
   );
+});
+
+test("the inline-script scan is not fooled by a quoted decoy attribute", () => {
+  // A fixture, not just the live page: without the quote-strip in the scan,
+  // this body reads as external and slips through — the pin that keeps the
+  // stripping honest.
+  const decoy = '<script data-x=" src=">evil()</script>';
+  assert.deepEqual(
+    inlineScriptBodies(decoy),
+    ["evil()"],
+    "a quoted ` src=` inside another attribute must not excuse an inline body",
+  );
+  // The real external shape stays clean through the same scanner.
+  assert.deepEqual(inlineScriptBodies('<script src="/ok.js"></script>'), []);
 });
 
 test("the external anti-FOUC script exists and still resolves the theme", () => {

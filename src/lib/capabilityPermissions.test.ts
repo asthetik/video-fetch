@@ -35,8 +35,9 @@ interface CapabilityFile {
  */
 function loadCapabilities(): CapabilityFile[] {
   const entries = readdirSync(CAPABILITY_DIR, { withFileTypes: true }).filter(
-    // Editor/OS droppings (.DS_Store) are not capability files.
-    (entry) => !entry.name.startsWith("."),
+    // Only OS droppings are exempt: a hidden `.json` still loads in Tauri
+    // (its glob does not skip dotfiles) and must be validated like any other.
+    (entry) => entry.name !== ".DS_Store",
   );
   const forms = entries
     .filter((entry) => !entry.isFile() || !entry.name.endsWith(".json"))
