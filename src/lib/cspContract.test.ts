@@ -35,7 +35,14 @@ function inlineScriptBodies(source: string): string[] {
     // Quoted values are blanked first so `data-x=" src="` cannot pose as a
     // real src attribute.
     const bare = attrs.replace(/"[^"]*"|'[^']*'/g, '""');
-    if (/(?:^|\s)src\s*=/i.test(bare)) {
+    // Fail closed on ambiguity: the pair regex cuts attributes at the first
+    // `>`, which can land inside a quoted value (`data-x=" src=>"`), leaving
+    // an unbalanced quote behind. Only a well-formed attribute list may
+    // excuse a body.
+    const balanced =
+      ((attrs.match(/"/g) ?? []).length % 2 === 0) &&
+      ((attrs.match(/'/g) ?? []).length % 2 === 0);
+    if (balanced && /(?:^|\s)src\s*=/i.test(bare)) {
       continue;
     }
     if (body.trim() !== "") {
@@ -83,6 +90,14 @@ test("the inline-script scan is not fooled by a quoted decoy attribute", () => {
     inlineScriptBodies(decoy),
     ["evil()"],
     "a quoted ` src=` inside another attribute must not excuse an inline body",
+  );
+  // A `>` inside a quoted value truncates the attribute segment; the
+  // unbalanced-quote rule must fail closed instead of blessing the body.
+  const gt = '<script data-x=" src=>">evil()</script>';
+  assert.deepEqual(
+    inlineScriptBodies(gt),
+    ['">evil()'],
+    "an unbalanced quote must never excuse an inline body",
   );
   // The real external shape stays clean through the same scanner.
   assert.deepEqual(inlineScriptBodies('<script src="/ok.js"></script>'), []);
