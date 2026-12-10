@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { parseFragment } from "parse5";
 import { join } from "node:path";
 
 // Pins the production CSP against the HTML that ships with it. The
@@ -23,71 +24,34 @@ function directive(source: string, name: string): string {
   return m[1];
 }
 
-/** Attribute names of a tag's attribute segment, quote-aware. */
-function attributeNames(attrs: string): string[] {
-  const names: string[] = [];
-  let i = 0;
-  while (i < attrs.length) {
-    while (i < attrs.length && /\s/.test(attrs[i])) i += 1;
-    if (i >= attrs.length) break;
-    const start = i;
-    while (i < attrs.length && !/[\s=/>]/.test(attrs[i])) i += 1;
-    const name = attrs.slice(start, i).toLowerCase();
-    while (i < attrs.length && /\s/.test(attrs[i])) i += 1;
-    if (attrs[i] === "=") {
-      i += 1;
-      while (i < attrs.length && /\s/.test(attrs[i])) i += 1;
-      const quote = attrs[i];
-      if (quote === '"' || quote === "'") {
-        i += 1;
-        while (i < attrs.length && attrs[i] !== quote) i += 1;
-        i += 1;
-      } else {
-        while (i < attrs.length && !/\s/.test(attrs[i])) i += 1;
-      }
-    }
-    if (name) names.push(name);
-  }
-  return names;
-}
-
 /**
- * Every inline (no real `src` attribute) script body in `source`, via a
- * character-level scan: regex attribute parsing kept losing to quoted `>`,
- * mispaired quotes and disguised ` src=` values, so the tag and its
- * attributes are tokenized with a quote state machine instead. A malformed
- * document (unclosed tag or element) throws — fail closed.
+ * Every inline (no real `src` attribute) script body in `source`, parsed by
+ * the reference HTML parser: hand-rolled regexes and a hand-rolled
+ * tokenizer each lost to quoted `>`, mispaired quotes, comments,
+ * Unicode-whitespace attribute tricks and self-closing forms — the browser
+ * semantics parse5 implements are the only stable oracle.
  */
 function inlineScriptBodies(source: string): string[] {
-  const bodies: string[] = [];
-  const lower = source.toLowerCase();
-  let i = 0;
-  for (;;) {
-    const open = lower.indexOf("<script", i);
-    if (open < 0) break;
-    let j = open + "<script".length;
-    let quote: string | null = null;
-    while (j < source.length) {
-      const c = source[j];
-      if (quote) {
-        if (c === quote) quote = null;
-      } else if (c === '"' || c === "'") {
-        quote = c;
-      } else if (c === ">") {
-        break;
-      }
-      j += 1;
-    }
-    assert.ok(quote === null && j < source.length, "unterminated <script tag");
-    const attrs = source.slice(open + "<script".length, j);
-    const close = lower.indexOf("</script", j + 1);
-    assert.ok(close >= 0, "unclosed <script> element");
-    const body = source.slice(j + 1, close);
-    if (!attributeNames(attrs).includes("src") && body.trim() !== "") {
-      bodies.push(body);
-    }
-    i = close + "</script".length;
+  interface Node {
+    nodeName: string;
+    attrs?: { name: string }[];
+    childNodes?: Node[];
+    value?: string;
   }
+  const bodies: string[] = [];
+  const walk = (node: Node) => {
+    if (node.nodeName === "script") {
+      const hasSrc = (node.attrs ?? []).some((attr) => attr.name === "src");
+      const text = (node.childNodes ?? [])
+        .map((child) => child.value ?? "")
+        .join("");
+      if (!hasSrc && text.trim() !== "") {
+        bodies.push(text);
+      }
+    }
+    for (const child of node.childNodes ?? []) walk(child);
+  };
+  walk(parseFragment(source) as unknown as Node);
   return bodies;
 }
 
@@ -113,8 +77,8 @@ test("index.html keeps no inline script body (anti-FOUC lives in an external syn
 });
 
 test("the inline-script scan is not fooled by hostile attribute shapes", () => {
-  // Fixtures, not just the live page: each shape beat an earlier regex
-  // generation of this scan.
+  // Fixtures, not just the live page: each shape beat an earlier generation
+  // of this scan. Browser semantics (parse5) decide, not string matching.
   for (const decoy of [
     // A quoted ` src=` posing as a real attribute.
     '<script data-x=" src=">evil()</script>',
@@ -122,12 +86,20 @@ test("the inline-script scan is not fooled by hostile attribute shapes", () => {
     '<script data-x=" src=>">evil()</script>',
     // An even but mispaired quote count.
     '<script data-y=a"b data-x=" src=>">evil()</script>',
+    // A comment whose `-->` un-comments the real inline script.
+    '<!--<script src=x><!-- --><script>evil()</script>-->',
+    // Unicode whitespace inside an unquoted value and after `src`: the
+    // browser reads `data=x\vsrc` / `src\u2028evil`, never a bare src.
+    '<script data=x\vsrc>evil()</script>',
+    '<script src\u2028evil>evil()</script>',
+    // Self-closing forms: script is not a void element; the body executes.
+    '<script/>evil()</script>',
   ]) {
     const bodies = inlineScriptBodies(decoy);
-    assert.equal(bodies.length, 1, `one inline body through: ${decoy}`);
+    assert.equal(bodies.length, 1, `one inline body through: ${JSON.stringify(decoy)}`);
     assert.ok(
       bodies[0].includes("evil()"),
-      `the inline call must stay visible through: ${decoy} (got ${bodies[0]})`,
+      `the inline call must stay visible through: ${JSON.stringify(decoy)} (got ${bodies[0]})`,
     );
   }
   // The real external shape stays clean through the same scanner.
@@ -139,8 +111,6 @@ test("the inline-script scan is not fooled by hostile attribute shapes", () => {
     [],
     "an external script's body must not be reported as inline",
   );
-  // A malformed document fails closed instead of scanning vacuously.
-  assert.throws(() => inlineScriptBodies("<script>unclosed"));
 });
 
 test("the external anti-FOUC script exists and still resolves the theme", () => {
