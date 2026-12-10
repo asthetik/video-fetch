@@ -2779,10 +2779,16 @@ mod tests {
             "the panic path must keep the failed run's fragments"
         );
         assert!(
-            runner_unregistered_within(&manager, &job.id, Duration::from_secs(30)).await,
+            runner_unregistered_within(&manager, &job.id, PANIC_PATH_WAIT).await,
             "the panicked runner must unregister from running_tasks"
         );
     }
+
+    /// The panic-path waits share the family ceiling. A wall-clock deadline,
+    /// not a poll count: accumulated nominal sleeps stretch under scheduling
+    /// skew, so a stalled runner could push the failure path past the budget
+    /// the sibling waits advertise.
+    const PANIC_PATH_WAIT: Duration = Duration::from_secs(30);
 
     /// Poll until the runner is no longer registered under `id`. The panic
     /// path unregisters after writing the row, so a test that has just
@@ -2793,13 +2799,12 @@ mod tests {
         id: &str,
         limit: Duration,
     ) -> bool {
-        let mut waited = Duration::ZERO;
-        while waited < limit {
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline {
             if !manager.running_tasks.lock().unwrap().contains_key(id) {
                 return true;
             }
             sleep(Duration::from_millis(20)).await;
-            waited += Duration::from_millis(20);
         }
         false
     }
@@ -2902,13 +2907,12 @@ mod tests {
     /// not by the signal, and the probe needs a bounded wait.
     #[cfg(unix)]
     async fn process_dead_within(pid: u32, limit: Duration) -> bool {
-        let mut waited = Duration::ZERO;
-        while waited < limit {
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline {
             if unsafe { libc::kill(pid as i32, 0) } != 0 {
                 return true;
             }
             sleep(Duration::from_millis(30)).await;
-            waited += Duration::from_millis(30);
         }
         false
     }
@@ -2991,7 +2995,7 @@ mod tests {
             .unwrap()
             .expect("the stand-in process was spawned");
         assert!(
-            process_dead_within(pid, Duration::from_secs(30)).await,
+            process_dead_within(pid, PANIC_PATH_WAIT).await,
             "the registered child survived the runner panic"
         );
         assert!(
@@ -3189,7 +3193,7 @@ mod tests {
             seen.expect("the stand-in process was spawned")
         };
         assert!(
-            process_dead_within(pid, Duration::from_secs(30)).await,
+            process_dead_within(pid, PANIC_PATH_WAIT).await,
             "the registered child survived the panic path under a stop marker"
         );
         assert!(
@@ -3197,7 +3201,7 @@ mod tests {
             "the panic path must unregister the child it killed"
         );
         assert!(
-            runner_unregistered_within(&manager, &job.id, Duration::from_secs(30)).await,
+            runner_unregistered_within(&manager, &job.id, PANIC_PATH_WAIT).await,
             "the panicked runner must unregister from running_tasks on the stop branch"
         );
     }
