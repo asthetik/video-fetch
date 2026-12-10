@@ -1327,9 +1327,6 @@ impl DownloadManager {
         // A wake delivered after the exit teardown (the kill's freed permit
         // can beat the abort's cancellation) must not start anything: the
         // process is going away and no teardown is left to stop it.
-        // A wake delivered after the exit teardown (the kill's freed permit
-        // can beat the abort's cancellation) must not start anything: the
-        // process is going away and no teardown is left to stop it.
         if self.abandoned.load(Ordering::SeqCst) {
             return;
         }
