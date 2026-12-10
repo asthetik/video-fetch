@@ -23,40 +23,71 @@ function directive(source: string, name: string): string {
   return m[1];
 }
 
-/** Every inline (no real `src` attribute) script body in `source`. */
+/** Attribute names of a tag's attribute segment, quote-aware. */
+function attributeNames(attrs: string): string[] {
+  const names: string[] = [];
+  let i = 0;
+  while (i < attrs.length) {
+    while (i < attrs.length && /\s/.test(attrs[i])) i += 1;
+    if (i >= attrs.length) break;
+    const start = i;
+    while (i < attrs.length && !/[\s=/>]/.test(attrs[i])) i += 1;
+    const name = attrs.slice(start, i).toLowerCase();
+    while (i < attrs.length && /\s/.test(attrs[i])) i += 1;
+    if (attrs[i] === "=") {
+      i += 1;
+      while (i < attrs.length && /\s/.test(attrs[i])) i += 1;
+      const quote = attrs[i];
+      if (quote === '"' || quote === "'") {
+        i += 1;
+        while (i < attrs.length && attrs[i] !== quote) i += 1;
+        i += 1;
+      } else {
+        while (i < attrs.length && !/\s/.test(attrs[i])) i += 1;
+      }
+    }
+    if (name) names.push(name);
+  }
+  return names;
+}
+
+/**
+ * Every inline (no real `src` attribute) script body in `source`, via a
+ * character-level scan: regex attribute parsing kept losing to quoted `>`,
+ * mispaired quotes and disguised ` src=` values, so the tag and its
+ * attributes are tokenized with a quote state machine instead. A malformed
+ * document (unclosed tag or element) throws — fail closed.
+ */
 function inlineScriptBodies(source: string): string[] {
   const bodies: string[] = [];
-  let seen = 0;
-  for (const [, attrs, body] of source.matchAll(
-    /<script\b([^>]*)>([\s\S]*?)<\/script>/gi,
-  )) {
-    seen += 1;
-    // An attribute name boundary, not \b: `\bsrc=` also matches data-src.
-    // Quoted values are blanked first so `data-x=" src="` cannot pose as a
-    // real src attribute.
-    const bare = attrs.replace(/"[^"]*"|'[^']*'/g, '""');
-    // Fail closed on ambiguity: the pair regex cuts attributes at the first
-    // `>`, which can land inside a quoted value (`data-x=" src=>"`), leaving
-    // an unbalanced quote behind. Only a well-formed attribute list may
-    // excuse a body.
-    const balanced =
-      ((attrs.match(/"/g) ?? []).length % 2 === 0) &&
-      ((attrs.match(/'/g) ?? []).length % 2 === 0);
-    if (balanced && /(?:^|\s)src\s*=/i.test(bare)) {
-      continue;
+  const lower = source.toLowerCase();
+  let i = 0;
+  for (;;) {
+    const open = lower.indexOf("<script", i);
+    if (open < 0) break;
+    let j = open + "<script".length;
+    let quote: string | null = null;
+    while (j < source.length) {
+      const c = source[j];
+      if (quote) {
+        if (c === quote) quote = null;
+      } else if (c === '"' || c === "'") {
+        quote = c;
+      } else if (c === ">") {
+        break;
+      }
+      j += 1;
     }
-    if (body.trim() !== "") {
+    assert.ok(quote === null && j < source.length, "unterminated <script tag");
+    const attrs = source.slice(open + "<script".length, j);
+    const close = lower.indexOf("</script", j + 1);
+    assert.ok(close >= 0, "unclosed <script> element");
+    const body = source.slice(j + 1, close);
+    if (!attributeNames(attrs).includes("src") && body.trim() !== "") {
       bodies.push(body);
     }
+    i = close + "</script".length;
   }
-  // An unclosed tag never matches the pair regex; count the openers so it
-  // cannot slip past silently.
-  const opens = (source.match(/<script\b/gi) ?? []).length;
-  assert.equal(
-    seen,
-    opens,
-    "every <script> tag must be closed; a malformed tag would escape this scan",
-  );
   return bodies;
 }
 
@@ -81,26 +112,28 @@ test("index.html keeps no inline script body (anti-FOUC lives in an external syn
   );
 });
 
-test("the inline-script scan is not fooled by a quoted decoy attribute", () => {
-  // A fixture, not just the live page: without the quote-strip in the scan,
-  // this body reads as external and slips through — the pin that keeps the
-  // stripping honest.
-  const decoy = '<script data-x=" src=">evil()</script>';
-  assert.deepEqual(
-    inlineScriptBodies(decoy),
-    ["evil()"],
-    "a quoted ` src=` inside another attribute must not excuse an inline body",
-  );
-  // A `>` inside a quoted value truncates the attribute segment; the
-  // unbalanced-quote rule must fail closed instead of blessing the body.
-  const gt = '<script data-x=" src=>">evil()</script>';
-  assert.deepEqual(
-    inlineScriptBodies(gt),
-    ['">evil()'],
-    "an unbalanced quote must never excuse an inline body",
-  );
+test("the inline-script scan is not fooled by hostile attribute shapes", () => {
+  // Fixtures, not just the live page: each shape beat an earlier regex
+  // generation of this scan.
+  for (const decoy of [
+    // A quoted ` src=` posing as a real attribute.
+    '<script data-x=" src=">evil()</script>',
+    // `>` inside a quoted value.
+    '<script data-x=" src=>">evil()</script>',
+    // An even but mispaired quote count.
+    '<script data-y=a"b data-x=" src=>">evil()</script>',
+  ]) {
+    const bodies = inlineScriptBodies(decoy);
+    assert.equal(bodies.length, 1, `one inline body through: ${decoy}`);
+    assert.ok(
+      bodies[0].includes("evil()"),
+      `the inline call must stay visible through: ${decoy} (got ${bodies[0]})`,
+    );
+  }
   // The real external shape stays clean through the same scanner.
   assert.deepEqual(inlineScriptBodies('<script src="/ok.js"></script>'), []);
+  // A malformed document fails closed instead of scanning vacuously.
+  assert.throws(() => inlineScriptBodies("<script>unclosed"));
 });
 
 test("the external anti-FOUC script exists and still resolves the theme", () => {
