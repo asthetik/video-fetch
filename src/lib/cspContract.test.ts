@@ -32,7 +32,10 @@ test("index.html keeps no inline script body (anti-FOUC lives in an external syn
   for (const [, attrs, body] of tags) {
     seen += 1;
     // An attribute name boundary, not \b: `\bsrc=` also matches data-src.
-    if (/(?:^|\s)src\s*=/i.test(attrs)) {
+    // Quoted values are blanked first so `data-x=" src="` cannot pose as a
+    // real src attribute.
+    const bare = attrs.replace(/"[^"]*"|'[^']*'/g, '""');
+    if (/(?:^|\s)src\s*=/i.test(bare)) {
       continue;
     }
     assert.equal(

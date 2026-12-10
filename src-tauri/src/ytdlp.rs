@@ -3073,6 +3073,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             .kill_on_drop(true)
             .spawn()
             .unwrap();
+        let sibling_pid = sibling.id().expect("pid");
         register_child(&children, "job-poison-sibling", 8, sibling).expect("registration");
 
         // Poison the registry lock the way a panicking holder would.
@@ -3097,13 +3098,54 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             "the entry must be removed despite the poison"
         );
         // The return value is not the contract: poll the pid itself.
+        assert_pid_dead(pid).await;
+        assert!(
+            kill_registered_child(&children, "job-poison-sibling", 8).await,
+            "the token-checked kill must recover the same poisoned lock"
+        );
+        assert_pid_dead(sibling_pid).await;
+    }
+
+    /// The supersede sweep has the same poison rule: a panicked writer must
+    /// not leave a superseded parse running to completion.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_stale_resolves_recovers_a_poisoned_registry() {
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let child = tokio::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = child.id().expect("pid");
+        register_child(&children, "meta:resolve:1", 0, child).expect("registration");
+
+        let registry = Arc::clone(&children);
+        let _ = std::thread::spawn(move || {
+            let _guard = registry.lock().unwrap();
+            panic!("poison the registry");
+        })
+        .join();
+
+        assert_eq!(
+            kill_stale_resolves(&children).await,
+            1,
+            "the sweep must still count and reap the superseded parse"
+        );
+        assert_pid_dead(pid).await;
+    }
+
+    /// Poll liveness itself: a returned kill that leaves the process alive
+    /// would satisfy every value-level assertion.
+    #[cfg(unix)]
+    async fn assert_pid_dead(pid: u32) {
         let pid = pid as libc::pid_t;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            // SAFETY: kill(pid, 0) only probes liveness; the pid belongs to
-            // the child this test spawned.
+            // SAFETY: kill(pid, 0) only probes liveness; the caller owns the pid.
             if unsafe { libc::kill(pid, 0) } != 0 {
-                break;
+                return;
             }
             assert!(
                 std::time::Instant::now() < deadline,
@@ -3111,9 +3153,5 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        assert!(
-            kill_registered_child(&children, "job-poison-sibling", 8).await,
-            "the token-checked kill must recover the same poisoned lock"
-        );
     }
 }
