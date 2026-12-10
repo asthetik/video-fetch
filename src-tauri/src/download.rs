@@ -1327,6 +1327,9 @@ impl DownloadManager {
         // A wake delivered after the exit teardown (the kill's freed permit
         // can beat the abort's cancellation) must not start anything: the
         // process is going away and no teardown is left to stop it.
+        // A wake delivered after the exit teardown (the kill's freed permit
+        // can beat the abort's cancellation) must not start anything: the
+        // process is going away and no teardown is left to stop it.
         if self.abandoned.load(Ordering::SeqCst) {
             return;
         }
@@ -5827,7 +5830,6 @@ mod tests {
     #[tokio::test]
     async fn exit_teardown_makes_a_later_runner_inert() {
         let (_dir, downloader, manager) = exit_teardown_fixture().await;
-        let before = downloader.runs.lock().unwrap().len();
 
         manager.shutdown_for_exit();
         // A fresh runner over the untouched row stands in for every wake the
@@ -5835,9 +5837,17 @@ mod tests {
         manager.spawn_runner("job-b".to_string());
         sleep(Duration::from_millis(300)).await;
 
-        assert_eq!(
-            downloader.runs.lock().unwrap().len(),
-            before,
+        // By id, not by count: the fixture's own job-a runner can still be
+        // between its Running write and its downloader entry (no await in
+        // between), so it may legitimately record itself after any baseline
+        // sampled here — the windows CI run proved the count raced exactly
+        // that window.
+        assert!(
+            !downloader
+                .runs
+                .lock()
+                .unwrap()
+                .contains(&"job-b".to_string()),
             "a runner spawned after the teardown must never reach the downloader"
         );
     }
