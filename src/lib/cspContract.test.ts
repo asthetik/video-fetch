@@ -59,6 +59,20 @@ test("production script-src has no unsafe-inline", () => {
   assert.doesNotMatch(scriptSrc, /unsafe-inline/);
 });
 
+test("style-src keeps unsafe-inline for the toast library's runtime stylesheet", () => {
+  // Removing it was proposed (this app's own source has no <style> tags and
+  // sets React inline styles through CSSOM, which CSP does not police), but
+  // sonner's __insertCSS appends a <style> element to <head> at runtime —
+  // under style-src 'self' every toast would render unstyled. Verified
+  // against node_modules/sonner/dist/index.mjs; revisit this pin (and the
+  // directive) only if sonner stops injecting its stylesheet.
+  assert.match(
+    directive(csp, "style-src"),
+    /unsafe-inline/,
+    "removing unsafe-inline from style-src breaks the toast library's runtime stylesheet",
+  );
+});
+
 test("production connect-src drops the dev websocket", () => {
   const connectSrc = directive(csp, "connect-src");
   assert.doesNotMatch(connectSrc, /ws:\/\//);
