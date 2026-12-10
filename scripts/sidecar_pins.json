@@ -3,35 +3,35 @@
   "//": "SHA-256 pins for artifacts downloaded by fetch_sidecars.py. Update with --update-pins; see the script docstring.",
   "ffmpeg_snapshot": {
     "version": "9.1",
-    "btbn_tag": "autobuild-2026-11-30-12-45",
+    "btbn_tag": "autobuild-2026-12-09-12-43",
     "macos_build": "1795207104_9.1"
   },
   "downloads": {
     "ffmpeg-macos-arm64-1795207104_9.1.zip": "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1",
-    "ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1.tar.xz": "1baa4ab43583a6c9882e7c7e61ed3bf16f8f09254c9a4265d616c30fe1fdf173",
-    "ffmpeg-n9.1-7-gb19b76de55-linuxarm64-gpl-9.1.tar.xz": "4d1269102e02fc809d6564c8c914b955e8210c7cda4a0ae6abaa8601a6388c0f",
-    "ffmpeg-n9.1-7-gb19b76de55-win64-gpl-9.1.zip": "9eed0a1d7afe36f2ecb44c03104a545c62ef87cc017f7d862ea18bffe0204a14",
-    "ffmpeg-n9.1-7-gb19b76de55-winarm64-gpl-9.1.zip": "aacf1a4bb73a3da118361d0a7e02dc9a3ebbd805b9218994b1a1cfad2579b73f",
-    "yt-dlp.exe@2026.11.23": "622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c",
-    "yt-dlp_arm64.exe@2026.11.23": "9bb324203d02970b70dab6c9f6a48bd5ff185db7859d562cdacd1dc655ccb72a",
-    "yt-dlp_linux@2026.11.23": "249ddb058234276bc449b9cd9492aad9f133bda5923c61a9e39983ae114ef17d",
-    "yt-dlp_linux_aarch64@2026.11.23": "fb847a2e4a9ddc8cf5fcfb4bb7f42ba8969ecf72068def0278074f9d300bd13c",
-    "yt-dlp_macos@2026.11.23": "57654854886d0398a798895aadf5173e2749fbb5e249b9f3728022ab376e11fb"
+    "ffmpeg-n9.1-16-gc287508b84-linux64-gpl-9.1.tar.xz": "fdb4dd608bbd9acdc38015358ab09f7b8c1c2be04a28147027666157ce833b1c",
+    "ffmpeg-n9.1-16-gc287508b84-linuxarm64-gpl-9.1.tar.xz": "8bfab154568b27cd6896b950ffdb3bb44006c46a8c805ec9cab5d78515d196ca",
+    "ffmpeg-n9.1-16-gc287508b84-win64-gpl-9.1.zip": "7c2a9c855276c3db93c792d38c95bce352d602f7f9cdb321551b54cb2a11d5f3",
+    "ffmpeg-n9.1-16-gc287508b84-winarm64-gpl-9.1.zip": "f10f31476a1e24ff56f0882c8283e3f2ba03bb1be69a54dc6b665fcac3955c2c",
+    "yt-dlp.exe@2026.12.06": "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5",
+    "yt-dlp_arm64.exe@2026.12.06": "c573b573e0a12d6889ab9c39a96377026cfb31b50503499f9793cca69c0f6c82",
+    "yt-dlp_linux@2026.12.06": "babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046",
+    "yt-dlp_linux_aarch64@2026.12.06": "08f4e51c5b8ed97db1a9ee4b0a30d4865472223f8ebb8684dc343f726e2cac31",
+    "yt-dlp_macos@2026.12.06": "4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417"
   },
   "binaries": {
     "ffmpeg": {
       "aarch64-apple-darwin": "bc18dd239c4e699e080f0d92d3707004a160da54e12f8d4946e4145080143d40",
-      "x86_64-unknown-linux-gnu": "91e5b1045b9cd1f7d5449307f5b10d4a1a149ddd750af1ce1402127463c1c3e2",
-      "aarch64-unknown-linux-gnu": "05ac1835f102a72a7d58554d0056cb588ee6dd0480c436073d1e24cc311606fd",
-      "x86_64-pc-windows-msvc": "943fb4f3be0e00b59b266dcc29c9936334d8e562215a55019525e5ce42f1ae99",
-      "aarch64-pc-windows-msvc": "f526f25627c5c38b0296d107b497d88adf35d03f0a0bc1d52c2468edd1b988b1"
+      "x86_64-unknown-linux-gnu": "ab59f73b7420b1e9f010ccd4216dd31fc1a02193f43a81242ec4047096dac404",
+      "aarch64-unknown-linux-gnu": "746b6df9146b4a7a140a5f56372f5e4ec39022e8fce5eb32bb90f1e887b82518",
+      "x86_64-pc-windows-msvc": "f3ec8200561678c84a95e43d70fa24262512bce13ecb6497ea4d820f7c603044",
+      "aarch64-pc-windows-msvc": "4886d9929a4afdeb0a1cf8e9d79bd3cc718926a8a4bfa48162909a314ccd7010"
     },
     "yt-dlp": {
-      "aarch64-apple-darwin": "57654854886d0398a798895aadf5173e2749fbb5e249b9f3728022ab376e11fb",
-      "x86_64-unknown-linux-gnu": "249ddb058234276bc449b9cd9492aad9f133bda5923c61a9e39983ae114ef17d",
-      "aarch64-unknown-linux-gnu": "fb847a2e4a9ddc8cf5fcfb4bb7f42ba8969ecf72068def0278074f9d300bd13c",
-      "x86_64-pc-windows-msvc": "622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c",
-      "aarch64-pc-windows-msvc": "9bb324203d02970b70dab6c9f6a48bd5ff185db7859d562cdacd1dc655ccb72a"
+      "aarch64-apple-darwin": "4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417",
+      "x86_64-unknown-linux-gnu": "babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046",
+      "aarch64-unknown-linux-gnu": "08f4e51c5b8ed97db1a9ee4b0a30d4865472223f8ebb8684dc343f726e2cac31",
+      "x86_64-pc-windows-msvc": "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5",
+      "aarch64-pc-windows-msvc": "c573b573e0a12d6889ab9c39a96377026cfb31b50503499f9793cca69c0f6c82"
     }
   }
 }
