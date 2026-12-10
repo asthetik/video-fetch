@@ -164,10 +164,17 @@ fn parse_length(s: &str) -> u64 {
 /// Bilibili covers are often protocol-relative (`//i0.hdslb.com/...`); complete to https.
 fn normalize_cover(pic: &str) -> String {
     if let Some(rest) = pic.strip_prefix("//") {
-        format!("https://{rest}")
-    } else {
-        pic.to_string()
+        return format!("https://{rest}");
     }
+    // The webview CSP allows https://*.hdslb.com only: a plain-http cover
+    // would be blocked and render as a broken tile.
+    if let Some(rest) = pic.strip_prefix("http://")
+        && let Some(host) = rest.split('/').next()
+        && (host == "hdslb.com" || host.ends_with(".hdslb.com"))
+    {
+        return format!("https://{rest}");
+    }
+    pic.to_string()
 }
 
 /// Bvid shape: "BV" + 10 ASCII alphanumerics. Batch items cross the IPC
@@ -327,6 +334,33 @@ pub async fn fetch_acc_info(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The webview CSP admits https://*.hdslb.com only; a cover URL left on
+    /// plain http renders as a broken tile. Protocol-relative and plain-http
+    /// hdslb URLs both come out https; other hosts are untouched.
+    #[test]
+    fn normalize_cover_upgrades_http_hdslb_only() {
+        assert_eq!(
+            normalize_cover("//i0.hdslb.com/bfs/archive/a.jpg"),
+            "https://i0.hdslb.com/bfs/archive/a.jpg"
+        );
+        assert_eq!(
+            normalize_cover("http://i0.hdslb.com/bfs/archive/a.jpg"),
+            "https://i0.hdslb.com/bfs/archive/a.jpg"
+        );
+        assert_eq!(
+            normalize_cover("http://hdslb.com/x.jpg"),
+            "https://hdslb.com/x.jpg"
+        );
+        assert_eq!(
+            normalize_cover("http://example.com/x.jpg"),
+            "http://example.com/x.jpg"
+        );
+        assert_eq!(
+            normalize_cover("http://evil-hdslb.com/x.jpg"),
+            "http://evil-hdslb.com/x.jpg"
+        );
+    }
 
     #[test]
     fn space_order_parse_and_str() {

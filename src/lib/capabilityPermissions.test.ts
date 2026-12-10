@@ -18,8 +18,29 @@ import { join } from "node:path";
 // developer's machine and fail on a clean checkout.
 
 const ROOT = join(import.meta.dirname, "..", "..");
-const CAPABILITY = join(ROOT, "src-tauri", "capabilities", "default.json");
+const CAPABILITY_DIR = join(ROOT, "src-tauri", "capabilities");
 const FRONTEND = join(ROOT, "src");
+
+interface CapabilityFile {
+  windows?: string[];
+  permissions: string[];
+}
+
+/**
+ * Every capability file, not just default.json: a permission split into a
+ * second file must still satisfy the frontend scan, and a second file that
+ * targets another window would hand that window an ACL surface nobody
+ * reviewed.
+ */
+function loadCapabilities(): CapabilityFile[] {
+  return readdirSync(CAPABILITY_DIR)
+    .filter((name) => name.endsWith(".json"))
+    .sort()
+    .map(
+      (name) =>
+        JSON.parse(readFileSync(join(CAPABILITY_DIR, name), "utf8")) as CapabilityFile,
+    );
+}
 
 /** `getCurrentWindow().method(` on one line, called directly on the literal. */
 const DIRECT_CALL = /getCurrentWindow\(\)\s*\.\s*([A-Za-z]+)\s*\(/g;
@@ -65,9 +86,20 @@ function scanFrontend() {
   return { calls, mentions, matched };
 }
 
+test("every capability file targets the main window only", () => {
+  const windows = new Set(loadCapabilities().flatMap((capability) => capability.windows ?? []));
+  assert.deepEqual(
+    [...windows].sort(),
+    ["main"],
+    "capability files must grant only the main window: a stray label hands ACL " +
+      "to a window that was never reviewed for it",
+  );
+});
+
 test("the capability grants a permission for every window method the frontend calls", () => {
-  const capability = JSON.parse(readFileSync(CAPABILITY, "utf8")) as { permissions: string[] };
-  const granted = new Set(capability.permissions);
+  const granted = new Set(
+    loadCapabilities().flatMap((capability) => capability.permissions),
+  );
   const { calls, mentions, matched } = scanFrontend();
 
   // A scan that finds nothing is a stale scan, not a passing one: the reveal in
@@ -95,7 +127,7 @@ test("the capability grants a permission for every window method the frontend ca
     assert.ok(
       granted.has(permission),
       `${where.join(", ")} calls getCurrentWindow().${method}(), and ` +
-        `src-tauri/capabilities/default.json does not grant ${permission}. ` +
+        `no file under src-tauri/capabilities grants ${permission}. ` +
         `Grant it there. If ${method} is not an ACL-gated command (the event ` +
         `helpers, such as onFocusChanged, are not), extend this test rather than ` +
         `granting a permission that does not exist: tauri-build rejects an ` +

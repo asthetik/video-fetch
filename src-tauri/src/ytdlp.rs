@@ -1599,8 +1599,12 @@ pub enum KillOutcome {
 /// is released before the kill: a std mutex guard must not live across the await.
 pub async fn kill_download(children: &DownloadChildren, job_id: &str) -> KillOutcome {
     let entry = {
-        let Ok(mut guard) = children.lock() else {
-            return KillOutcome::NoChild;
+        // Poison recovery, same rule as kill_download_blocking: a panicked
+        // writer must not hide a live child behind "NoChild" — cancel treats
+        // NoChild as "nothing is writing" and wipes the work dir under it.
+        let mut guard = match children.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
         };
         guard.remove(job_id)
     };
@@ -1640,8 +1644,7 @@ pub fn kill_download_blocking(children: &DownloadChildren, job_id: &str) -> bool
 /// Windows the kill blocks on `taskkill`, so it runs on the blocking pool; the
 /// Unix group SIGKILL is fire-and-forget and runs inline. Returns whether the
 /// whole tree is confirmed dead.
-async fn kill_entry_async(entry: RegisteredChild) -> bool {
-    let mut entry = entry;
+async fn kill_entry_async(mut entry: RegisteredChild) -> bool {
     #[cfg(windows)]
     {
         tokio::task::spawn_blocking(move || kill_child_process_tree(&mut entry.child))
@@ -3038,5 +3041,44 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             KillOutcome::NoChild
         );
         assert!(!kill_registered_child(&children, "ghost", 1).await);
+    }
+
+    /// A poisoned registry lock must not surface as NoChild: cancel treats
+    /// NoChild as "nothing is writing" and wipes the work dir under a child
+    /// that is still alive. The kill recovers the guard (the entries are
+    /// valid data; poison only means some writer panicked) and reaps.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_download_recovers_a_poisoned_registry() {
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let child = tokio::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        register_child(&children, "job-poison", 7, child).expect("registration");
+
+        // Poison the registry lock the way a panicking holder would.
+        let registry = Arc::clone(&children);
+        let _ = std::thread::spawn(move || {
+            let _guard = registry.lock().unwrap();
+            panic!("poison the registry");
+        })
+        .join();
+
+        let outcome = kill_download(&children, "job-poison").await;
+        assert_eq!(
+            outcome,
+            KillOutcome::TreeConfirmed,
+            "a poisoned lock must still reap the registered child"
+        );
+        assert!(
+            children
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty(),
+            "the entry must be removed despite the poison"
+        );
     }
 }

@@ -24,11 +24,23 @@ function directive(source: string, name: string): string {
 }
 
 test("index.html keeps no inline script body (anti-FOUC lives in an external sync script)", () => {
-  assert.doesNotMatch(
-    html,
-    /<script>\s*\n\S/,
-    "an inline classic script would need unsafe-inline or a fragile hash",
-  );
+  // Every script tag either loads an external source or has an empty body.
+  // A single-line `<script>x</script>` slipped past the old newline-anchored
+  // regex while still requiring unsafe-inline (or a hash) at runtime.
+  const tags = html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g);
+  let seen = 0;
+  for (const [, attrs, body] of tags) {
+    seen += 1;
+    if (/\bsrc\s*=/.test(attrs)) {
+      continue;
+    }
+    assert.equal(
+      body.trim(),
+      "",
+      `an inline script body would need unsafe-inline or a fragile hash: <script${attrs}>${body.slice(0, 40)}…`,
+    );
+  }
+  assert.ok(seen > 0, "index.html must still carry its external scripts");
   assert.match(
     html,
     /<script src="\/anti-fouc\.js"><\/script>/,
