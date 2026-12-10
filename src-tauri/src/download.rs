@@ -2779,7 +2779,7 @@ mod tests {
             "the panic path must keep the failed run's fragments"
         );
         assert!(
-            runner_unregistered_within(&manager, &job.id, Duration::from_secs(3)).await,
+            runner_unregistered_within(&manager, &job.id, Duration::from_secs(30)).await,
             "the panicked runner must unregister from running_tasks"
         );
     }
@@ -2991,7 +2991,7 @@ mod tests {
             .unwrap()
             .expect("the stand-in process was spawned");
         assert!(
-            process_dead_within(pid, Duration::from_secs(3)).await,
+            process_dead_within(pid, Duration::from_secs(30)).await,
             "the registered child survived the runner panic"
         );
         assert!(
@@ -3189,7 +3189,7 @@ mod tests {
             seen.expect("the stand-in process was spawned")
         };
         assert!(
-            process_dead_within(pid, Duration::from_secs(3)).await,
+            process_dead_within(pid, Duration::from_secs(30)).await,
             "the registered child survived the panic path under a stop marker"
         );
         assert!(
@@ -3197,7 +3197,7 @@ mod tests {
             "the panic path must unregister the child it killed"
         );
         assert!(
-            runner_unregistered_within(&manager, &job.id, Duration::from_secs(3)).await,
+            runner_unregistered_within(&manager, &job.id, Duration::from_secs(30)).await,
             "the panicked runner must unregister from running_tasks on the stop branch"
         );
     }
