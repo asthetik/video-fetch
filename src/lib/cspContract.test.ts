@@ -34,14 +34,22 @@ function directive(source: string, name: string): string {
 function inlineScriptBodies(source: string): string[] {
   interface Node {
     nodeName: string;
+    namespaceURI?: string;
     attrs?: { name: string }[];
     childNodes?: Node[];
+    /** A <template>'s children live here, not in childNodes. */
+    content?: Node;
     value?: string;
   }
+  const HTML_NS = "http://www.w3.org/1999/xhtml";
   const bodies: string[] = [];
   const walk = (node: Node) => {
     if (node.nodeName === "script") {
-      const hasSrc = (node.attrs ?? []).some((attr) => attr.name === "src");
+      // Only an HTML script loads a src attribute: an SVG <script src> is
+      // inert markup and its body executes regardless, so it never excuses.
+      const htmlScript = node.namespaceURI === HTML_NS;
+      const hasSrc =
+        htmlScript && (node.attrs ?? []).some((attr) => attr.name === "src");
       const text = (node.childNodes ?? [])
         .map((child) => child.value ?? "")
         .join("");
@@ -50,6 +58,7 @@ function inlineScriptBodies(source: string): string[] {
       }
     }
     for (const child of node.childNodes ?? []) walk(child);
+    if (node.content) walk(node.content);
   };
   walk(parseFragment(source) as unknown as Node);
   return bodies;
@@ -94,6 +103,10 @@ test("the inline-script scan is not fooled by hostile attribute shapes", () => {
     '<script src\u2028evil>evil()</script>',
     // Self-closing forms: script is not a void element; the body executes.
     '<script/>evil()</script>',
+    // <template> content lives under `content`, not childNodes.
+    '<template><script>evil()</script></template>',
+    // An SVG <script src> is inert markup: the body executes regardless.
+    '<svg><script src="x">evil()</script></svg>',
   ]) {
     const bodies = inlineScriptBodies(decoy);
     assert.equal(bodies.length, 1, `one inline body through: ${JSON.stringify(decoy)}`);
