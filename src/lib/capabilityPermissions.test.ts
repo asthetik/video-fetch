@@ -33,8 +33,18 @@ interface CapabilityFile {
  * reviewed.
  */
 function loadCapabilities(): CapabilityFile[] {
-  return readdirSync(CAPABILITY_DIR)
-    .filter((name) => name.endsWith(".json"))
+  const entries = readdirSync(CAPABILITY_DIR, { withFileTypes: true });
+  const forms = entries
+    .filter((entry) => !entry.isFile() || !entry.name.endsWith(".json"))
+    .map((entry) => entry.name);
+  assert.deepEqual(
+    forms,
+    [],
+    "capabilities/ must hold only top-level .json capability files: another " +
+      "form (a .toml or a nested directory) would silently skip every check below",
+  );
+  return entries
+    .map((entry) => entry.name)
     .sort()
     .map(
       (name) =>
@@ -87,13 +97,17 @@ function scanFrontend() {
 }
 
 test("every capability file targets the main window only", () => {
-  const windows = new Set(loadCapabilities().flatMap((capability) => capability.windows ?? []));
-  assert.deepEqual(
-    [...windows].sort(),
-    ["main"],
-    "capability files must grant only the main window: a stray label hands ACL " +
-      "to a window that was never reviewed for it",
-  );
+  // Per file, not a union: a file without `windows` applies to every window,
+  // and a union would let one file's [main] mask another's silence.
+  for (const capability of loadCapabilities()) {
+    assert.deepEqual(
+      capability.windows,
+      ["main"],
+      "every capability file must declare exactly windows: [main]: an omitted " +
+        "list grants every window, and a stray label hands ACL to a window " +
+        "that was never reviewed for it",
+    );
+  }
 });
 
 test("the capability grants a permission for every window method the frontend calls", () => {

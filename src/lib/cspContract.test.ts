@@ -27,11 +27,12 @@ test("index.html keeps no inline script body (anti-FOUC lives in an external syn
   // Every script tag either loads an external source or has an empty body.
   // A single-line `<script>x</script>` slipped past the old newline-anchored
   // regex while still requiring unsafe-inline (or a hash) at runtime.
-  const tags = html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g);
+  const tags = html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi);
   let seen = 0;
   for (const [, attrs, body] of tags) {
     seen += 1;
-    if (/\bsrc\s*=/.test(attrs)) {
+    // An attribute name boundary, not \b: `\bsrc=` also matches data-src.
+    if (/(?:^|\s)src\s*=/i.test(attrs)) {
       continue;
     }
     assert.equal(
@@ -40,6 +41,10 @@ test("index.html keeps no inline script body (anti-FOUC lives in an external syn
       `an inline script body would need unsafe-inline or a fragile hash: <script${attrs}>${body.slice(0, 40)}…`,
     );
   }
+  // An unclosed tag never matches the pair regex; count the openers so it
+  // cannot slip past silently.
+  const opens = (html.match(/<script\b/gi) ?? []).length;
+  assert.equal(seen, opens, "every <script> tag must be closed; a malformed tag would escape this scan");
   assert.ok(seen > 0, "index.html must still carry its external scripts");
   assert.match(
     html,
@@ -66,10 +71,19 @@ test("style-src keeps unsafe-inline for the toast library's runtime stylesheet",
   // under style-src 'self' every toast would render unstyled. Verified
   // against node_modules/sonner/dist/index.mjs; revisit this pin (and the
   // directive) only if sonner stops injecting its stylesheet.
+  const styleSrc = directive(csp, "style-src");
   assert.match(
-    directive(csp, "style-src"),
-    /unsafe-inline/,
+    styleSrc,
+    /(?:^|\s)'unsafe-inline'(?:\s|$)/,
     "removing unsafe-inline from style-src breaks the toast library's runtime stylesheet",
+  );
+  // A nonce/hash source makes browsers ignore 'unsafe-inline' wholesale —
+  // the directive would read as permissive while the injected stylesheet is
+  // blocked.
+  assert.doesNotMatch(
+    styleSrc,
+    /'(?:nonce|sha256|sha384|sha512)-/,
+    "a nonce/hash in style-src would disable 'unsafe-inline' and break the toasts",
   );
 });
 

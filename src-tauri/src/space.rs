@@ -163,16 +163,28 @@ fn parse_length(s: &str) -> u64 {
 
 /// Bilibili covers are often protocol-relative (`//i0.hdslb.com/...`); complete to https.
 fn normalize_cover(pic: &str) -> String {
+    // Protocol-relative URLs first: Url::parse rejects them without a base.
     if let Some(rest) = pic.strip_prefix("//") {
         return format!("https://{rest}");
     }
     // The webview CSP allows https://*.hdslb.com only: a plain-http cover
-    // would be blocked and render as a broken tile.
-    if let Some(rest) = pic.strip_prefix("http://")
-        && let Some(host) = rest.split('/').next()
-        && (host == "hdslb.com" || host.ends_with(".hdslb.com"))
-    {
-        return format!("https://{rest}");
+    // would be blocked and render as a broken tile. Parse instead of
+    // string-matching the authority, so host case and port forms cannot
+    // dodge the upgrade.
+    let Ok(mut url) = url::Url::parse(pic) else {
+        return pic.to_string();
+    };
+    if url.scheme() == "http" {
+        let is_hdslb = url
+            .host_str()
+            .map(|host| {
+                host.eq_ignore_ascii_case("hdslb.com")
+                    || host.to_ascii_lowercase().ends_with(".hdslb.com")
+            })
+            .unwrap_or(false);
+        if is_hdslb && url.set_scheme("https").is_ok() {
+            return url.to_string();
+        }
     }
     pic.to_string()
 }
@@ -351,6 +363,11 @@ mod tests {
         assert_eq!(
             normalize_cover("http://hdslb.com/x.jpg"),
             "https://hdslb.com/x.jpg"
+        );
+        // Url parsing makes the host checks case-correct and port-aware.
+        assert_eq!(
+            normalize_cover("HTTP://I0.HDSLB.COM/x.jpg"),
+            "https://i0.hdslb.com/x.jpg"
         );
         assert_eq!(
             normalize_cover("http://example.com/x.jpg"),

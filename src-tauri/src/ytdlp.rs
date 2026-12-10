@@ -1519,8 +1519,11 @@ pub(crate) fn register_child(
 /// always 0 for these registrations.
 pub(crate) async fn kill_stale_resolves(children: &DownloadChildren) -> usize {
     let victims: Vec<RegisteredChild> = {
-        let Ok(mut guard) = children.lock() else {
-            return 0;
+        // Poison recovery, same rule as kill_download: a panicked writer must
+        // not leave a superseded parse running.
+        let mut guard = match children.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
         };
         let keys: Vec<String> = guard
             .keys()
@@ -1545,8 +1548,11 @@ pub(crate) async fn kill_registered_child(
     token: u64,
 ) -> bool {
     let entry = {
-        let Ok(mut guard) = children.lock() else {
-            return false;
+        // Poison recovery, same rule as kill_download: refusing on a poisoned
+        // lock would leave the child alive with nothing left to reap it.
+        let mut guard = match children.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
         };
         if guard.get(job_id).map(|entry| entry.token) != Some(token) {
             return false;
@@ -3057,7 +3063,17 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             .kill_on_drop(true)
             .spawn()
             .unwrap();
+        let pid = child.id().expect("pid");
         register_child(&children, "job-poison", 7, child).expect("registration");
+        // A second registration exercises the token-checked sibling, which
+        // has the same poison rule.
+        let sibling = tokio::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        register_child(&children, "job-poison-sibling", 8, sibling).expect("registration");
 
         // Poison the registry lock the way a panicking holder would.
         let registry = Arc::clone(&children);
@@ -3074,11 +3090,30 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             "a poisoned lock must still reap the registered child"
         );
         assert!(
-            children
+            !children
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .is_empty(),
+                .contains_key("job-poison"),
             "the entry must be removed despite the poison"
+        );
+        // The return value is not the contract: poll the pid itself.
+        let pid = pid as libc::pid_t;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            // SAFETY: kill(pid, 0) only probes liveness; the pid belongs to
+            // the child this test spawned.
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the reaped child must actually die, not just report a kill"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            kill_registered_child(&children, "job-poison-sibling", 8).await,
+            "the token-checked kill must recover the same poisoned lock"
         );
     }
 }
