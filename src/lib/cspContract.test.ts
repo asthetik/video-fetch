@@ -132,6 +132,13 @@ test("the inline-script scan is not fooled by hostile attribute shapes", () => {
   }
   // The real external shape stays clean through the same scanner.
   assert.deepEqual(inlineScriptBodies('<script src="/ok.js"></script>'), []);
+  // An external script with a body is not an inline body — the src check is
+  // what keeps that distinction honest.
+  assert.deepEqual(
+    inlineScriptBodies('<script src="/ok.js">fallback()</script>'),
+    [],
+    "an external script's body must not be reported as inline",
+  );
   // A malformed document fails closed instead of scanning vacuously.
   assert.throws(() => inlineScriptBodies("<script>unclosed"));
 });
