@@ -162,7 +162,7 @@ fn parse_length(s: &str) -> u64 {
 }
 
 /// Bilibili covers are often protocol-relative (`//i0.hdslb.com/...`); complete to https.
-fn normalize_cover(pic: &str) -> String {
+pub(crate) fn normalize_cover(pic: &str) -> String {
     // Protocol-relative URLs first: Url::parse rejects them without a base.
     if let Some(rest) = pic.strip_prefix("//") {
         return format!("https://{rest}");
@@ -270,7 +270,7 @@ pub fn parse_flat_playlist(v: &Value, start: u64, end: u64) -> AppResult<SpacePa
                     .and_then(|t| t.get("url"))
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
-                    .map(|s| s.to_string()),
+                    .map(normalize_cover),
             });
         }
     }
@@ -449,6 +449,30 @@ mod tests {
         assert_eq!(parse_acc_info(&body).unwrap(), "蔡雅奇刑法");
         let bad = json!({ "code": -400, "message": "啥都木有" });
         assert!(parse_acc_info(&bad).is_err());
+    }
+
+    /// The yt-dlp flat-playlist fallback builds covers from the entry
+    /// thumbnails: they must pass the same https normalization as the API
+    /// paths (protocol-relative and plain-http material upgraded).
+    #[test]
+    fn parse_flat_playlist_normalizes_covers() {
+        let body = json!({
+            "entries": [
+                { "id": "BV1", "title": "a", "thumbnails": [{ "url": "//i0.hdslb.com/a.jpg" }] },
+                { "id": "BV2", "title": "b", "thumbnails": [{ "url": "http://i0.hdslb.com/b.jpg" }] },
+                { "id": "BV3", "title": "c", "thumbnails": [{ "url": "https://i0.hdslb.com/c.jpg" }] }
+            ]
+        });
+        let page = parse_flat_playlist(&body, 1, 50).unwrap();
+        let covers: Vec<Option<&str>> = page.items.iter().map(|i| i.cover.as_deref()).collect();
+        assert_eq!(
+            covers,
+            vec![
+                Some("https://i0.hdslb.com/a.jpg"),
+                Some("https://i0.hdslb.com/b.jpg"),
+                Some("https://i0.hdslb.com/c.jpg"),
+            ]
+        );
     }
 
     #[test]

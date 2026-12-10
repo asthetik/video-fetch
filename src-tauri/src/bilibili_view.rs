@@ -76,7 +76,10 @@ pub fn map_view_json(data: &Value, webpage_url: &str) -> AppResult<VideoMeta> {
         .pointer("/owner/name")
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    let thumbnail = data.get("pic").and_then(|v| v.as_str()).map(str::to_string);
+    let thumbnail = data
+        .get("pic")
+        .and_then(|v| v.as_str())
+        .map(crate::space::normalize_cover);
     let duration_secs = data.get("duration").and_then(|v| v.as_u64());
     let pages_val = data
         .get("pages")

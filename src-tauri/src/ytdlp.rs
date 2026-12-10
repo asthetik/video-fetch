@@ -187,13 +187,13 @@ fn map_video_meta(v: &serde_json::Value) -> AppResult<VideoMeta> {
     let mut thumbnail = v
         .get("thumbnail")
         .and_then(|x| x.as_str())
-        .map(str::to_string);
+        .map(crate::space::normalize_cover);
     if thumbnail.is_none() {
         let media_source = media_source_value(v);
         thumbnail = media_source
             .get("thumbnail")
             .and_then(|x| x.as_str())
-            .map(str::to_string);
+            .map(crate::space::normalize_cover);
     }
     // Playlists may only carry duration per entry, mirroring the thumbnail
     // fallback to the first media-bearing source.

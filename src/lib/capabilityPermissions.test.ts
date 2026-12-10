@@ -23,6 +23,7 @@ const FRONTEND = join(ROOT, "src");
 
 interface CapabilityFile {
   windows?: string[];
+  webviews?: string[];
   permissions: string[];
 }
 
@@ -33,7 +34,10 @@ interface CapabilityFile {
  * reviewed.
  */
 function loadCapabilities(): CapabilityFile[] {
-  const entries = readdirSync(CAPABILITY_DIR, { withFileTypes: true });
+  const entries = readdirSync(CAPABILITY_DIR, { withFileTypes: true }).filter(
+    // Editor/OS droppings (.DS_Store) are not capability files.
+    (entry) => !entry.name.startsWith("."),
+  );
   const forms = entries
     .filter((entry) => !entry.isFile() || !entry.name.endsWith(".json"))
     .map((entry) => entry.name);
@@ -97,15 +101,24 @@ function scanFrontend() {
 }
 
 test("every capability file targets the main window only", () => {
-  // Per file, not a union: a file without `windows` applies to every window,
-  // and a union would let one file's [main] mask another's silence.
+  // Per file, not a union: one file's [main] must not mask another file's
+  // silence. (Tauri 2.13 itself resolves an omitted list to no window, but
+  // declaring it keeps the target explicit and survives a future semantic
+  // change; `webviews` is refused outright — this app grants nothing by
+  // webview label.)
   for (const capability of loadCapabilities()) {
     assert.deepEqual(
       capability.windows,
       ["main"],
-      "every capability file must declare exactly windows: [main]: an omitted " +
-        "list grants every window, and a stray label hands ACL to a window " +
-        "that was never reviewed for it",
+      "every capability file must declare exactly windows: [main]: a stray " +
+        "label hands ACL to a window that was never reviewed for it, and an " +
+        "omitted list is ambiguous across Tauri versions",
+    );
+    assert.deepEqual(
+      capability.webviews ?? [],
+      [],
+      "capability files must not target webviews: the bilibili-login webview " +
+        "loads an external page and must keep zero IPC permissions",
     );
   }
 });
