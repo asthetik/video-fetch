@@ -8,25 +8,35 @@ requirement and without breaking the build. On 2026-12-13 it re-linked 23
 crates from windows-sys 0.61.2/0.101.0 down to 0.60.2; every check stayed
 green, and only a human reading the lock diff noticed.
 
-The guard compares the merge-base lock with the candidate lock:
+The guard compares the lock at the MERGE-BASE of --base and HEAD with the
+lock on disk:
 
   * packages: every (name, version) line that disappears must be either
     replaced by a version of the same name that is >= it (semver ordering),
-    or orphaned — all of its old referencers changed version or left the
-    graph, so the surviving dependents' releases explain the new shape. A
-    package whose name disappears entirely was deliberately dropped and is
-    not a regression.
+    or explained by its referencers — every dependent that referenced that
+    exact line changed version, left the graph, or dropped the dependency,
+    so the new releases account for the new shape (e.g. the schemars
+    0.9/1.2 lines vanished once serde_with's feature-driven schemars edge
+    went away). A line nobody referenced is still compared: a bare version
+    decrease is a regression even for an unreferenced package (the root
+    crate included). A package whose name disappears entirely was
+    deliberately dropped and is not a regression.
   * dependency edges: for a dependent whose own version is unchanged, every
     dependency it links must not resolve to a lower version than before. This
     is the edge rule that catches the windows-sys class: the dependent and
     the dependency both still exist, only the link moved down. Dependents
     whose own version changed are skipped — a new release of a crate may
-    legitimately pick an older transitive.
+    legitimately pick an older transitive; a downgrade that rides along in
+    the same regeneration as the dependent's own bump is therefore not
+    flagged (documented trade-off, keep an eye on lock diffs for releases
+    that bump and re-link in one go).
 
 Versions that cannot be parsed as semver are treated as uncomparable and
-skipped (never silently compared as strings). A dependency entry without an
-explicit version resolves only when the lock holds exactly one version of
-that name; ambiguous entries are skipped.
+skipped (never silently compared as strings). Dependency entries resolve
+from their explicit version token — plain ("dep 1.2.3") and
+source-qualified ("dep 1.2.3 (registry+...)") alike — or, versionless,
+only when the lock holds exactly one version of that name; ambiguous
+entries are skipped.
 
 Usage:
   check_cargo_lock_downgrades.py --base origin/main [--lock src-tauri/Cargo.lock]
@@ -34,9 +44,11 @@ Usage:
 
 Exit codes: 0 clean, 1 regressions found, 2 usage or parse error.
 
-When a regression is intentional (an upstream yank, a deliberate pin), add
-one exact ALLOWLIST entry with the reason: the tuple matches dependent,
-dependency, old version, new version.
+When a downgrade is intentional (an upstream yank, a deliberate pin), add
+one exact ALLOWLIST entry with the reason: (dependent, dependent_version,
+dependency, old_version, new_version, reason). Edge findings match all five
+version-bearing fields; a package-line finding matches dependency,
+old_version and new_version (its finding has no dependent dimension).
 """
 
 from __future__ import annotations
@@ -48,9 +60,12 @@ import sys
 import tomllib
 from pathlib import Path
 
-# (dependent, dependency, old_version, new_version, reason). Empty by
-# default: allowlisting a downgrade is a reviewed decision, not a setting.
-ALLOWLIST: tuple[tuple[str, str, str, str, str], ...] = ()
+# One tuple per reviewed exception:
+# (dependent, dependent_version, dependency, old_version, new_version, reason).
+# Empty by default: allowlisting a downgrade is a reviewed decision, not a
+# setting. Keying on the dependent's version keeps a reviewed entry from
+# silently covering a later release of the same crate.
+ALLOWLIST: tuple[tuple[str, str, str, str, str, str], ...] = ()
 
 _VERSION_RE = re.compile(
     r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$"
@@ -60,6 +75,14 @@ _VERSION_RE = re.compile(
 def die(msg: str, code: int = 2) -> "NoReturn":  # noqa: F821 - docstring only
     print(msg, file=sys.stderr)
     raise SystemExit(code)
+
+
+def read_lock_file(path: str, label: str) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except OSError as err:
+        die(f"cannot read {label} lock {path}: {err}")
+        return ""  # unreachable; die() exits
 
 
 def parse_version(version: str):
@@ -122,17 +145,22 @@ def parse_lock(text: str):
         name, version = package["name"], package["version"]
         versions.setdefault(name, set()).add(version)
         raw_deps[(name, version)] = package.get("dependencies", [])
-    edges: dict[tuple[str, str], dict[str, str]] = {}
+    edges: dict[tuple[str, str], dict[str, set[str]]] = {}
     for key, entries in raw_deps.items():
-        resolved: dict[str, str] = {}
+        resolved: dict[str, set[str]] = {}
         for entry in entries:
             parts = entry.split(" ")
-            if len(parts) == 2:
-                resolved[parts[0]] = parts[1]
+            if len(parts) >= 2 and parse_version(parts[1]) is not None:
+                # Explicit version token: plain "dep 1.2.3" and
+                # source-qualified "dep 1.2.3 (registry+...)" both. A
+                # dependent may legitimately list the same name at several
+                # versions (serde_with links schemars 0.9 and 1.2); keep
+                # them all — collapsing would corrupt the referencer index.
+                resolved.setdefault(parts[0], set()).add(parts[1])
                 continue
             candidates = versions.get(parts[0])
             if candidates and len(candidates) == 1:
-                resolved[parts[0]] = next(iter(candidates))
+                resolved.setdefault(parts[0], set()).add(next(iter(candidates)))
             # Ambiguous or missing versionless entries are skipped.
         edges[key] = resolved
     return versions, edges
@@ -141,16 +169,21 @@ def parse_lock(text: str):
 def find_regressions(
     old_text: str,
     new_text: str,
-    allowlist: tuple[tuple[str, str, str, str, str], ...] = ALLOWLIST,
+    allowlist: tuple[tuple[str, str, str, str, str, str], ...] = ALLOWLIST,
 ) -> list[str]:
     old_versions, old_edges = parse_lock(old_text)
     new_versions, new_edges = parse_lock(new_text)
-    allowed = {(dep, dependency, old, new) for dep, dependency, old, new, _ in allowlist}
+    edge_allowed = {
+        (dependent, dependent_version, dependency, old, new)
+        for dependent, dependent_version, dependency, old, new, _ in allowlist
+    }
+    package_allowed = {(dependency, old, new) for _, _, dependency, old, new, _ in allowlist}
 
-    def resolved_edges(edges: dict[tuple[str, str], dict[str, str]]):
+    def resolved_edges(edges: dict[tuple[str, str], dict[str, set[str]]]):
         for dependent_key, deps in edges.items():
-            for dependency, linked in deps.items():
-                yield dependent_key, dependency, linked
+            for dependency, linked_versions in deps.items():
+                for linked in linked_versions:
+                    yield dependent_key, dependency, linked
 
     # Reverse index of the OLD lock: which dependents referenced a given
     # (dependency, version) line.
@@ -162,9 +195,10 @@ def find_regressions(
 
     # Package rule: a version line may not disappear while a dependent that
     # still exists UNCHANGED keeps referencing that name. A line whose
-    # referencers were all upgraded or dropped is their call — the new
-    # release may legitimately need a different line (e.g. schemars 0.9/1.2
-    # lines vanished once serde_with left the graph).
+    # referencers were all upgraded, dropped, or no longer reference the
+    # dependency is their call — the new releases may legitimately reshape
+    # the graph. A line with NO referencers at all is still compared: a bare
+    # version decrease is a regression even for the root crate.
     for name, old_set in old_versions.items():
         if name not in new_versions:
             continue  # the dependency was dropped; removal is not a downgrade
@@ -173,7 +207,7 @@ def find_regressions(
             if old_version in new_set:
                 continue
             referencers = old_referencers.get((name, old_version), set())
-            if not any(
+            if referencers and not any(
                 referencer in new_edges and name in new_edges[referencer]
                 for referencer in referencers
             ):
@@ -192,6 +226,11 @@ def find_regressions(
                 for new_version in new_set
             )
             if comparable and not survivors:
+                if any(
+                    (name, old_version, new_version) in package_allowed
+                    for new_version in new_set
+                ):
+                    continue
                 regressions.append(
                     f"package {name}: {old_version} was replaced by "
                     f"{', '.join(sorted(new_set))} — a version decrease"
@@ -204,31 +243,64 @@ def find_regressions(
         if new_deps is None:
             continue  # the dependent itself changed version or was removed
         dependent, dependent_version = key
-        for dependency, old_linked in old_deps.items():
-            new_linked = new_deps.get(dependency)
-            if new_linked is None or new_linked == old_linked:
-                continue
-            if version_lt(new_linked, old_linked) is not True:
-                continue
-            if (dependent, dependency, old_linked, new_linked) in allowed:
-                continue
-            regressions.append(
-                f"{dependent} {dependent_version}: dependency {dependency} "
-                f"re-linked {old_linked} -> {new_linked} (downgrade)"
-            )
+        for dependency, old_linked_versions in old_deps.items():
+            new_linked_versions = new_deps.get(dependency)
+            if not new_linked_versions:
+                continue  # the dependency was dropped from this dependent
+            for old_linked in sorted(old_linked_versions):
+                if old_linked in new_linked_versions:
+                    continue
+                survivors = [
+                    new_linked
+                    for new_linked in new_linked_versions
+                    if version_lt(new_linked, old_linked) is False
+                    and version_lt(new_linked, old_linked) is not None
+                ]
+                comparable = any(
+                    version_lt(new_linked, old_linked) is not None
+                    for new_linked in new_linked_versions
+                )
+                if not comparable or survivors:
+                    continue  # went up, or uncomparable on both sides
+                if any(
+                    (dependent, dependent_version, dependency, old_linked, new_linked)
+                    in edge_allowed
+                    for new_linked in new_linked_versions
+                ):
+                    continue
+                regressions.append(
+                    f"{dependent} {dependent_version}: dependency {dependency} "
+                    f"re-linked {old_linked} -> "
+                    f"{', '.join(sorted(new_linked_versions))} (downgrade)"
+                )
 
     return regressions
 
 
 def read_lock_from_git(base_ref: str, lock_path: str) -> str:
+    """The lock at the merge-base of `base_ref` and HEAD.
+
+    The merge-base, not the branch tip: a base that moved forward after the
+    branch was cut must not present its own upgrades as this branch's
+    downgrades.
+    """
+    merge = subprocess.run(
+        ["git", "merge-base", base_ref, "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if merge.returncode != 0:
+        die(f"cannot resolve the merge-base of {base_ref} and HEAD:\n{merge.stderr}")
+    base_sha = merge.stdout.strip()
     result = subprocess.run(
-        ["git", "show", f"{base_ref}:{lock_path}"],
+        ["git", "show", f"{base_sha}:{lock_path}"],
         capture_output=True,
         text=True,
         check=False,
     )
     if result.returncode != 0:
-        die(f"cannot read {base_ref}:{lock_path} from git:\n{result.stderr}")
+        die(f"cannot read {lock_path} at merge-base {base_sha}:\n{result.stderr}")
     return result.stdout
 
 
@@ -236,7 +308,10 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description="Fail when a Cargo.lock change downgrades the resolved graph."
     )
-    parser.add_argument("--base", help="git ref whose Cargo.lock is the baseline")
+    parser.add_argument(
+        "--base",
+        help="git ref; the lock at its merge-base with HEAD is the baseline",
+    )
     parser.add_argument(
         "--lock",
         default="src-tauri/Cargo.lock",
@@ -247,16 +322,16 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     if args.old:
-        old_text = Path(args.old).read_text(encoding="utf-8")
+        old_text = read_lock_file(args.old, "baseline")
     elif args.base:
         old_text = read_lock_from_git(args.base, args.lock)
     else:
         die("need --base or --old")
         return 2  # unreachable; die() exits
     new_text = (
-        Path(args.new).read_text(encoding="utf-8")
+        read_lock_file(args.new, "candidate")
         if args.new
-        else Path(args.lock).read_text(encoding="utf-8")
+        else read_lock_file(args.lock, "candidate")
     )
 
     regressions = find_regressions(old_text, new_text)
@@ -267,9 +342,10 @@ def main(argv: list[str]) -> int:
         print(f"LOCK DOWNGRADE: {regression}")
     print(
         f"\n{len(regressions)} downgrade(s). If a downgrade is intentional, add an "
-        "exact ALLOWLIST entry with a reason in scripts/check_cargo_lock_downgrades.py; "
-        "otherwise restore the previous resolution (git checkout <base> -- Cargo.lock "
-        "&& cargo update) instead of accepting the re-resolution.",
+        "exact ALLOWLIST entry (dependent, dependent_version, dependency, old, new, "
+        "reason) in scripts/check_cargo_lock_downgrades.py; otherwise restore the "
+        "previous resolution (git checkout <base> -- Cargo.lock && cargo update) "
+        "instead of accepting the re-resolution.",
         file=sys.stderr,
     )
     return 1
