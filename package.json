@@ -1,7 +1,7 @@
 {
   "name": "video-fetch",
   "private": true,
-  "version": "0.4.8",
+  "version": "0.4.9",
   "author": "asthetik",
   "license": "Apache-2.0",
   "type": "module",
@@ -16,14 +16,14 @@
     "@fontsource/jetbrains-mono": "^5.3.1",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-opener": "^2.7.2",
-    "lucide-react": "^1.89.0",
+    "lucide-react": "^1.91.0",
     "motion": "^15.0.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "sonner": "^2.0.8"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.13.0",
+    "@tauri-apps/cli": "^2.13.1",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
