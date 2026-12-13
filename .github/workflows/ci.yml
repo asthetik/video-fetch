@@ -299,9 +299,20 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The lock guard diffs HEAD's Cargo.lock against the merge-base,
+          # so this job needs the base commit's history.
+          fetch-depth: 0
       - uses: actions/setup-python@v7
         with:
           python-version-file: ".python-version"
       - name: Unit test release helpers
         working-directory: scripts
         run: python -m unittest discover -p "test_*.py" -v
+      - name: Guard the lock against silent downgrades
+        # Pull requests only: cargo upgrade's recursive dedup has silently
+        # re-linked range-permitting dependents onto older dependency
+        # versions (windows-sys 0.60.2, 2026-12-13), which no build check
+        # notices. On push runs there is no base branch to compare with.
+        if: github.event_name == 'pull_request'
+        run: python scripts/check_cargo_lock_downgrades.py --base "origin/${{ github.base_ref }}"
