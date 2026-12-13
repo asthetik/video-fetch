@@ -1117,7 +1117,10 @@ pub struct DownloadRequest<'a> {
     /// The run's registration token (the manager's runner token): the only
     /// identity under which this run may take or kill its child, and the
     /// handle a panic cleanup outside this function uses to kill the same
-    /// registration. Minted once per run, so it never names two children.
+    /// registration. One run may spawn several children in sequence (a
+    /// transport retry reuses the token); registrations are serialized and a
+    /// retry starts only after the previous child is reaped, so one token
+    /// never names two children at once.
     pub token: u64,
     pub url: &'a str,
     pub format_id: &'a str,
@@ -1188,7 +1191,168 @@ pub(crate) fn looks_unmerged(reported: &Path, media_files: usize) -> bool {
     has_fragment_infix(&name) || (!reported.exists() && media_files >= 2)
 }
 
+/// How many spawns one download may take when the failure is
+/// transport-classed: the first attempt plus two retries. Each spawn re-runs
+/// yt-dlp's extraction and therefore asks Bilibili for a fresh playurl — a
+/// new CDN node — while yt-dlp's own retries re-request the same URL and
+/// cannot escape a dead edge node (0.4.8 field report: Bilibili assigned a P2P
+/// node whose TLS endpoint reset every connection; roughly a third of sampled
+/// nodes were broken).
+const DOWNLOAD_ATTEMPTS: u32 = 3;
+
+/// yt-dlp's same-URL retry budget per spawn. With the default 10 a dead CDN
+/// node costs 1+10 connection attempts (~114s observed in the field test)
+/// before the app-level retry — a fresh extraction, i.e. a new node — can
+/// take over. Three keeps a doomed attempt near 40s while still absorbing
+/// brief same-URL blips; a genuinely transient server recovers through the
+/// re-extraction anyway.
+const SAME_URL_RETRIES: u32 = 3;
+
+/// Wait between transport-failure spawns: short against yt-dlp's own
+/// minute-long same-URL retry budget, long enough to let a rate limit cool.
+const RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// Slice of the retry wait between stop-flag polls, shared with the download
+/// loop's pause/cancel poll arm so both cadences move together.
+const RETRY_BACKOFF_SLICE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Markers of a transport-class failure in yt-dlp's stderr: the connection
+/// itself died (reset, TLS EOF, timeout), as opposed to the request being
+/// rejected (HTTP errors) or the content being unsupported. Only these earn a
+/// fresh spawn: a fresh extraction resolves different CDN URLs, the one
+/// recovery yt-dlp's in-process retries cannot reach.
+///
+/// The numeric socket markers are the load-bearing locale-independent ones
+/// (CPython prints the errno/WinError number; the strerror text behind it is
+/// translated on localized systems, and the app's main market is Chinese),
+/// but errno values are per-OS — errno 61 is ECONNREFUSED on macOS and
+/// ENODATA on Linux — so each platform carries only its own codes.
+fn is_transport_failure(stderr_tail: &str) -> bool {
+    const SSL_MARKERS: [&str; 5] = [
+        "UNEXPECTED_EOF_WHILE_READING",
+        "EOF occurred in violation of protocol",
+        "SSL_ERROR_SYSCALL",
+        "RemoteDisconnected",
+        "IncompleteRead",
+    ];
+    // A node that dies mid-body (the canonical dead-node form) surfaces as
+    // CPython's IncompleteRead (str: "N bytes read, M more expected") or a
+    // urllib3 short-read ("Response ended prematurely", "Connection
+    // broken"); the class name above never appears in the printed text.
+    const SHORT_READ_MARKERS: [&str; 4] = [
+        "bytes read,",
+        "more expected",
+        "Response ended prematurely",
+        "Connection broken",
+    ];
+    #[cfg(target_os = "linux")]
+    const SOCKET_MARKERS: [&str; 7] = [
+        "[Errno 104]",
+        "[Errno 110]",
+        "[Errno 111]",
+        // Negative getaddrinfo codes: EAI_AGAIN / EAI_NONAME on Linux.
+        "[Errno -2]",
+        "[Errno -3]",
+        // ENETUNREACH / EHOSTUNREACH: the edge host lost its route.
+        "[Errno 101]",
+        "[Errno 113]",
+    ];
+    #[cfg(target_os = "macos")]
+    const SOCKET_MARKERS: [&str; 7] = [
+        "[Errno 54]",
+        "[Errno 60]",
+        "[Errno 61]",
+        // Darwin getaddrinfo codes are positive (EAI_AGAIN=2, EAI_NONAME=8)
+        // and share the errno space: [Errno 2] is also ENOENT, so a file
+        // error in the terminal line would cost at most two bounded
+        // respawns — accepted for a whole connection class that would
+        // otherwise never retry.
+        "[Errno 2]",
+        "[Errno 8]",
+        // ENETUNREACH / EHOSTUNREACH.
+        "[Errno 51]",
+        "[Errno 65]",
+    ];
+    #[cfg(target_os = "windows")]
+    const SOCKET_MARKERS: [&str; 7] = [
+        "[WinError 10053]",
+        "[WinError 10054]",
+        "[WinError 10060]",
+        "[WinError 10061]",
+        "[WinError 10051]",
+        "[WinError 10065]",
+        "[Errno 11001]",
+    ];
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    const SOCKET_MARKERS: [&str; 0] = [];
+    // English wording CPython/the OS emits on English locales; kept for them
+    // in addition to the numeric forms above.
+    const TEXT_MARKERS: [&str; 3] = [
+        "Connection reset by peer",
+        "Connection aborted",
+        "timed out",
+    ];
+
+    // Only the terminal error decides: yt-dlp prints its own recoverable
+    // transport warnings ("Connection reset... Retrying (3/10)") before a
+    // run can end on an unrelated fatal error, and scanning the whole tail
+    // would retry a deterministic failure (a terminal HTTP 403, say). A
+    // non-zero exit without any `ERROR:` line (a sidecar crash) is not a
+    // transport failure either: respawning it is speculative.
+    let Some(terminal) = stderr_tail
+        .lines()
+        .rev()
+        .find(|line| line.trim_start().starts_with("ERROR:"))
+    else {
+        return false;
+    };
+    SSL_MARKERS
+        .iter()
+        .chain(SHORT_READ_MARKERS.iter())
+        .chain(SOCKET_MARKERS.iter())
+        .chain(TEXT_MARKERS.iter())
+        .any(|marker| terminal.contains(marker))
+}
+
+/// One failed spawn. Only `Transport` failures are worth another process:
+/// a fresh extraction lands on a different CDN node.
+enum AttemptError {
+    /// The connection died mid-run.
+    Transport(AppError),
+    /// Anything a fresh spawn would reproduce — stop requests, spawn I/O,
+    /// rejected requests, undelivered output.
+    Fatal(AppError),
+}
+
+/// Local failures default to `Fatal`: `?` on an `AppError` must never earn a
+/// retry. The status check is the one place that chooses `Transport`.
+impl From<AppError> for AttemptError {
+    fn from(err: AppError) -> Self {
+        AttemptError::Fatal(err)
+    }
+}
+
+/// One spawn's inputs, fixed across retries.
+#[derive(Clone, Copy)]
+struct Attempt<'a> {
+    cfg: &'a YtDlpConfig,
+    job_id: &'a str,
+    token: u64,
+    url: &'a str,
+    selector: &'a str,
+    extract_audio: Option<&'a str>,
+    output_spec: &'a Path,
+    output_dir: &'a Path,
+    cookies_path: Option<&'a Path>,
+    children: &'a DownloadChildren,
+    stop_flags: &'a StopFlags,
+}
+
 /// Spawn yt-dlp to download a single video and stream progress from stdout/stderr.
+///
+/// Transport failures (the CDN node died mid-transfer) are retried with a
+/// fresh spawn: yt-dlp's extraction runs again and can land on a working
+/// node, which its own same-URL retries can never reach.
 pub async fn download(
     req: DownloadRequest<'_>,
     on_progress: impl Fn(ProgressUpdate) + Send,
@@ -1260,21 +1424,98 @@ pub async fn download(
             }
         }
     }
+    let attempt = Attempt {
+        cfg,
+        job_id,
+        token,
+        url: &url,
+        selector: &plan.selector,
+        extract_audio: plan.extract_audio.as_deref(),
+        output_spec: &output_spec,
+        output_dir,
+        cookies_path,
+        children,
+        stop_flags,
+    };
+
+    let mut on_progress = on_progress;
+    let mut attempts = 0u32;
+    loop {
+        attempts += 1;
+        match download_once(&attempt, &mut on_progress).await {
+            Ok(path) => return Ok(path),
+            Err(AttemptError::Fatal(err)) => return Err(err),
+            Err(AttemptError::Transport(err)) => {
+                if attempts >= DOWNLOAD_ATTEMPTS {
+                    return Err(AppError::Message(format!(
+                        "{err}（网络连接反复中断，已自动重试 {} 次，请稍后重试）",
+                        DOWNLOAD_ATTEMPTS - 1
+                    )));
+                }
+                tracing::info!(
+                    target: "core",
+                    "download: 传输中断，重新解析后重试 {job_id}（第 {attempts} 次）"
+                );
+                wait_before_retry(stop_flags, job_id).await?;
+            }
+        }
+    }
+}
+
+/// The retry wait between transport-failure spawns, sliced so a stop request
+/// is noticed within one poll interval: a paused job must not sit out the
+/// whole wait, and must never respawn after the flag lands.
+async fn wait_before_retry(stop_flags: &StopFlags, job_id: &str) -> AppResult<()> {
+    let deadline = tokio::time::Instant::now() + RETRY_BACKOFF;
+    loop {
+        if let Some(kind) = stop_kind_of(stop_flags, job_id) {
+            return Err(stop_err(kind));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(());
+        }
+        tokio::time::sleep(RETRY_BACKOFF_SLICE).await;
+    }
+}
+
+/// One spawn of the yt-dlp download. Everything a retry reproduces exactly —
+/// the selector, the output spec, the stop flags — comes from `Attempt`; the
+/// per-spawn state (child, streams, stderr tail, final path) lives here. The
+/// callback is borrowed mutably rather than shared: a shared borrow across
+/// an await would demand `Sync`, the callback is only `Send`, and `&mut F`
+/// stays `Send` whenever `F` does.
+async fn download_once<F: Fn(ProgressUpdate) + Send>(
+    attempt: &Attempt<'_>,
+    on_progress: &mut F,
+) -> Result<PathBuf, AttemptError> {
+    let Attempt {
+        cfg,
+        job_id,
+        token,
+        url,
+        selector,
+        extract_audio,
+        output_spec,
+        output_dir,
+        cookies_path,
+        children,
+        stop_flags,
+    } = *attempt;
     let mut cmd = cfg_command(cfg, cookies_path);
-    cmd.arg("-f").arg(&plan.selector);
+    cmd.arg("-f").arg(selector);
     // Bilibili DASH selectors (vh height caps, exact single-P bands, multi-P
     // codec options) all resolve through bestvideo[...]; sort by resolution then
     // bitrate so the default download stays on the highest-bitrate stream.
     // Numeric yt-dlp ids and other platforms keep yt-dlp's default ordering.
-    if plan.selector.starts_with("bestvideo[") {
+    if selector.starts_with("bestvideo[") {
         cmd.arg("--format-sort").arg("res,tbr");
     }
-    if let Some(fmt) = plan.extract_audio.as_deref() {
+    if let Some(fmt) = extract_audio {
         cmd.arg("-x").arg("--audio-format").arg(fmt);
     }
     cmd
         .arg("-o")
-        .arg(&output_spec)
+        .arg(output_spec)
         .arg("--no-playlist")
         .arg("--newline")
         .arg("--progress")
@@ -1285,9 +1526,15 @@ pub async fn download(
         .arg("--encoding")
         .arg("utf-8")
         .arg("--print")
-        .arg("after_move:filepath");
+        .arg("after_move:filepath")
+        // A dead node never recovers on the same URL; the app-level retry
+        // re-extracts instead, so keep the doomed attempt short.
+        .arg("--retries")
+        .arg(SAME_URL_RETRIES.to_string())
+        .arg("--fragment-retries")
+        .arg(SAME_URL_RETRIES.to_string());
 
-    arg_url(&mut cmd, &url);
+    arg_url(&mut cmd, url);
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
     cmd.kill_on_drop(true);
@@ -1315,7 +1562,7 @@ pub async fn download(
     // A stop may have raced before the child was registered; honor it now.
     if let Some(kind) = stop_kind_of(stop_flags, job_id) {
         kill_registered_child(children, job_id, token).await;
-        return Err(stop_err(kind));
+        return Err(stop_err(kind).into());
     }
 
     let mut stdout_lines = BufReader::new(stdout).lines();
@@ -1330,10 +1577,10 @@ pub async fn download(
             break;
         }
         tokio::select! {
-            _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {
+            _ = tokio::time::sleep(RETRY_BACKOFF_SLICE) => {
                 if let Some(kind) = stop_kind_of(stop_flags, job_id) {
                     kill_registered_child(children, job_id, token).await;
-                    return Err(stop_err(kind));
+                    return Err(stop_err(kind).into());
                 }
             }
             line = stdout_lines.next_line(), if !stdout_done => {
@@ -1355,7 +1602,7 @@ pub async fn download(
                         // tree: dropping just the direct child would leave the
                         // PyInstaller second stage running.
                         kill_registered_child(children, job_id, token).await;
-                        return Err(AppError::Message(format!("读取 yt-dlp 输出失败: {e}")));
+                        return Err(AppError::Message(format!("读取 yt-dlp 输出失败: {e}")).into());
                     }
                 }
             }
@@ -1376,7 +1623,7 @@ pub async fn download(
                     Ok(None) => stderr_done = true,
                     Err(e) => {
                         kill_registered_child(children, job_id, token).await;
-                        return Err(AppError::Message(format!("读取 yt-dlp 进度失败: {e}")));
+                        return Err(AppError::Message(format!("读取 yt-dlp 进度失败: {e}")).into());
                     }
                 }
             }
@@ -1396,7 +1643,14 @@ pub async fn download(
         } else {
             format!("yt-dlp 下载失败: {detail}")
         };
-        return Err(AppError::Message(msg));
+        let err = AppError::Message(msg);
+        // A dead connection earns a fresh spawn (new playurl, new CDN node);
+        // a rejected request or a local failure would fail the same way.
+        return Err(if is_transport_failure(&stderr_tail) {
+            AttemptError::Transport(err)
+        } else {
+            AttemptError::Fatal(err)
+        });
     }
 
     let final_path = final_path.ok_or_else(|| AppError::Message("yt-dlp 未返回输出路径".into()))?;
@@ -1432,7 +1686,8 @@ pub async fn download(
         );
         return Err(AppError::Message(
             "音视频流未合成完整文件（下载组件异常）。请重新安装影取后重试。".into(),
-        ));
+        )
+        .into());
     }
 
     Ok(final_path)
@@ -3032,6 +3287,677 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         .unwrap();
 
         assert_huge_multibyte_stderr_tail_fails_instead_of_panicking(dir.path(), &script).await;
+    }
+
+    /// The 0.4.8 field report carried this exact line: Bilibili's playurl had
+    /// assigned a P2P edge node (`*.edge.mountaintoys.cn`) that reset every
+    /// TLS connection, and yt-dlp burned its ten same-URL retries on the dead
+    /// node before giving up. Only connection-level markers may trigger the
+    /// app-level retry — an HTTP 403 or an unsupported URL would fail
+    /// identically on a fresh spawn and must not burn two more processes.
+    ///
+    /// Value: protects=the transport classifier behind the retry loop;
+    /// fails_when=the marker list stops matching a real connection failure
+    /// (retry never fires) or starts matching content errors (every doomed
+    /// job costs three spawns); why_new=no app-level retry existed;
+    /// seam=none
+    #[test]
+    fn transport_failures_are_classified_for_retry() {
+        // One line per marker, each carrying exactly that marker and no
+        // other: deleting any single entry from the marker lists must fail
+        // this test on the platform that owns it.
+        let mut transport_lines: Vec<&str> = vec![
+            "ERROR: [SSL: UNEXPECTED_EOF_WHILE_READING] unexpected eof",
+            "ERROR: [SSL: BAD_LENGTH] EOF occurred in violation of protocol",
+            "ERROR: [SSL: SSL_ERROR_SYSCALL] unexpected eof",
+            "ERROR: RemoteDisconnected('Remote end closed connection without response')",
+            "ERROR: IncompleteRead",
+            "ERROR: [download] Got error: 12345 bytes read, stream aborted",
+            "ERROR: 67890 more expected",
+            "ERROR: Response ended prematurely",
+            "ERROR: Connection broken: ConnectionError('reset')",
+            "ERROR: ('Connection reset by peer', OSError(54, 'ignored'))",
+            "ERROR: ('Connection aborted.', OSError(9, 'ignored'))",
+            "ERROR: The read operation timed out",
+        ];
+        #[cfg(target_os = "linux")]
+        transport_lines.extend([
+            "ERROR: [Errno 104] io failure",
+            "ERROR: [Errno 110] io failure",
+            "ERROR: [Errno 111] io failure",
+            "ERROR: [Errno -2] io failure",
+            "ERROR: [Errno -3] io failure",
+            "ERROR: [Errno 101] io failure",
+            "ERROR: [Errno 113] io failure",
+        ]);
+        #[cfg(target_os = "macos")]
+        transport_lines.extend([
+            "ERROR: [Errno 54] io failure",
+            "ERROR: [Errno 60] io failure",
+            "ERROR: [Errno 61] io failure",
+            "ERROR: [Errno 2] io failure",
+            "ERROR: [Errno 8] io failure",
+            "ERROR: [Errno 51] io failure",
+            "ERROR: [Errno 65] io failure",
+        ]);
+        #[cfg(target_os = "windows")]
+        transport_lines.extend([
+            "ERROR: [WinError 10053] io failure",
+            "ERROR: [WinError 10054] io failure",
+            "ERROR: [WinError 10060] io failure",
+            "ERROR: [WinError 10061] io failure",
+            "ERROR: [WinError 10051] io failure",
+            "ERROR: [WinError 10065] io failure",
+            "ERROR: [Errno 11001] io failure",
+        ]);
+        for line in &transport_lines {
+            assert!(is_transport_failure(line), "marker lost for: {line}");
+        }
+
+        // The reported line, verbatim (0.4.8 field report).
+        assert!(is_transport_failure(
+            "ERROR: \r[download] Got error: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1082). Giving up after 10 retries"
+        ));
+        // A localized Windows failure: the number survives translation.
+        #[cfg(target_os = "windows")]
+        assert!(is_transport_failure(
+            "ERROR: Got error: [WinError 10054] 远程主机强迫关闭了一个现有的连接。"
+        ));
+
+        // Only the terminal ERROR line decides: a transport WARNING that
+        // yt-dlp itself recovered from must not turn a later fatal HTTP
+        // error into two extra spawns.
+        assert!(!is_transport_failure(
+            "WARNING: [download] Got error: [Errno 104] Connection reset by peer. Retrying (1/10)...\nERROR: [download] HTTP Error 403: Forbidden"
+        ));
+        // ...while a terminal transport ERROR stays a retry even when an
+        // earlier line was a rejection.
+        assert!(is_transport_failure(
+            "ERROR: [download] HTTP Error 403: Forbidden\nERROR: [download] Got error: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol. Giving up after 10 retries"
+        ));
+        // A non-zero exit with no ERROR line at all (a sidecar crash) is not
+        // transport: respawning it is speculative.
+        assert!(!is_transport_failure(
+            "WARNING: [download] Got error: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol. Retrying (1/10)...\nTraceback (most recent call last):\n  ..."
+        ));
+
+        assert!(!is_transport_failure(
+            "ERROR: [bilibili] 4: HTTP Error 403: Forbidden"
+        ));
+        assert!(!is_transport_failure(
+            "ERROR: Unsupported URL: https://example.com/x"
+        ));
+        assert!(!is_transport_failure(
+            "ERROR: ffmpeg is not installed. The streams will not be merged"
+        ));
+        assert!(!is_transport_failure(
+            "ERROR: 该视频没有 Hi-Res 无损音源，无法下载 FLAC"
+        ));
+        assert!(!is_transport_failure(""));
+    }
+
+    /// Drives the real `ytdlp::download` path against a fake yt-dlp in
+    /// `dir`, returning the outcome and how many spawns the fake recorded
+    /// (one `spawn-<n>.done` marker per invocation — sequential by
+    /// construction, since each retry awaits the previous spawn).
+    #[cfg(any(unix, windows))]
+    async fn drive_fake_download(
+        dir: &std::path::Path,
+        script: &std::path::Path,
+    ) -> (Result<PathBuf, String>, usize) {
+        let work_root = dir.join("work");
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let stop_flags: StopFlags = Arc::new(Mutex::new(HashMap::new()));
+
+        let job = crate::models::DownloadJob {
+            uploader: String::new(),
+            id: "job-retry".into(),
+            url: "https://www.bilibili.com/video/BV1xx".into(),
+            video_id: "BV1xx".into(),
+            page_index: 1,
+            format_id: "80".into(),
+            audio_format: None,
+            title: "demo".into(),
+            output_template: "%(title)s [%(id)s].%(ext)s".into(),
+            status: crate::models::JobStatus::Running,
+            progress: 0.0,
+            error: None,
+            output_path: None,
+            thumbnail_url: None,
+            duration_secs: None,
+            file_size: None,
+            created_at: None,
+        };
+        let downloader = crate::download::YtDlpDownloader::new(
+            YtDlpConfig {
+                yt_dlp_path: script.to_path_buf(),
+                ffmpeg_path: None,
+            },
+            work_root,
+            None,
+            children,
+            stop_flags,
+        );
+        use crate::download::Downloader as _;
+        let result = downloader.run(&job, 1, Box::new(|_| {})).await;
+        let spawns = fake_spawns(dir);
+        (result, spawns)
+    }
+
+    #[cfg(any(unix, windows))]
+    fn fake_spawns(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("spawn-"))
+            .count()
+    }
+
+    /// Shared body of the transport-retry regressions: a fake yt-dlp that
+    /// fails transport-classed on its first two spawns and then succeeds must
+    /// make the app re-extract and try a fresh process, not inherit yt-dlp's
+    /// same-URL retry policy (the dead-node mode from the 0.4.8 field report:
+    /// Bilibili assigned a P2P edge node whose TLS endpoint reset every
+    /// connection, and all ten in-process retries hit the same broken URL).
+    ///
+    /// Value: protects=the retry loop and its fresh-spawn semantics;
+    /// fails_when=transport failures return without respawning (spawns stays
+    /// 1 and the job fails); why_new=no app-level retry existed; seam=none
+    #[cfg(any(unix, windows))]
+    async fn assert_transport_failure_is_retried_with_a_fresh_spawn(
+        dir: &std::path::Path,
+        script: &std::path::Path,
+    ) {
+        let (result, spawns) = drive_fake_download(dir, script).await;
+        let path = result.expect("a transport failure must be retried with a fresh extraction");
+        assert!(
+            path.exists(),
+            "the fake's success output must be a real file"
+        );
+        assert_eq!(
+            spawns, 3,
+            "two transport failures then a success must take three spawns"
+        );
+        // The shortened same-URL retry budget must reach every spawned
+        // yt-dlp as an exact argv pair: the default 10 is what made a dead
+        // node cost ~2 minutes before the app-level retry could take over.
+        // Every recorded spawn line must carry "… --retries 3
+        // --fragment-retries 3 …" on token boundaries — a run that only
+        // passes the flags on its first spawn, a fragment budget that
+        // drifted (e.g. 30), or a retyped SAME_URL_RETRIES constant must
+        // not slip through. Pinned on the unix fake (the Windows fake does
+        // not record argv); the flag construction itself is shared by both
+        // platforms.
+        #[cfg(unix)]
+        {
+            let recorded = std::fs::read_to_string(dir.join("args.txt")).unwrap_or_default();
+            let spawn_lines: Vec<&str> = recorded.lines().collect();
+            assert_eq!(
+                spawn_lines.len(),
+                spawns,
+                "one recorded argv line per spawn: {recorded}"
+            );
+            // Literal, not SAME_URL_RETRIES: the CHANGELOG promises 3, and a
+            // test that derives its expectation from the constant under test
+            // cannot notice the constant drifting.
+            let budget = "3";
+            for line in spawn_lines {
+                let args: Vec<&str> = line.split_whitespace().collect();
+                let exact = args.windows(4).any(|w| {
+                    w[0] == "--retries"
+                        && w[1] == budget
+                        && w[2] == "--fragment-retries"
+                        && w[3] == budget
+                });
+                assert!(
+                    exact,
+                    "every spawn must carry --retries {budget} --fragment-retries {budget}: {line}"
+                );
+            }
+            // The delivered path must be the fake's real product inside the
+            // job's work dir, not the script itself echoing its own path: a
+            // regression in stdout-path selection must not pass this test.
+            assert!(
+                path.file_name()
+                    .is_some_and(|name| name == "fake-product.mp4"),
+                "the delivered path must be the fake's product: {}",
+                path.display()
+            );
+            assert!(
+                path.starts_with(dir.join("work")),
+                "the product must live under the job's work dir: {}",
+                path.display()
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_transport_failure_is_retried_with_a_fresh_spawn() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n\
+             d=$(dirname \"$0\")\n\
+             n=0\n\
+             while [ -e \"$d/spawn-$n.done\" ]; do n=$((n+1)); done\n\
+             : > \"$d/spawn-$n.done\"\n\
+             printf '%s\\n' \"$*\" >> \"$d/args.txt\"\n\
+             if [ \"$n\" -lt 2 ]; then\n\
+               printf 'ERROR: \\r[download] Got error: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1082). Giving up after 10 retries\\n' >&2\n\
+               exit 1\n\
+             fi\n\
+             o=\"\"\n\
+             prev=\"\"\n\
+             for a in \"$@\"; do\n\
+               if [ \"$prev\" = \"-o\" ]; then o=\"$a\"; fi\n\
+               prev=\"$a\"\n\
+             done\n\
+             out=\"$(dirname \"$o\")/fake-product.mp4\"\n\
+             : > \"$out\"\n\
+             printf '%s\\n' \"$out\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_transport_failure_is_retried_with_a_fresh_spawn(dir.path(), &script).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_transport_failure_is_retried_with_a_fresh_spawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp.bat");
+        std::fs::write(
+            &script,
+            "@echo off\r\n\
+             set \"d=%~dp0\"\r\n\
+             set /a n=0\r\n\
+             :probe\r\n\
+             if exist \"%d%spawn-%n%.done\" (\r\n\
+               set /a n+=1\r\n\
+               goto probe\r\n\
+             )\r\n\
+             echo x> \"%d%spawn-%n%.done\"\r\n\
+             if %n% LSS 2 (\r\n\
+               echo ERROR: [download] Got error: [WinError 10054] An existing connection was forcibly closed by the remote host 1>&2\r\n\
+               exit /b 1\r\n\
+             )\r\n\
+             echo %~f0\r\n\
+             exit /b 0\r\n",
+        )
+        .unwrap();
+
+        assert_transport_failure_is_retried_with_a_fresh_spawn(dir.path(), &script).await;
+    }
+
+    /// Shared body of the no-retry regression: a failure the classifier must
+    /// not treat as transport (an HTTP 403 here) ends the job after one
+    /// spawn. Respawn-and-re-resolve cannot fix a rejected request, and the
+    /// extra processes would just delay the failure the user needs to see.
+    ///
+    /// Value: protects=the classifier's negative side; fails_when=every
+    /// failure is retried (spawns grows to the budget); why_new=no app-level
+    /// retry existed; seam=none
+    #[cfg(any(unix, windows))]
+    async fn assert_non_transport_failure_is_not_retried(
+        dir: &std::path::Path,
+        script: &std::path::Path,
+    ) {
+        let (result, spawns) = drive_fake_download(dir, script).await;
+        let err = result.expect_err("an HTTP error is not a transport failure");
+        assert!(err.contains("HTTP Error 403"), "unexpected error: {err}");
+        assert_eq!(spawns, 1, "a non-transport failure must not respawn");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_non_transport_failure_is_not_retried() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n\
+             d=$(dirname \"$0\")\n\
+             n=0\n\
+             while [ -e \"$d/spawn-$n.done\" ]; do n=$((n+1)); done\n\
+             : > \"$d/spawn-$n.done\"\n\
+             printf 'ERROR: [bilibili] Unable to download JSON metadata: HTTP Error 403: Forbidden\\n' >&2\n\
+             exit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_non_transport_failure_is_not_retried(dir.path(), &script).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_non_transport_failure_is_not_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp.bat");
+        std::fs::write(
+            &script,
+            "@echo off\r\n\
+             set \"d=%~dp0\"\r\n\
+             set /a n=0\r\n\
+             :probe\r\n\
+             if exist \"%d%spawn-%n%.done\" (\r\n\
+               set /a n+=1\r\n\
+               goto probe\r\n\
+             )\r\n\
+             echo x> \"%d%spawn-%n%.done\"\r\n\
+             echo ERROR: [bilibili] Unable to download JSON metadata: HTTP Error 403: Forbidden 1>&2\r\n\
+             exit /b 1\r\n",
+        )
+        .unwrap();
+
+        assert_non_transport_failure_is_not_retried(dir.path(), &script).await;
+    }
+
+    /// Shared body of the retry-exhaustion regression: a node that never
+    /// recovers ends the job after the full budget, the raw SSL cause
+    /// survives in the message (diagnosis), and the message says the
+    /// automatic retries were exhausted (the user's cue to retry later).
+    ///
+    /// Value: protects=the retry budget bound and the exhaustion hint;
+    /// fails_when=the loop retries without bound (the run hangs), or the
+    /// failure ships without saying what happened; why_new=no app-level
+    /// retry existed; seam=none
+    #[cfg(any(unix, windows))]
+    async fn assert_exhausted_transport_retries_fail_with_a_hint(
+        dir: &std::path::Path,
+        script: &std::path::Path,
+    ) {
+        let (result, spawns) = drive_fake_download(dir, script).await;
+        let err = result.expect_err("a node that never recovers must fail the job");
+        assert!(
+            err.contains("UNEXPECTED_EOF_WHILE_READING"),
+            "the raw cause must survive into the error: {err}"
+        );
+        assert!(
+            err.contains(&format!("已自动重试 {} 次", spawns - 1)),
+            "the message's retry count must match the respawns: {err}"
+        );
+        assert_eq!(spawns, 3, "the retry budget is three spawns");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn exhausted_transport_retries_fail_with_a_hint() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n\
+             d=$(dirname \"$0\")\n\
+             n=0\n\
+             while [ -e \"$d/spawn-$n.done\" ]; do n=$((n+1)); done\n\
+             : > \"$d/spawn-$n.done\"\n\
+             printf 'ERROR: [download] Got error: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1082). Giving up after 10 retries\\n' >&2\n\
+             exit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_exhausted_transport_retries_fail_with_a_hint(dir.path(), &script).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn exhausted_transport_retries_fail_with_a_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp.bat");
+        std::fs::write(
+            &script,
+            "@echo off\r\n\
+             set \"d=%~dp0\"\r\n\
+             set /a n=0\r\n\
+             :probe\r\n\
+             if exist \"%d%spawn-%n%.done\" (\r\n\
+               set /a n+=1\r\n\
+               goto probe\r\n\
+             )\r\n\
+             echo x> \"%d%spawn-%n%.done\"\r\n\
+             echo ERROR: [download] Got error: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol 1>&2\r\n\
+             exit /b 1\r\n",
+        )
+        .unwrap();
+
+        assert_exhausted_transport_retries_fail_with_a_hint(dir.path(), &script).await;
+    }
+
+    /// A stop that lands between transport retries must end the run as that
+    /// stop kind says, not race the next spawn. The flag is set once the
+    /// first child has provably exited (its pid no longer resolves), so the
+    /// stop is seen by the retry wait; deleting the fake makes any
+    /// unauthorized respawn fail to exec — a spawn error instead of the stop
+    /// error, which pins the no-respawn rule deterministically.
+    ///
+    /// Value: protects=the stop checks around the retry wait for both stop
+    /// kinds; fails_when=the retry wait ignores the flag and respawns a job
+    /// the user stopped; why_new=no retry wait existed; seam=none
+    #[cfg(unix)]
+    async fn assert_stop_between_transport_retries(
+        stop: StopKind,
+        expected_message: &str,
+        job_id: &str,
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n\
+             d=$(dirname \"$0\")\n\
+             echo $$ > \"$d/child.pid\"\n\
+             n=0\n\
+             while [ -e \"$d/spawn-$n.done\" ]; do n=$((n+1)); done\n\
+             : > \"$d/spawn-$n.done\"\n\
+             printf 'ERROR: [download] Got error: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1082). Giving up after 10 retries\\n' >&2\n\
+             exit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let work_root = dir.path().join("work");
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let stop_flags: StopFlags = Arc::new(Mutex::new(HashMap::new()));
+
+        let job = crate::models::DownloadJob {
+            uploader: String::new(),
+            id: job_id.into(),
+            url: "https://www.bilibili.com/video/BV1xx".into(),
+            video_id: "BV1xx".into(),
+            page_index: 1,
+            format_id: "80".into(),
+            audio_format: None,
+            title: "demo".into(),
+            output_template: "%(title)s [%(id)s].%(ext)s".into(),
+            status: crate::models::JobStatus::Running,
+            progress: 0.0,
+            error: None,
+            output_path: None,
+            thumbnail_url: None,
+            duration_secs: None,
+            file_size: None,
+            created_at: None,
+        };
+        let downloader = crate::download::YtDlpDownloader::new(
+            YtDlpConfig {
+                yt_dlp_path: script.clone(),
+                ffmpeg_path: None,
+            },
+            work_root,
+            None,
+            children,
+            Arc::clone(&stop_flags),
+        );
+
+        let handle = tokio::spawn(async move {
+            use crate::download::Downloader as _;
+            downloader.run(&job, 1, Box::new(|_| {})).await
+        });
+
+        // Wait until the first child has exited and been reaped: the pid
+        // stops resolving only after the run's wait() returned, so the stop
+        // below necessarily lands after the attempt, inside the retry wait.
+        let pid_file = dir.path().join("child.pid");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the fake yt-dlp never exited"
+            );
+            if let Ok(text) = std::fs::read_to_string(&pid_file)
+                && let Ok(pid) = text.trim().parse::<i32>()
+                && unsafe { libc::kill(pid, 0) } != 0
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        std::fs::remove_file(&script).unwrap();
+        stop_flags.lock().unwrap().insert(job_id.to_string(), stop);
+
+        let err = tokio::time::timeout(std::time::Duration::from_secs(10), handle)
+            .await
+            .expect("the retry wait must react to the stop flag")
+            .expect("join the download task")
+            .expect_err("a stopped download returns Err");
+        assert!(err.contains(expected_message), "unexpected error: {err}");
+        assert_eq!(
+            fake_spawns(dir.path()),
+            1,
+            "a stopped run must not respawn the downloader"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pause_between_transport_retries_ends_paused_without_another_spawn() {
+        assert_stop_between_transport_retries(StopKind::Pause, "用户暂停下载", "job-retry-pause")
+            .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cancel_between_transport_retries_ends_cancelled_without_another_spawn() {
+        assert_stop_between_transport_retries(StopKind::Cancel, "用户取消下载", "job-retry-cancel")
+            .await;
+    }
+
+    /// Shared body of the no-retry-on-local-failure regression: a spawn that
+    /// exits zero without printing a path is a `?`-propagated AppError
+    /// (AttemptError::Fatal through the From impl), never transport — it
+    /// must fail the job on the first spawn, unwrapped by the retry hint.
+    ///
+    /// Value: protects=the From<AppError> Fatal default (local errors never
+    /// retry); fails_when=the conversion yields Transport, respawning twice
+    /// and burying the cause in the exhaustion hint; why_new=no test drove a
+    /// `?`-propagated failure through the retry loop; seam=none
+    #[cfg(any(unix, windows))]
+    async fn assert_missing_final_path_is_not_retried(
+        dir: &std::path::Path,
+        script: &std::path::Path,
+    ) {
+        let (result, spawns) = drive_fake_download(dir, script).await;
+        let err = result.expect_err("a missing final path must fail the job");
+        assert!(err.contains("未返回输出路径"), "unexpected error: {err}");
+        assert!(
+            !err.contains("自动重试"),
+            "a Fatal error must not be wrapped in the retry hint: {err}"
+        );
+        assert_eq!(spawns, 1, "a Fatal error must not respawn");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_missing_final_path_is_not_retried() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n\
+             d=$(dirname \"$0\")\n\
+             n=0\n\
+             while [ -e \"$d/spawn-$n.done\" ]; do n=$((n+1)); done\n\
+             : > \"$d/spawn-$n.done\"\n\
+             exit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_missing_final_path_is_not_retried(dir.path(), &script).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_missing_final_path_is_not_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp.bat");
+        std::fs::write(
+            &script,
+            "@echo off\r\n\
+             set \"d=%~dp0\"\r\n\
+             set /a n=0\r\n\
+             :probe\r\n\
+             if exist \"%d%spawn-%n%.done\" (\r\n\
+               set /a n+=1\r\n\
+               goto probe\r\n\
+             )\r\n\
+             echo x> \"%d%spawn-%n%.done\"\r\n\
+             exit /b 0\r\n",
+        )
+        .unwrap();
+
+        assert_missing_final_path_is_not_retried(dir.path(), &script).await;
+    }
+
+    /// The retry wait is sliced so a stop is honored within one poll
+    /// interval, not after the whole wait. Virtual time makes the latency
+    /// contract deterministic: a single-sleep implementation would notice
+    /// the stop only at the 1s deadline.
+    ///
+    /// Value: protects=wait_before_retry's sliced stop poll; fails_when=the
+    /// wait becomes one sleep with a single post-hoc check (a pause is
+    /// noticed up to a second late); why_new=no test observed the wait's
+    /// latency contract; seam=none
+    #[tokio::test(start_paused = true)]
+    async fn wait_before_retry_honors_a_stop_within_one_poll_slice() {
+        let stop_flags: StopFlags = Arc::new(Mutex::new(HashMap::new()));
+        let flags = Arc::clone(&stop_flags);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            flags
+                .lock()
+                .unwrap()
+                .insert("job-wait".to_string(), StopKind::Pause);
+        });
+        let start = tokio::time::Instant::now();
+        let err = wait_before_retry(&stop_flags, "job-wait")
+            .await
+            .expect_err("a stop inside the wait must surface as Err");
+        let noticed_after = start.elapsed();
+        assert!(
+            err.to_string().contains("用户暂停下载"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            noticed_after < std::time::Duration::from_millis(600),
+            "the stop must be noticed within one poll slice, took {noticed_after:?}"
+        );
     }
 
     /// A9: the kill path must be awaitable — the Windows `taskkill` spawn waits

@@ -5320,6 +5320,110 @@ mod tests {
         assert!(j.error.is_none());
     }
 
+    /// A pause that lands while a transport retry waits must go through the
+    /// real manager and end the run Paused: the composed pause path must
+    /// stop the runner mid-wait and the row must stay Paused. Individual
+    /// guards are pinned at the downloader level (the wait's sliced stop
+    /// poll has its own deterministic tests); this is the manager-level
+    /// integration smoke for token retirement, abort, the row write and the
+    /// shared child registry together.
+    ///
+    /// Value: protects=the manager⇄retry-wait seam end to end; fails_when=
+    /// pause's runner-stop machinery breaks as a whole (neither the stop
+    /// marker nor abort reaches the wait, so the retry budget exhausts and
+    /// the row lands Failed with the transport hint) or a respawn leaks a
+    /// child into the registry; why_new=the downloader-level tests write the
+    /// stop flag directly, bypassing the manager; seam=none
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pausing_during_the_retry_wait_ends_paused_without_a_respawn() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp");
+        // Transport-failing fake: records each spawn, publishes its pid,
+        // and dies with the reported dead-node stderr.
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n\
+             d=$(dirname \"$0\")\n\
+             echo $$ > \"$d/child.pid\"\n\
+             n=0\n\
+             while [ -e \"$d/spawn-$n.done\" ]; do n=$((n+1)); done\n\
+             : > \"$d/spawn-$n.done\"\n\
+             printf 'ERROR: [download] Got error: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1082). Giving up after 3 retries\\n' >&2\n\
+             exit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let stop_flags: StopFlags = Arc::new(Mutex::new(HashMap::new()));
+        let work_root = dir.path().join("work");
+        let downloader = Arc::new(YtDlpDownloader::new(
+            YtDlpConfig {
+                yt_dlp_path: script,
+                ffmpeg_path: None,
+            },
+            work_root.clone(),
+            None,
+            Arc::clone(&children),
+            Arc::clone(&stop_flags),
+        ));
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        let (emitter, _rx) = ChannelProgressEmitter::new();
+        let manager = DownloadManager::new_with_stop_flags(
+            db,
+            test_settings(dir.path()),
+            downloader,
+            Arc::new(emitter),
+            Arc::clone(&children),
+            work_root,
+            Arc::clone(&stop_flags),
+        )
+        .unwrap();
+        manager
+            .enqueue(sample_job("job-pause-retry"), false)
+            .unwrap();
+
+        // Wait until the first attempt has exited and been reaped (its pid
+        // stops resolving): the retry wait is now running.
+        let pid_file = dir.path().join("child.pid");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline, "the fake yt-dlp never exited");
+            if let Ok(text) = std::fs::read_to_string(&pid_file)
+                && let Ok(pid) = text.trim().parse::<i32>()
+                && unsafe { libc::kill(pid, 0) } != 0
+            {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        manager.pause("job-pause-retry").await.unwrap();
+
+        wait_for_status(&manager, "job-pause-retry", JobStatus::Paused).await;
+        // The pause must win inside the retry wait: no second spawn happens
+        // and no child lingers registered. The settle window must outlast
+        // the retry backoff (~1s in ytdlp::RETRY_BACKOFF) — a shorter window
+        // would pass while an illegal respawn is still pending behind it.
+        sleep(Duration::from_millis(1300)).await;
+        assert!(
+            !dir.path().join("spawn-1.done").exists(),
+            "a paused retry wait must not respawn the downloader"
+        );
+        assert!(
+            children.lock().unwrap().is_empty(),
+            "no child may stay registered after a pause"
+        );
+        let jobs = manager.list().unwrap();
+        let job = jobs.iter().find(|j| j.id == "job-pause-retry").unwrap();
+        assert_eq!(job.status, JobStatus::Paused);
+        assert!(job.error.is_none(), "a pause is not a failure: {job:?}");
+    }
+
     /// A progress tick is persisted and emitted only when it moves the bar
     /// at least PROGRESS_MIN_DELTA percent or PROGRESS_MIN_INTERVAL has
     /// passed since the last persisted tick: yt-dlp reports several lines a
