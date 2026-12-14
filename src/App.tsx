@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { MotionConfig } from "motion/react";
 import { toast, Toaster } from "sonner";
 import { PageTransition, type AppPage } from "./components/PageTransition";
@@ -8,14 +8,43 @@ import { readSidebarPref, writeSidebarPref } from "./lib/sidebarPref";
 import { api } from "./lib/tauri";
 import { HistoryPage } from "./pages/HistoryPage";
 import { HomePage } from "./pages/HomePage";
-import { AboutPage } from "./pages/AboutPage";
 import { LogsPage } from "./pages/LogsPage";
-import { SettingsPage } from "./pages/SettingsPage";
+import { SettingsModal } from "./components/settings/SettingsModal";
+import type {
+  SettingsModalState,
+  SettingsSection,
+} from "./components/settings/types";
 import "./styles.css";
 
 function App() {
   const { resolved } = useTheme();
   const [page, setPage] = useState<AppPage>("bilibili");
+  const [settingsModal, setSettingsModal] = useState<SettingsModalState>({
+    open: false,
+    section: "look",
+  });
+  const settingsOpenerRef = useRef<HTMLElement | null>(null);
+  const openSettings = useCallback(
+    (section: SettingsSection, opener?: HTMLElement) => {
+      // Capture before the commit that makes .app inert: browsers drop focus
+      // from an inert subtree, and the passive focus effect would otherwise
+      // see body instead of the trigger to restore on close.
+      settingsOpenerRef.current =
+        opener ??
+        (document.activeElement instanceof HTMLElement &&
+        document.activeElement !== document.body
+          ? document.activeElement
+          : null);
+      setSettingsModal({ open: true, section });
+    },
+    [],
+  );
+  const closeSettings = useCallback(() => {
+    setSettingsModal((prev) => ({ ...prev, open: false }));
+  }, []);
+  const handleSettingsSection = useCallback((section: SettingsSection) => {
+    setSettingsModal((prev) => (prev.open ? { ...prev, section } : prev));
+  }, []);
   const [queueRefresh, setQueueRefresh] = useState(0);
   const bumpQueueRefresh = useCallback(() => {
     setQueueRefresh((n) => n + 1);
@@ -128,12 +157,17 @@ function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="app">
+      <div
+        className="app"
+        inert={settingsModal.open}
+        aria-hidden={settingsModal.open || undefined}
+      >
         <Sidebar
           page={page}
           collapsed={sidebarCollapsed}
           onToggleCollapsed={handleToggleSidebar}
           onNavigate={setPage}
+          onOpenSettings={openSettings}
           onNewDownload={handleNewDownload}
         />
 
@@ -146,7 +180,7 @@ function App() {
                   queueRefresh={queueRefresh}
                   onQueueRefresh={bumpQueueRefresh}
                   onOpenHistory={() => setPage("history")}
-                  onOpenSettings={() => setPage("settings")}
+                  onOpenSettings={(opener) => openSettings("download", opener)}
                   newDownloadSignal={newDownloadSignal}
                   active={active}
                 />
@@ -160,24 +194,26 @@ function App() {
                     onJobsChanged={bumpQueueRefresh}
                     onGoHome={() => setPage("bilibili")}
                   />
-                ) : p === "settings" ? (
-                  <SettingsPage />
-                ) : p === "logs" ? (
-                  <LogsPage />
                 ) : (
-                  <AboutPage />
+                  <LogsPage />
                 )}
               </div>
             )}
           </PageTransition>
         </main>
 
-        <Toaster
-          position="bottom-right"
-          theme={resolved}
-          toastOptions={{ className: "app-toast" }}
-        />
       </div>
+      <Toaster
+        position="bottom-right"
+        theme={resolved}
+        toastOptions={{ className: "app-toast" }}
+      />
+      <SettingsModal
+        state={settingsModal}
+        opener={settingsOpenerRef.current}
+        onSectionChange={handleSettingsSection}
+        onClose={closeSettings}
+      />
     </MotionConfig>
   );
 }

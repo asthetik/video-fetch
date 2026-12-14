@@ -74,3 +74,109 @@ test("focus outside the open panel re-enters the cycle", () => {
     "focus sitting on body (dropped by a disabling busy button) must count as index -1 and be pulled back in",
   );
 });
+
+test("nested dialogs share a modal stack: only the top entry traps Tab and restores focus", () => {
+  assert.match(
+    src,
+    /const modalStack: symbol\[\] = \[\];/,
+    "the module needs one stack shared by every open modal instance",
+  );
+  assert.match(
+    src,
+    /modalStack\.push\(entry\)/,
+    "opening a modal must push its own entry so nested dialogs know their order",
+  );
+  assert.match(
+    src,
+    /const isTop = \(\) => modalStack\[modalStack\.length - 1\] === entry;/,
+    "the top check must compare the current entry with the stack head",
+  );
+  assert.match(
+    src,
+    /if \(!isTop\(\)\) \{\s*return;\s*\}[\s\S]{0,120}?if \(e\.key !== "Tab"\)/,
+    "only the top modal may consume Tab; lower dialogs must ignore the event",
+  );
+  assert.match(
+    src,
+    /const wasTop = isTop\(\);/,
+    "cleanup must remember whether the closing modal was on top before popping",
+  );
+  assert.match(
+    src,
+    /modalStack\.splice\(index, 1\)/,
+    "closing must pop the entry from the stack",
+  );
+  assert.match(
+    src,
+    /if \(wasTop && previous && previous\.isConnected\) \{/,
+    "focus restoration must be gated on wasTop so an outer unmount does not steal focus from a nested dialog",
+  );
+  assert.match(
+    src,
+    /queueMicrotask\(\(\) => \{[\s\S]*?previous\.focus\(\);/,
+    "focus must be restored after the closing commit has removed .app's inert attribute",
+  );
+  assert.match(
+    src,
+    /!previous\.closest\("\[inert\]"\)[\s\S]*?previous\.focus\(\)/,
+    "an opener inside an inert subtree cannot receive focus and must be skipped",
+  );
+});
+
+test("StrictMode's immediate effect remount keeps the original opener", () => {
+  assert.match(
+    src,
+    /previousRef = useRef<HTMLElement \| null>\(null\);/,
+    "the opener must survive the simulated cleanup/setup pair",
+  );
+  assert.match(
+    src,
+    /if \(active && !panelRef\.current\?\.contains\(active\)\) \{\s*previousRef\.current = active;/,
+    "only a focus target outside the panel may replace the captured opener; the re-run sees the panel itself focused",
+  );
+  assert.match(
+    src,
+    /restoreTokenRef\.current \+= 1;/,
+    "each setup must invalidate the previous setup's pending focus restore",
+  );
+});
+
+test("explicit opener capture survives the inert commit and feeds isTopModal", () => {
+  assert.match(
+    src,
+    /export function isTopModal\(panel: HTMLElement \| null\): boolean \{/,
+    "Escape handlers need a shared top-of-stack predicate",
+  );
+  assert.match(
+    src,
+    /const top = modalStack\[modalStack\.length - 1\];\s*return top !== undefined && modalPanels\.get\(top\) === panel;/,
+    "isTopModal must compare the panel ref against the stack head's panel",
+  );
+  assert.match(
+    src,
+    /modalPanels\.set\(entry, panelRef\.current\);/,
+    "each open modal must record its panel for isTopModal",
+  );
+  assert.match(
+    src,
+    /if \(opener && opener\.isConnected\) \{\s*previousRef\.current = opener;\s*\} else if \(active && !panelRef\.current\?\.contains\(active\)\) \{\s*previousRef\.current = active;/,
+    "an explicit opener (captured before .app becomes inert) must win over the blurred activeElement fallback",
+  );
+});
+
+test("Escape handlers only fire on the top modal", () => {
+  assert.match(
+    src,
+    /export function isTopModal\(panel: HTMLElement \| null\): boolean \{/,
+    "ConfirmDialog and SettingsModal need the shared top-of-stack guard",
+  );
+  const confirm = readFileSync(
+    join(import.meta.dirname, "..", "components", "ConfirmDialog.tsx"),
+    "utf8",
+  );
+  assert.match(
+    confirm,
+    /e\.key === "Escape" && !busy && isTopModal\(panelRef\.current\)/,
+    "a nested ConfirmDialog must cancel only when it is the top modal",
+  );
+});

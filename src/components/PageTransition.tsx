@@ -3,7 +3,7 @@ import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { motion, useReducedMotion } from "motion/react";
 
 export type SourceId = "bilibili";
-export type GlobalPage = "history" | "logs" | "settings" | "about";
+export type GlobalPage = "history" | "logs";
 export type AppPage = SourceId | GlobalPage;
 
 /** Source pages rendered by PageTransition, in sidebar order. */

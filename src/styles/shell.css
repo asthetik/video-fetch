@@ -314,9 +314,8 @@ html[data-theme="dark"] .sidebar {
   display: flex;
 }
 
-/* Global pages (history / logs / settings / about) keep their own internal
-   layout until their redesign slices land; the wrapper only supplies the
-   centered 960px column from the prototype. */
+/* Global pages (history / logs) keep their own internal layout; the wrapper
+   only supplies the centered 960px column from the prototype. */
 .page.global {
   align-items: center;
   justify-content: flex-start;
@@ -331,13 +330,9 @@ html[data-theme="dark"] .sidebar {
   margin-right: auto;
 }
 
-.page.global > .about-page {
-  max-width: 40rem;
-}
-
 /* Logs takes the remaining height inside its viewport-fixed wrapper (see
-   .page.global.page-logs below) while scrolling history/settings/about pages
-   keep an auto-height wrapper so their bottom padding survives. */
+   .page.global.page-logs below) while the scrolling history page keeps an
+   auto-height wrapper so its bottom padding survives. */
 .page.global > .logs-page {
   flex: 1;
   height: auto;

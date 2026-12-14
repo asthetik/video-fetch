@@ -56,8 +56,11 @@ export function NamingPreview({ template }: NamingPreviewProps) {
 
   return (
     <div className="naming-preview">
-      <span className="field-label">文件名预览</span>
-      <code className="naming-preview-output">{preview || "…"}</code>
+      <div className="set-label">
+        <div className="set-name">文件名预览</div>
+        <div className="set-desc">按当前模板保存时的文件名</div>
+      </div>
+      <code className="preview-box">{preview || "…"}</code>
       {usesMetadataTime && (
         <p className="naming-preview-note">
           日期为下载开始时的本地时间；预览随当前时间变化。

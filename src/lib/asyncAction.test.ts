@@ -22,7 +22,7 @@ test("toLoadState maps a successful fetch to a ready state", async () => {
 });
 
 test("settings load failure settles in a persistent error state, never eternal loading", async () => {
-  // SettingsPage shows "加载设置中…" for the loading state and nothing else;
+  // SettingsGate shows "加载设置中…" for the loading state and nothing else;
   // if a failure left the state at "loading" the page would spin forever.
   const state = await toLoadState(() => Promise.reject(new Error("db locked")));
   assert.notEqual(state.status, "loading");
@@ -123,18 +123,34 @@ test("initial-read and retry auth-status successes fire onStatusChange via apply
   );
 });
 
-test("settings page renders a retryable error state and auth UIs never masquerade as logged out", () => {
-  // Render-level pins for the same finding: the settings page must not keep
+test("settings modal renders a retryable error state and auth UIs never masquerade as logged out", () => {
+  // Render-level pins for the same finding: the settings modal must not keep
   // "加载设置中…" as its only answer to a failed load, and a failed auth-status
   // read must surface an explicit error state rather than "未登录".
   const settings = readFileSync(
-    join(import.meta.dirname, "..", "pages", "SettingsPage.tsx"),
+    join(
+      import.meta.dirname,
+      "..",
+      "components",
+      "settings",
+      "useSettingsDraft.ts",
+    ),
     "utf8",
   );
   assert.match(settings, /toLoadState\(/);
-  assert.match(settings, /设置加载失败/);
-  assert.match(settings, /重试/);
   assert.doesNotMatch(settings, /getSettings\(\)\s*\.then\(/);
+  const gate = readFileSync(
+    join(
+      import.meta.dirname,
+      "..",
+      "components",
+      "settings",
+      "SettingsGate.tsx",
+    ),
+    "utf8",
+  );
+  assert.match(gate, /设置加载失败/);
+  assert.match(gate, /重试/);
 
   const hook = readFileSync(
     join(import.meta.dirname, "..", "hooks", "useAuthActions.ts"),
