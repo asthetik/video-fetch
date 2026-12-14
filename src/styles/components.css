@@ -1,57 +1,3 @@
-.url-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  flex: 1;
-}
-
-.url-input-row {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-
-.url-status-icon {
-  position: absolute;
-  left: 0.75rem;
-  color: var(--ink-2);
-  pointer-events: none;
-}
-
-.url-input-row.resolving .url-status-icon {
-  animation: url-spin 0.9s linear infinite;
-  color: var(--blue);
-}
-
-@keyframes url-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .url-input-row.resolving .url-status-icon {
-    animation: none;
-  }
-}
-
-.url-input {
-  flex: 1;
-  padding: 0.7rem 0.9rem 0.7rem 2.3rem;
-  border: 1px solid var(--border-l2);
-  border-radius: 10px;
-  background: var(--surface-2);
-  box-shadow: var(--elev-panel);
-  color: var(--ink);
-  font-size: 1rem;
-  font-family: var(--font-data);
-}
-
-.url-input:focus {
-  outline: 2px solid var(--blue);
-  outline-offset: 1px;
-}
-
 .url-hint {
   margin: 0;
   font-size: 0.8rem;
@@ -162,15 +108,45 @@
 .btn-primary.btn-download {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
-  padding: 0.55rem 1.3rem;
-  border-radius: 10px;
-  box-shadow: 0 4px 12px rgba(15, 17, 21, 0.2);
+  gap: 4px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--r-md);
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 400;
 }
 
 .btn-sm {
   padding: 0.25rem 0.55rem;
   font-size: 0.78rem;
+}
+
+/* Quiet text button used by panel headers and card tools (prototype .btn.ghost). */
+.btn.btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 400;
+}
+
+.btn.btn-ghost:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.btn.btn-ghost:active:not(:disabled) {
+  background: var(--active);
+  transform: none;
 }
 
 /* Inline lucide icons inside text buttons default to baseline alignment. */
@@ -185,21 +161,17 @@
   width: 28px;
   height: 28px;
   border: none;
-  border-radius: var(--r-md);
-  background: var(--hover);
+  border-radius: var(--r-sm);
+  background: transparent;
   color: var(--ink-2);
   cursor: pointer;
-  transition: background-color var(--micro-ms) ease, color var(--micro-ms) ease,
-    transform 100ms ease;
+  transition: background-color var(--micro-ms) var(--ease),
+    color var(--micro-ms) var(--ease);
 }
 
 .icon-btn:hover:not(:disabled) {
   color: var(--ink);
-  background: var(--blue-soft);
-}
-
-.icon-btn:active:not(:disabled) {
-  transform: scale(0.94);
+  background: var(--hover);
 }
 
 .icon-btn:disabled {
@@ -303,12 +275,25 @@
 
 .format-select {
   width: 100%;
-  padding: 0.45rem 0.6rem;
-  border: 1px solid var(--border-l2);
+  height: 36px;
+  padding: 0 10px 0 12px;
+  border: none;
   border-radius: var(--r-md);
   background: var(--surface-2);
+  box-shadow: inset 0 0 0 0.5px var(--border-l4);
   color: var(--ink);
-  font-size: 0.9rem;
+  font-size: 13px;
+  line-height: 20px;
+  transition: background-color var(--micro-ms) var(--ease);
+}
+
+.format-select:hover:not(:disabled) {
+  background: var(--surface-2-hover);
+}
+
+.format-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .btn-text {
@@ -440,9 +425,9 @@
 @media (prefers-reduced-motion: reduce) {
   .btn,
   .icon-btn,
-  .nav-btn,
   .switch,
-  .segment-item {
+  .segment-item,
+  .format-select {
     transition: none;
   }
 }

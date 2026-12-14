@@ -1,0 +1,160 @@
+import { useEffect, useRef, type ReactNode } from "react";
+import {
+  FileText,
+  History,
+  Info,
+  PanelLeft,
+  Plus,
+  Settings2,
+} from "lucide-react";
+import { BrandMark } from "./BrandMark";
+import { BiliGlyph } from "./BiliGlyph";
+import type { AppPage, GlobalPage, SourceId } from "./PageTransition";
+
+interface SidebarProps {
+  page: AppPage;
+  collapsed: boolean;
+  onToggleCollapsed: (collapsed: boolean) => void;
+  onNavigate: (page: AppPage) => void;
+  onNewDownload: () => void;
+}
+
+interface NavEntry {
+  id: AppPage;
+  label: string;
+  icon: ReactNode;
+}
+
+// Minimal source registry for v1: Bilibili only. YouTube joins when its
+// backend lands (PR-6).
+const SOURCE_NAV: { id: SourceId; label: string; icon: ReactNode }[] = [
+  { id: "bilibili", label: "哔哩哔哩", icon: <BiliGlyph className="nav-glyph" /> },
+];
+
+const GLOBAL_NAV: { id: GlobalPage; label: string; icon: ReactNode }[] = [
+  { id: "history", label: "历史记录", icon: <History size={17} strokeWidth={1.6} aria-hidden="true" /> },
+  { id: "logs", label: "日志", icon: <FileText size={17} strokeWidth={1.6} aria-hidden="true" /> },
+];
+
+// Settings and about still navigate to pages until the modal slice (PR-5).
+const FOOT_NAV: { id: GlobalPage; label: string; icon: ReactNode }[] = [
+  { id: "settings", label: "设置", icon: <Settings2 size={17} strokeWidth={1.6} aria-hidden="true" /> },
+  { id: "about", label: "关于", icon: <Info size={17} strokeWidth={1.6} aria-hidden="true" /> },
+];
+
+const SHORTCUT_LABEL =
+  typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent)
+    ? "⌘N"
+    : "Ctrl+N";
+
+export function Sidebar({
+  page,
+  collapsed,
+  onToggleCollapsed,
+  onNavigate,
+  onNewDownload,
+}: SidebarProps) {
+  const collapseBtnRef = useRef<HTMLButtonElement>(null);
+  const expandBtnRef = useRef<HTMLButtonElement>(null);
+  const moveFocusRef = useRef(false);
+
+  // Collapsing hides the button that was just pressed: hand focus to the
+  // counterpart so keyboard users stay inside the sidebar.
+  useEffect(() => {
+    if (!moveFocusRef.current) {
+      return;
+    }
+    moveFocusRef.current = false;
+    const target = collapsed ? expandBtnRef.current : collapseBtnRef.current;
+    target?.focus();
+  }, [collapsed]);
+
+  function toggle(next: boolean) {
+    moveFocusRef.current = true;
+    onToggleCollapsed(next);
+  }
+
+  function renderItem(entry: NavEntry) {
+    const active = page === entry.id;
+    return (
+      <button
+        key={entry.id}
+        type="button"
+        className={`nav-item${active ? " active" : ""}`}
+        data-nav={entry.id}
+        title={entry.label}
+        aria-label={entry.label}
+        aria-current={active ? "page" : undefined}
+        onClick={() => onNavigate(entry.id)}
+      >
+        {entry.icon}
+        <span>{entry.label}</span>
+      </button>
+    );
+  }
+
+  return (
+    <aside
+      id="app-sidebar"
+      className={`sidebar${collapsed ? " collapsed" : ""}`}
+    >
+      <button
+        ref={expandBtnRef}
+        type="button"
+        className="rail-expand"
+        aria-label="展开侧栏"
+        title="展开侧栏"
+        aria-controls="app-sidebar"
+        aria-expanded={!collapsed}
+        onClick={() => toggle(false)}
+      >
+        <PanelLeft size={18} strokeWidth={1.75} aria-hidden="true" />
+      </button>
+
+      <div className="logo-row">
+        <span className="brand">
+          <BrandMark className="brand-mark" />
+          <span className="brand-name">影取</span>
+        </span>
+        <button
+          ref={collapseBtnRef}
+          type="button"
+          className="icon-btn sidebar-toggle"
+          aria-label="收起侧栏"
+          title="收起侧栏"
+          aria-controls="app-sidebar"
+          aria-expanded={!collapsed}
+          onClick={() => toggle(true)}
+        >
+          <PanelLeft size={16} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      </div>
+
+      <div className="new-task-row">
+        <button
+          type="button"
+          className="new-task"
+          aria-label="新建下载"
+          aria-keyshortcuts="Meta+N Control+N"
+          title="新建下载"
+          onClick={onNewDownload}
+        >
+          <Plus size={14} strokeWidth={2} aria-hidden="true" />
+          <span>新建下载</span>
+          <span className="new-task-shortcut" aria-hidden="true">
+            {SHORTCUT_LABEL}
+          </span>
+        </button>
+      </div>
+
+      <nav className="nav" aria-label="主导航">
+        <div className="nav-group">{SOURCE_NAV.map(renderItem)}</div>
+        <div className="nav-group">{GLOBAL_NAV.map(renderItem)}</div>
+      </nav>
+
+      <nav className="foot-area" aria-label="辅助导航">
+        <div className="nav-group">{FOOT_NAV.map(renderItem)}</div>
+      </nav>
+    </aside>
+  );
+}

@@ -348,115 +348,117 @@ export function DownloadQueue({
         animate={{ opacity: 1, y: 0 }}
         exit={{ opacity: 0, y: -6 }}
         transition={{ duration: 0.15 }}
-        className="queue-item"
+        className="q-row"
       >
-        <div className="queue-main">
-          <div className="queue-item-header">
-            <p className="queue-title">
-              {job.title}
-              {job.page_index > 1 ? ` · P${job.page_index}` : ""}
-            </p>
-            <span className={`queue-badge ${job.status}`}>
-              {STATUS_LABEL[job.status]}
-              {job.status === "running" && ` ${pct}%`}
-              {job.status === "paused" && job.progress > 0 && ` ${pct}%`}
-            </span>
+        <div className="q-main">
+          <div className="q-title" title={jobLabel(job)}>
+            {job.title}
+            {job.page_index > 1 ? ` · P${job.page_index}` : ""}
           </div>
 
           {(job.status === "running" ||
             job.status === "pending" ||
             (job.status === "paused" && job.progress > 0)) && (
-            <div className="progress-bar">
-              <div className="progress-fill" style={{ width: `${pct}%` }} />
+            <div className="progress">
+              <span style={{ width: `${pct}%` }} />
             </div>
           )}
 
-          {job.error && <p className="queue-error">{job.error}</p>}
-
-          <div className="queue-actions">
-            {(job.status === "pending" || job.status === "running") && (
-              <>
-                <IconButton
-                  icon={Pause}
-                  label="暂停"
-                  action="pause-job"
-                  onClick={() => void handlePause(job.id)}
-                />
-                <IconButton
-                  icon={X}
-                  label="取消"
-                  action="cancel-job"
-                  onClick={() => setPendingCancel(job)}
-                />
-              </>
+          <div className="q-meta">
+            <span className={`q-chip ${job.status}`}>
+              {STATUS_LABEL[job.status]}
+              {job.status === "running" && ` ${pct}%`}
+              {job.status === "paused" && job.progress > 0 && ` ${pct}%`}
+            </span>
+            {job.error && (
+              <span className="q-err" title={job.error}>
+                {job.error}
+              </span>
             )}
-            {job.status === "paused" && (
-              <>
-                <IconButton
-                  icon={Play}
-                  label="继续"
-                  action="resume-job"
-                  onClick={() => void handleResume(job.id)}
-                />
-                <IconButton
-                  icon={X}
-                  label="取消"
-                  action="cancel-job"
-                  onClick={() => setPendingCancel(job)}
-                />
-              </>
-            )}
-            {job.status === "failed" && (
-              <IconButton
-                icon={RotateCcw}
-                label="重试"
-                action="retry-job"
-                onClick={() => void handleRetry(job.id)}
-              />
-            )}
-            {job.status === "done" && job.output_path && (
-              <IconButton
-                icon={FolderOpen}
-                label="打开文件夹"
-                onClick={() => void handleOpenFolder(job)}
-              />
-            )}
-            <IconButton
-              icon={Trash2}
-              label="删除"
-              danger
-              onClick={() => {
-                setPendingDelete(job);
-              }}
-            />
           </div>
         </div>
         {(speed || eta || bytes) && (
-          <div className="queue-data">
-            {speed && <b>{speed}</b>}
-            {bytes && <span>{bytes}</span>}
-            {eta && <span>剩余 {eta}</span>}
+          <div className="q-nums">
+            {speed && <span className="speed">{speed}</span>}
+            {bytes && <span className="bytes">{bytes}</span>}
+            {eta && <span className="bytes">剩余 {eta}</span>}
           </div>
         )}
+        <div className="q-actions">
+          {(job.status === "pending" || job.status === "running") && (
+            <>
+              <IconButton
+                icon={Pause}
+                label="暂停"
+                action="pause-job"
+                onClick={() => void handlePause(job.id)}
+              />
+              <IconButton
+                icon={X}
+                label="取消"
+                action="cancel-job"
+                onClick={() => setPendingCancel(job)}
+              />
+            </>
+          )}
+          {job.status === "paused" && (
+            <>
+              <IconButton
+                icon={Play}
+                label="继续"
+                action="resume-job"
+                onClick={() => void handleResume(job.id)}
+              />
+              <IconButton
+                icon={X}
+                label="取消"
+                action="cancel-job"
+                onClick={() => setPendingCancel(job)}
+              />
+            </>
+          )}
+          {job.status === "failed" && (
+            <IconButton
+              icon={RotateCcw}
+              label="重试"
+              action="retry-job"
+              onClick={() => void handleRetry(job.id)}
+            />
+          )}
+          {job.status === "done" && job.output_path && (
+            <IconButton
+              icon={FolderOpen}
+              label="打开文件夹"
+              onClick={() => void handleOpenFolder(job)}
+            />
+          )}
+          <IconButton
+            icon={Trash2}
+            label="删除"
+            danger
+            onClick={() => {
+              setPendingDelete(job);
+            }}
+          />
+        </div>
       </motion.li>
     );
   }
 
   return (
-    <section className="download-queue">
-      <div className="section-heading">
-        <h3 className="queue-heading">
-          <Download size={14} strokeWidth={2} />
+    <section className="queue">
+      <div className="queue-head">
+        <h3>
           下载队列
           {cancellableCount > 0 && (
-            <span className="queue-count">{cancellableCount}</span>
+            <span className="count">{cancellableCount}</span>
           )}
         </h3>
-        <div className="queue-heading-actions">
+        <div className="queue-actions">
           {pausableCount > 0 && (
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn btn-ghost"
               data-action="pause-all"
               disabled={bulkBusy}
               onClick={() => void handlePauseAll()}
@@ -467,7 +469,7 @@ export function DownloadQueue({
           {resumableCount > 0 && (
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn btn-ghost"
               data-action="resume-all"
               disabled={bulkBusy}
               onClick={() => void handleResumeAll()}
@@ -478,7 +480,7 @@ export function DownloadQueue({
           {cancellableCount > 0 && (
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn btn-ghost"
               data-action="cancel-all"
               disabled={bulkBusy}
               onClick={() => {
@@ -528,7 +530,7 @@ export function DownloadQueue({
           <p className="queue-empty">暂无下载任务</p>
         )}
       {activeJobs.length > 0 && (
-        <ul className="queue-list">
+        <ul className="q-list">
           <AnimatePresence initial={false}>{activeJobs.map(renderJobItem)}</AnimatePresence>
         </ul>
       )}
@@ -544,7 +546,7 @@ export function DownloadQueue({
               共 {failedTotal} 条 · 在历史查看
             </button>
           </div>
-          <ul className="queue-list">
+          <ul className="q-list">
             <AnimatePresence initial={false}>{recentFailed.map(renderJobItem)}</AnimatePresence>
           </ul>
         </>
@@ -552,7 +554,7 @@ export function DownloadQueue({
       {doneFallback && doneFallback.length > 0 && (
         <>
           {recentFailed.length > 0 && <p className="queue-section-label">最近完成</p>}
-          <ul className="queue-list">
+          <ul className="q-list">
             <AnimatePresence initial={false}>{doneFallback.map(renderJobItem)}</AnimatePresence>
           </ul>
         </>

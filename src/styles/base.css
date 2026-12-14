@@ -16,6 +16,9 @@ body {
   margin: 0;
   background: var(--bg-base);
   color: var(--ink);
+  font-size: 14px;
+  line-height: 22px;
+  -webkit-font-smoothing: antialiased;
 }
 
 /* Pause every CSS transition while the light/dark switch is applied (the

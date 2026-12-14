@@ -1,0 +1,122 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import {
+  parseSidebarPref,
+  readSidebarPref,
+  SIDEBAR_STORAGE_KEY,
+  writeSidebarPref,
+  type SidebarStorage,
+} from "./sidebarPref.ts";
+
+function memoryStorage(initial: Record<string, string> = {}): SidebarStorage & {
+  data: Record<string, string>;
+} {
+  const data = { ...initial };
+  return {
+    data,
+    getItem: (key) => (key in data ? data[key] : null),
+    setItem: (key, value) => {
+      data[key] = value;
+    },
+  };
+}
+
+test("parseSidebarPref only collapses on the exact stored value", () => {
+  assert.equal(parseSidebarPref("collapsed"), "collapsed");
+  assert.equal(parseSidebarPref("expanded"), "expanded");
+  assert.equal(parseSidebarPref(null), "expanded");
+  assert.equal(parseSidebarPref(undefined), "expanded");
+  assert.equal(parseSidebarPref(""), "expanded");
+  assert.equal(parseSidebarPref("anything-else"), "expanded");
+});
+
+test("readSidebarPref returns the stored value", () => {
+  assert.equal(
+    readSidebarPref(memoryStorage({ [SIDEBAR_STORAGE_KEY]: "collapsed" })),
+    "collapsed",
+  );
+  assert.equal(
+    readSidebarPref(memoryStorage({ [SIDEBAR_STORAGE_KEY]: "expanded" })),
+    "expanded",
+  );
+});
+
+test("readSidebarPref falls back to expanded when storage is empty or missing", () => {
+  assert.equal(readSidebarPref(memoryStorage()), "expanded");
+  assert.equal(readSidebarPref(null), "expanded");
+});
+
+test("readSidebarPref falls back to expanded when getItem throws", () => {
+  const throwing: SidebarStorage = {
+    getItem: () => {
+      throw new Error("storage blocked");
+    },
+    setItem: () => {},
+  };
+  assert.equal(readSidebarPref(throwing), "expanded");
+});
+
+test("writeSidebarPref stores the preference under the documented key", () => {
+  const storage = memoryStorage();
+  writeSidebarPref("collapsed", storage);
+  assert.equal(storage.data[SIDEBAR_STORAGE_KEY], "collapsed");
+  writeSidebarPref("expanded", storage);
+  assert.equal(storage.data[SIDEBAR_STORAGE_KEY], "expanded");
+});
+
+test("writeSidebarPref swallows storage failures and missing storage", () => {
+  const throwing: SidebarStorage = {
+    getItem: () => null,
+    setItem: () => {
+      throw new Error("quota exceeded");
+    },
+  };
+  assert.doesNotThrow(() => writeSidebarPref("collapsed", throwing));
+  assert.doesNotThrow(() => writeSidebarPref("collapsed", null));
+});
+
+// Wiring guard: the pure helpers only help if App seeds from storage and
+// persists toggles, and the sidebar controls expose aria-expanded.
+const APP = join(import.meta.dirname, "..", "App.tsx");
+const SIDEBAR = join(import.meta.dirname, "..", "components", "Sidebar.tsx");
+const app = readFileSync(APP, "utf8");
+const sidebar = readFileSync(SIDEBAR, "utf8");
+
+test("App seeds the sidebar state from storage and persists toggles", () => {
+  assert.match(
+    app,
+    /readSidebarPref\(\) === "collapsed"/,
+    "App must seed collapsed state from the stored preference",
+  );
+  assert.match(
+    app,
+    /writeSidebarPref\(collapsed \? "collapsed" : "expanded"\)/,
+    "the toggle handler itself must persist the new state",
+  );
+});
+
+test("Sidebar exposes aria-expanded and a focus target for both states", () => {
+  assert.equal(
+    (sidebar.match(/aria-expanded=\{!collapsed\}/g) ?? []).length,
+    2,
+    "both toggles must reflect the live collapsed state",
+  );
+  assert.match(sidebar, /aria-controls="app-sidebar"/, "toggles must name the sidebar they control");
+  assert.match(sidebar, /aria-label="收起侧栏"/);
+  assert.match(sidebar, /aria-label="展开侧栏"/);
+  assert.match(sidebar, /ref=\{expandBtnRef\}/, "expand button needs its focus ref");
+  assert.match(sidebar, /ref=\{collapseBtnRef\}/, "collapse button needs its focus ref");
+  assert.match(
+    sidebar,
+    /moveFocusRef\.current = true;[\s\S]{0,120}?onToggleCollapsed\(next\);/,
+    "toggling must arm the focus handoff before the state flips",
+  );
+  assert.match(
+    sidebar,
+    /const target = collapsed \? expandBtnRef\.current : collapseBtnRef\.current;\s*target\?\.focus\(\);/,
+    "after the state flips focus must move to the now-visible toggle",
+  );
+});

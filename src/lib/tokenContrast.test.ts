@@ -7,8 +7,8 @@ import { join } from "node:path";
 // that fall below WCAG AA, and pins the consumer rules to the semantic tokens
 // they must use. Values are read from tokens.css, so drift fails loudly.
 // Text pairs are checked at 4.5:1 and icon/dot pairs at 3:1 on the actual
-// backdrops they use. --on-blue-hover is reserved for the PR-2 composer send
-// control and checked here meanwhile.
+// backdrops they use. --on-blue-hover is consumed by the composer send control
+// and pinned below.
 
 const TOKENS_CSS = join(import.meta.dirname, "..", "styles", "tokens.css");
 
@@ -137,6 +137,9 @@ const CHECKS: Array<[string, string, string, number]> = [
   ["ink-2 on hover/surface", "--ink-2", "--hover|--surface", TEXT_MIN],
   ["ink on hover/surface", "--ink", "--hover|--surface", TEXT_MIN],
   ["ink on hover/surface-2", "--ink", "--hover|--surface-2", TEXT_MIN],
+  ["ink on sidebar-fill", "--ink", "--sidebar-fill", TEXT_MIN],
+  ["ink-2 on sidebar-fill", "--ink-2", "--sidebar-fill", TEXT_MIN],
+  ["ink on hover/sidebar-fill", "--ink", "--hover|--sidebar-fill", TEXT_MIN],
   ["blue-ink on surface", "--blue-ink", "--surface", TEXT_MIN],
   // Status ink on its own soft tint composited over the surface.
   ["blue-ink on blue-soft/surface", "--blue-ink", "--blue-soft|--surface", TEXT_MIN],
@@ -207,7 +210,6 @@ test("the dark block defines every themed colour token explicitly", () => {
     "--warn-soft", "--warn-ink", "--warn-msg", "--success-soft", "--success-ink", "--hires-soft", "--hires-ink",
     "--thumb-rose", "--thumb-coral", "--thumb-green", "--thumb-amber",
     "--elev-soft", "--elev-panel", "--elev-prominent", "--focus-ring-shadow", "--sticky-shadow",
-    "--header-bg",
   ];
   for (const name of themed) {
     assert.ok(rawDark.has(name), `${name} is missing from the dark theme block`);
@@ -233,7 +235,6 @@ const CONSUMER_RULES: Array<[string, string, string[]]> = [
   [pagesCss, ".queue-badge.done", ["background: var(--success-soft)", "color: var(--success-ink)"]],
   [pagesCss, ".queue-badge.failed", ["background: var(--danger-soft)", "color: var(--danger-ink)"]],
   [pagesCss, ".queue-badge.paused", ["background: var(--warn-soft)", "color: var(--warn-ink)"]],
-  [pagesCss, ".queue-count", ["background: var(--blue-soft)", "color: var(--blue-ink)"]],
   [pagesCss, ".log-badge-info", ["background: var(--hover)", "color: var(--ink)"]],
   [pagesCss, ".log-badge-warn", ["background: var(--warn-soft)", "color: var(--warn-ink)"]],
   [pagesCss, ".log-badge-error", ["background: var(--danger-soft)", "color: var(--danger-ink)"]],
@@ -247,8 +248,8 @@ const CONSUMER_RULES: Array<[string, string, string[]]> = [
   [componentsCss, ".auth-label.error", ["color: var(--danger-ink)"]],
   // Loading is its own chip state, not the logged-out "muted": the chip
   // trades the filled dot for a hollow dashed ring plus a dashed border.
-  [shellCss, ".auth-chip.loading", ["border-style: dashed"]],
-  [shellCss, ".auth-chip.loading .auth-chip-dot", ["background: transparent", "border: 1px dashed var(--muted)"]],
+  [shellCss, ".auth-chip.loading", ["border: 1px dashed var(--ink-3)"]],
+  [shellCss, ".auth-chip.loading .auth-chip-dot", ["background: transparent", "border: 1px dashed var(--ink-3)"]],
   // The ring's CHECKS row above is only honest while the disabled fade is off.
   [shellCss, ".auth-chip.loading:disabled", ["opacity: 1"]],
   [shellCss, ".auth-chip.error", ["color: var(--danger-ink)"]],
@@ -257,7 +258,19 @@ const CONSUMER_RULES: Array<[string, string, string[]]> = [
   [shellCss, ".auth-chip.logged_in .auth-chip-dot", ["background: var(--success-ink)"]],
   [shellCss, ".auth-chip.possibly_expired", ["color: var(--warn-ink)"]],
   [shellCss, ".auth-chip.possibly_expired .auth-chip-dot", ["background: var(--warn-ink)"]],
-  [shellCss, ".nav-btn.active", ["color: var(--btn-primary-fg)"]],
+  [shellCss, ".nav-item", ["color: var(--ink)"]],
+  [shellCss, ".nav-item:hover", ["background: var(--hover)"]],
+  [shellCss, ".nav-item.active", ["background: var(--hover)"]],
+  [shellCss, ".send-btn", ["background: var(--blue)", "color: var(--on-accent)"]],
+  [shellCss, ".send-btn:hover", ["background: var(--blue-hover)", "color: var(--on-blue-hover)"]],
+  [pagesCss, ".q-chip", ["background: var(--hover)", "color: var(--ink-2)"]],
+  [pagesCss, ".q-chip.running", ["background: var(--blue-soft)", "color: var(--blue-ink)"]],
+  [pagesCss, ".q-chip.done", ["background: var(--success-soft)", "color: var(--success-ink)"]],
+  [pagesCss, ".q-chip.failed", ["background: var(--danger-soft)", "color: var(--danger-ink)"]],
+  [pagesCss, ".q-chip.paused", ["background: var(--warn-soft)", "color: var(--warn-ink)"]],
+  [pagesCss, ".check", ["background: var(--surface-2)"]],
+  [pagesCss, ".check.checked", ["background: var(--ink)"]],
+  [pagesCss, ".check svg", ["stroke: var(--check-mark)"]],
   [componentsCss, ".btn-primary", ["background: var(--btn-primary-bg)", "color: var(--btn-primary-fg)"]],
   [componentsCss, ".btn-primary:hover:not(:disabled)", ["background: var(--btn-primary-hover)", "color: var(--btn-primary-fg)"]],
   [componentsCss, ".btn-text:hover:not(:disabled)", ["color: var(--blue-ink)"]],

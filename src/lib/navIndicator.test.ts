@@ -3,27 +3,26 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-// Guards the sliding nav indicator (motion's layoutId in App.tsx) against the
-// two ways it broke while it was written:
+// Guards the sidebar navigation against the regressions the top-bar guard
+// used to cover, in its new shell-C form:
 //
-// 1. The selected button painting its own coral fill again. The pill is a
-//    single shared element that travels; a second fill on the button means two
-//    coral backgrounds exist mid-travel and the selection reads as torn in two
-//    rather than moving.
-// 2. The reduced-motion opt-out silently losing its effect. `.nav-btn.active`
-//    carries its own `transition` and is more specific than the bare
-//    `.nav-btn` it is listed with, so naming only `.nav-btn` there leaves the
-//    label colour fading for anyone who asked for reduced motion.
+// 1. The selected row must paint the same quiet fill as hover (harness main
+//    sidebar: the #ebeef2 selected row is settings-only) — not a brighter
+//    accent that would make selection shout.
+// 2. Reduced motion must cover `.nav-item.active` too: it sets its own
+//    transition, so listing only `.nav-item` leaves the active row fading.
+// 3. Collapsing changes the sidebar width (280 ↔ 56) and nothing else: the
+//    pages stay mounted (App wires every source unconditionally).
 const SHELL_CSS = join(import.meta.dirname, "..", "styles", "shell.css");
 const css = readFileSync(SHELL_CSS, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 const TOKENS_CSS = join(import.meta.dirname, "..", "styles", "tokens.css");
 const tokens = readFileSync(TOKENS_CSS, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+const APP_TSX = join(import.meta.dirname, "..", "App.tsx");
+const app = readFileSync(APP_TSX, "utf8");
 
 function cssBlock(source: string, selector: string): string {
   // The selector has to be a whole member of a top-level rule's selector
-  // list. A substring search finds `.nav-btn` inside `.nav-btn-label`, and
-  // taking the first hit can land on a media-query override instead of the
-  // base rule the assertions are about.
+  // list. A substring search finds `.nav-item` inside `.nav-item.active`.
   let depth = 0;
   let ruleStart = 0;
   for (let i = 0; i < source.length; i++) {
@@ -55,58 +54,75 @@ function cssBlock(source: string, selector: string): string {
   throw new Error(`no top-level ${selector} rule in the stylesheet`);
 }
 
-test(".nav-indicator carries the selected fill", () => {
+test(".nav-item.active paints the same quiet fill as hover", () => {
   assert.match(
-    cssBlock(css, ".nav-indicator"),
-    /background:\s*var\(--btn-primary-bg\)/,
-    ".nav-indicator must be the one primary fill the selection is drawn from",
+    cssBlock(css, ".nav-item:hover"),
+    /background:\s*var\(--hover\)/,
+    "hover must use the hover token",
   );
-});
-
-test(".nav-btn.active paints no fill of its own", () => {
-  // A declaration, not the word: the transition list legitimately names
-  // `background-color` as a property to animate.
-  assert.doesNotMatch(
-    cssBlock(css, ".nav-btn.active"),
-    /(?:^|[;{])\s*background(?:-color|-image)?\s*:/m,
-    ".nav-btn.active must not set a background — it would paint alongside the travelling indicator",
-  );
-});
-
-test(".nav-btn is the indicator's containing block", () => {
   assert.match(
-    cssBlock(css, ".nav-btn"),
-    /position:\s*relative/,
-    ".nav-indicator is absolutely positioned and must anchor to the button, not the nav",
+    cssBlock(css, ".nav-item.active"),
+    /background:\s*var\(--hover\)/,
+    ".nav-item.active must share the hover fill (harness main sidebar selection)",
   );
 });
 
-test("prefers-reduced-motion disables the selected label's own transition too", () => {
+test("the old travelling top-bar indicator is gone", () => {
+  for (const dead of [".nav-btn", ".nav-indicator", ".app-header", ".app-nav"]) {
+    assert.equal(css.includes(dead), false, `${dead} belongs to the removed top bar`);
+  }
+  assert.equal(app.includes("nav-indicator"), false, "App.tsx still renders the removed indicator");
+  assert.equal(app.includes("app-header"), false, "App.tsx still renders the removed top bar");
+});
+
+test("sidebar width switches 280 ↔ 56 and narrows to 236 under 960px", () => {
+  assert.match(cssBlock(css, ".sidebar"), /width:\s*280px;/);
+  assert.match(cssBlock(css, ".sidebar.collapsed"), /width:\s*56px;/);
+  const mediaAt = css.indexOf("@media (max-width: 960px)");
+  assert.notEqual(mediaAt, -1, "shell.css lost its narrow-window breakpoint");
+  assert.match(
+    css.slice(mediaAt),
+    /\.sidebar\s*\{\s*width:\s*236px;/,
+    "narrow windows keep the 236px sidebar from the prototype",
+  );
+});
+
+test("the global logs page fills the viewport without collapsing the scrolling pages", () => {
+  const block = cssBlock(css, ".page.global > .logs-page");
+  assert.match(block, /flex:\s*1;/);
+  assert.match(block, /height:\s*auto;/);
+  assert.match(block, /min-height:\s*0;/);
+});
+
+test("prefers-reduced-motion disables the active row's own transition too", () => {
   const at = css.indexOf("@media (prefers-reduced-motion: reduce)");
   assert.notEqual(at, -1, "shell.css lost its reduced-motion block");
   const zone = css.slice(at);
   const noneAt = zone.indexOf("transition: none");
   assert.notEqual(noneAt, -1, "the reduced-motion block no longer sets transition: none");
   assert.ok(
-    zone.slice(0, noneAt).includes(".nav-btn.active"),
-    "the reduced-motion block lists .nav-btn but not .nav-btn.active — the more"
-      + " specific rule outranks it, so the label still fades",
+    zone.slice(0, noneAt).includes(".nav-item.active"),
+    "the reduced-motion block lists .nav-item but not .nav-item.active — the more"
+      + " specific rule outranks it, so the active row still fades",
   );
 });
 
-test("the label timing tokens are defined", () => {
-  // `.nav-btn.active` spends both tokens in its transition shorthand, and a
-  // missing custom property invalidates that whole declaration: the shorthand
-  // falls back to its initial value and the base `.nav-btn` transition does
-  // NOT take over. The label then snaps white on click, restoring the
-  // white-on-paper window this file exists to prevent — while every other
-  // test here stays green.
+test("sidebar motion tokens are defined", () => {
   const root = cssBlock(tokens, ":root");
-  for (const token of ["--nav-label-ms", "--nav-label-in-delay"]) {
+  for (const token of ["--nav-transition-ms", "--micro-ms", "--ease"]) {
     assert.match(
       root,
       new RegExp(`${token}\\s*:`),
-      `tokens.css :root is missing ${token}, which the selected label's transition needs`,
+      `tokens.css :root is missing ${token}, which the sidebar transitions need`,
     );
   }
+});
+
+test("source pages stay mounted across navigation", () => {
+  // Collapsing or navigating must not unmount the source page: its
+  // listeners and in-flight resolve live in HomePage. App always passes the
+  // sources map; hiding is the render function's active flag.
+  assert.match(app, /sources=\{\{/);
+  assert.match(app, /bilibili:\s*\(active\)\s*=>/);
+  assert.match(app, /<HomePage[\s\S]*?active=\{active\}/);
 });
