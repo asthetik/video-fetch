@@ -424,7 +424,7 @@
   background: var(--surface);
 }
 
-/* Round status badge used by failed and completed rows. */
+/* Round status badge used by failed, completed, and active rows. */
 .h-status {
   width: 28px;
   height: 28px;
@@ -442,6 +442,11 @@
 .h-status.failed {
   background: var(--danger-soft);
   color: var(--danger-ink);
+}
+
+.h-status.active {
+  background: var(--blue-soft);
+  color: var(--blue-ink);
 }
 
 .q-retry {
@@ -718,40 +723,6 @@
   text-align: center;
 }
 
-.queue-badge {
-  flex-shrink: 0;
-  padding: 0.1rem 0.55rem;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.queue-badge.pending {
-  background: var(--hover);
-  color: var(--ink-2);
-}
-
-.queue-badge.running {
-  background: var(--blue-soft);
-  color: var(--blue-ink);
-}
-
-.queue-badge.done {
-  background: var(--success-soft);
-  color: var(--success-ink);
-}
-
-.queue-badge.failed {
-  background: var(--danger-soft);
-  color: var(--danger-ink);
-}
-
-.queue-badge.paused {
-  background: var(--warn-soft);
-  color: var(--warn-ink);
-}
-
 .queue-error {
   margin: 0 0 0.45rem;
   font-size: 12px;
@@ -824,7 +795,12 @@
   }
 }
 
-.history-page,
+.history-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
 .settings-page {
   display: flex;
   flex-direction: column;
@@ -1112,16 +1088,114 @@
 .logs-page {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 18px;
   min-height: 0;
   height: 100%;
 }
 
+.logs-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 2px;
+}
+
+.logs-head-main {
+  min-width: 0;
+}
+
+.logs-title {
+  margin: 0;
+  font-size: 22px;
+  line-height: 32px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.logs-sub {
+  margin: 3px 0 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-2);
+}
+
+.logs-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
 .logs-toolbar {
   display: flex;
-  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
   flex-shrink: 0;
+}
+
+.logs-file-picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 0 1 360px;
+  min-width: 200px;
+  max-width: 100%;
+}
+
+.logs-file-picker svg {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--ink-2);
+  pointer-events: none;
+}
+
+.log-file-select {
+  width: 100%;
+  height: 32px;
+  padding: 0 32px 0 12px;
+  border: none;
+  border-radius: var(--r-sm);
+  appearance: none;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 0.5px var(--border-l3);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.log-file-select:hover:not(:disabled) {
+  background: var(--surface-2-hover);
+}
+
+.log-file-select:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--blue);
+}
+
+.log-file-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.logs-toolbar-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   margin-left: auto;
+}
+
+.logs-line-count {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
 }
 
 .logs-viewer {
@@ -1133,58 +1207,19 @@
   flex: 1;
   background: var(--surface);
   border: 1px solid var(--border-l3);
-  box-shadow: var(--elev-panel);
   border-radius: var(--r-xl);
   overflow: hidden;
 }
 
-.logs-viewer-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  padding: 0.55rem 0.75rem;
-  background: transparent;
-  border-bottom: 1px solid var(--border-l2);
-}
-
-.logs-file-label {
-  flex-shrink: 0;
-  font-size: 0.85rem;
-  color: var(--ink-2);
-}
-
-.log-file-select {
-  flex: 1;
-  min-width: 200px;
-  max-width: 460px;
-  padding: 0.5rem 0.65rem;
-  border: 1px solid var(--border-l2);
-  border-radius: var(--r-md);
-  background: var(--surface-2);
-  color: var(--ink);
-  font-size: 0.9rem;
-}
-
-.log-file-select:focus-visible {
-  outline: 2px solid var(--blue);
-  outline-offset: 1px;
-}
-
-.log-file-select:disabled {
-  opacity: 0.5;
-}
-
 .log-view {
   margin: 0;
-  padding: 0.5rem;
+  padding: 6px 16px;
   /* Room for the floating jump button over the tail lines. */
   padding-bottom: 2.75rem;
   overflow: auto;
   flex: 1;
-  min-height: 240px;
-  background: var(--surface-2);
-  border-radius: 0 0 var(--r-xl) var(--r-xl);
+  min-height: 0;
+  background: transparent;
 }
 
 .logs-jump-bottom {
@@ -1199,45 +1234,53 @@
   font-family: var(--font-ui);
   font-size: 1.05rem;
   color: var(--ink-2);
+  padding: 10px 0;
 }
 
 .log-line {
   display: flex;
-  gap: 0.5rem;
   align-items: baseline;
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border-l1);
   font-family: var(--font-data);
   font-variant-numeric: tabular-nums;
-  font-size: 0.78rem;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-  padding: 0.05rem 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.log-line:last-child {
+  border-bottom: none;
 }
 
 .log-line-raw {
   color: var(--ink-2);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .log-time {
   flex-shrink: 0;
+  font-size: 11.5px;
   color: var(--ink-2);
 }
 
 .log-badge {
   flex-shrink: 0;
-  align-self: flex-start;
-  margin-top: 0.25em;
-  padding: 0 0.4rem;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
   border: none;
-  border-radius: 5px;
-  font-size: 0.66rem;
+  border-radius: 4px;
+  font-size: 10.5px;
   font-weight: 600;
-  line-height: 1.5;
+  letter-spacing: 0.02em;
 }
 
 .log-badge-info {
-  background: var(--hover);
-  color: var(--ink);
+  background: var(--neutral-60);
+  color: var(--ink-2);
 }
 
 .log-badge-warn {
@@ -1255,13 +1298,27 @@
    LogsPage renders log-badge-debug, so the badge needs a rule rather than
    rendering bare. */
 .log-badge-debug {
-  background: var(--hover);
+  background: var(--neutral-60);
   color: var(--ink-2);
 }
 
 .log-msg {
   flex: 1;
   min-width: 0;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.log-line.warn .log-msg {
+  color: var(--warn-msg);
+}
+
+.log-line.error .log-msg {
+  color: var(--danger-msg);
 }
 
 /* ---- Space video list (card + bordered rows) ---- */
@@ -1498,66 +1555,89 @@
   min-width: 6.5rem;
 }
 
-/* ---- History page: head, search toolbar, grouped cards, tag rows ---- */
+/* ---- History page: head, sticky toolbar, date-group cards, status rows ---- */
 .history-head {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 2px;
+}
+
+.history-head-main {
+  min-width: 0;
 }
 
 .history-title {
   margin: 0;
-  font-size: 15px;
-  font-weight: 800;
+  font-size: 22px;
+  line-height: 32px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .history-count {
+  margin: 3px 0 0;
+  font-size: 13px;
+  line-height: 20px;
   color: var(--ink-2);
-  font-size: 0.8rem;
+}
+
+.history-clear {
+  flex: none;
 }
 
 .history-toolbar {
   position: sticky;
-  /* Below the app header (both sticky); the token lives in tokens.css. */
-  top: var(--header-h);
+  top: 0;
   z-index: 5;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border-l2);
+  background: var(--bg-base);
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 12px;
   flex-wrap: wrap;
+  padding: 8px 0;
 }
 
-.history-load-more {
-  margin-top: 0.25rem;
-  align-self: center;
+.history-more {
+  display: flex;
+  justify-content: center;
 }
 
 .history-search {
-  flex: 1;
-  min-width: 200px;
-  position: relative;
   display: flex;
   align-items: center;
-  padding-left: 0.7rem;
-  border: 1px solid var(--border-l2);
-  border-radius: var(--r-md);
+  gap: 8px;
+  height: 34px;
+  width: 300px;
+  max-width: 100%;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
   background: var(--surface-2);
+  box-shadow: inset 0 0 0 0.5px var(--border-l4);
 }
 
 .history-search svg {
-  color: var(--ink-2);
+  color: var(--ink-3);
   pointer-events: none;
 }
 
 .history-search input {
   flex: 1;
-  padding: 0.5rem 0.6rem;
+  min-width: 0;
+  padding: 0;
   border: none;
+  outline: none;
   background: transparent;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
   color: var(--ink);
-  font-size: 0.9rem;
+}
+
+.history-search input::placeholder {
+  color: var(--placeholder);
 }
 
 .history-search input:focus-visible {
@@ -1565,8 +1645,28 @@
 }
 
 .history-search:focus-within {
-  outline: 2px solid var(--blue);
-  outline-offset: 1px;
+  box-shadow: inset 0 0 0 1.5px var(--blue);
+}
+
+.history-toolbar .segmented {
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--r-sm);
+  background: var(--neutral-60);
+}
+
+.history-toolbar .segment-item {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.history-toolbar .segment-item.on {
+  color: var(--ink);
 }
 
 .chip {
@@ -1595,55 +1695,38 @@
   color: var(--btn-primary-fg);
 }
 
-.history-clear {
-  margin-left: auto;
-}
-
 .history-group {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 8px;
 }
 
 .history-group-label {
-  margin: 6px 0 0 6px;
-  font-size: 0.72rem;
-  font-weight: 800;
-  color: var(--ink-2);
-  letter-spacing: 0.5px;
+  margin: 0;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--ink);
 }
 
 .history-card {
   background: var(--surface);
   border: 1px solid var(--border-l3);
-  box-shadow: var(--elev-panel);
   border-radius: var(--r-xl);
-  padding: 4px 8px;
+  overflow: hidden;
 }
 
 .history-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 6px;
-  border-radius: 9px;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-l2);
 }
 
-.history-row + .history-row {
-  border-top: 1px solid var(--border-l3);
-}
-
-.history-row:hover {
-  background: var(--hover);
-}
-
-.history-row:hover .history-row-actions {
-  opacity: 1;
-}
-
-/* Keyboard users tabbing into a row's actions must see them too. */
-.history-row:focus-within .history-row-actions {
-  opacity: 1;
+.history-row:last-child {
+  border-bottom: none;
 }
 
 .history-row-main {
@@ -1653,19 +1736,21 @@
 
 .history-row-title {
   margin: 0;
-  font-size: 0.92rem;
-  font-weight: 600;
+  font-size: 13.5px;
+  line-height: 20px;
+  font-weight: 500;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .history-row-sub {
   margin: 2px 0 0;
   display: flex;
-  gap: 6px;
   align-items: center;
-  font-size: 0.7rem;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 18px;
   color: var(--ink-2);
   min-width: 0;
   flex-wrap: wrap;
@@ -1676,6 +1761,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
+}
+
+.history-row .progress {
+  margin-top: 8px;
 }
 
 .tag {
@@ -1698,22 +1788,13 @@
 
 .history-row-actions {
   display: flex;
-  gap: 0.3rem;
-  opacity: 0;
-  transition: opacity var(--micro-ms) ease;
+  align-items: center;
+  gap: 4px;
+  flex: none;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .history-row-actions {
-    opacity: 1;
-  }
-}
-
-/* Touch devices never hover: keep row actions permanently visible. */
-@media (hover: none) {
-  .history-row-actions {
-    opacity: 1;
-  }
+.history-row-actions > * {
+  scroll-margin-top: 60px;
 }
 
 .empty-state {

@@ -154,7 +154,7 @@ function App() {
             }}
           >
             {(p) => (
-              <div className="page global active">
+              <div className={`page global active page-${p}`}>
                 {p === "history" ? (
                   <HistoryPage
                     onJobsChanged={bumpQueueRefresh}

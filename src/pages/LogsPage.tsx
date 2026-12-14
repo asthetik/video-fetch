@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowDownToLine, FolderOpen, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowDownToLine, ChevronDown, FolderOpen, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../lib/tauri";
 import { withToast, toErrorMessage } from "../lib/asyncAction";
 import { formatBytes } from "../lib/format";
-import { parseLogLine } from "../lib/activityLog";
+import { logTimeLabel, parseLogLine } from "../lib/activityLog";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { IconButton } from "../components/IconButton";
 import type { LogFileInfo } from "../types";
@@ -112,15 +112,45 @@ export function LogsPage() {
 
   return (
     <div className="logs-page">
+      <div className="logs-head">
+        <div className="logs-head-main">
+          <h2 className="logs-title">日志</h2>
+          <p className="logs-sub">本地操作日志 · 只保存在本机</p>
+        </div>
+        <div className="logs-actions">
+          <button
+            type="button"
+            className="btn btn-outline"
+            data-action="open-log-dir"
+            disabled={!dir}
+            onClick={() =>
+              void withToast(
+                () => api.openPath(dir),
+                (message) => toast.error(message),
+              )
+            }
+          >
+            <FolderOpen size={14} strokeWidth={2} />
+            打开日志目录
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost danger"
+            data-action="clear-logs"
+            disabled={files.length === 0}
+            onClick={() => setConfirmOpen(true)}
+          >
+            清空日志
+          </button>
+        </div>
+      </div>
       {error && <p className="url-hint error">无法读取日志：{error}</p>}
-      <section className="logs-viewer">
-        <div className="logs-viewer-head">
-          <label className="logs-file-label" htmlFor="log-file-select">
-            日志文件
-          </label>
+      <div className="logs-toolbar">
+        <label className="logs-file-picker">
           <select
             id="log-file-select"
             className="log-file-select"
+            aria-label="日志文件"
             value={selected}
             disabled={files.length === 0}
             onChange={(e) => setSelected(e.target.value)}
@@ -135,35 +165,21 @@ export function LogsPage() {
               ))
             )}
           </select>
-          <div className="logs-toolbar">
-            <IconButton
-              icon={RefreshCw}
-              label="刷新"
-              action="refresh-logs"
-              onClick={() => void refresh()}
-            />
-            <IconButton
-              icon={FolderOpen}
-              label="打开日志目录"
-              action="open-log-dir"
-              disabled={!dir}
-              onClick={() =>
-                void withToast(
-                  () => api.openPath(dir),
-                  (message) => toast.error(message),
-                )
-              }
-            />
-            <IconButton
-              icon={Trash2}
-              label="清空日志"
-              action="clear-logs"
-              danger
-              disabled={files.length === 0}
-              onClick={() => setConfirmOpen(true)}
-            />
-          </div>
+          <ChevronDown size={14} strokeWidth={2} aria-hidden="true" />
+        </label>
+        <div className="logs-toolbar-meta">
+          {selected && (
+            <span className="logs-line-count">{lines.length} 行</span>
+          )}
+          <IconButton
+            icon={RefreshCw}
+            label="刷新"
+            action="refresh-logs"
+            onClick={() => void refresh()}
+          />
         </div>
+      </div>
+      <section className="logs-viewer">
         <div className="log-view" ref={logViewRef} onScroll={updateJumpVisibility}>
           {lines.length === 0 ? (
             <p className="logs-viewer-empty">
@@ -181,12 +197,16 @@ export function LogsPage() {
               }
               const level = parts.level.toLowerCase();
               return (
-                <div key={i} className="log-line">
-                  <span className="log-time">{parts.timestamp}</span>
+                <div key={i} className={`log-line ${level}`}>
+                  <span className="log-time" title={parts.timestamp}>
+                    {logTimeLabel(parts.timestamp)}
+                  </span>
                   <span className={`log-badge log-badge-${level}`}>
                     {parts.level}
                   </span>
-                  <span className="log-msg">{parts.message}</span>
+                  <span className="log-msg" title={parts.message}>
+                    {parts.message}
+                  </span>
                 </div>
               );
             })

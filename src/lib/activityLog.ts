@@ -27,6 +27,12 @@ export function parseLogLine(line: string): LogLineParts | null {
   };
 }
 
+/** Compact HH:MM:SS label for log rows; the picker already names the day. */
+export function logTimeLabel(timestamp: string): string {
+  const match = /[T ](\d{2}:\d{2}:\d{2})/.exec(timestamp);
+  return match ? match[1] : timestamp;
+}
+
 const FLUSH_INTERVAL_MS = 500;
 const FLUSH_BATCH_SIZE = 20;
 const ERROR_WINDOW_MS = 60_000;
