@@ -91,6 +91,22 @@ function announce(resolved: ResolvedTheme): void {
   );
 }
 
+/** Run `release` after two frames. In the browser that is a double
+ * requestAnimationFrame; in Node test runs (no rAF) the same two-step intent
+ * degrades to two nested macrotasks so the class still outlives the
+ * synchronous swap and both ticks can be asserted. */
+function scheduleTwoFrames(release: () => void): void {
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(release);
+    });
+  } else {
+    setTimeout(() => {
+      setTimeout(release, 0);
+    }, 0);
+  }
+}
+
 /** Monotonic counter for `.theme-switching`: each switch schedules its own
  * two-frame release, and only the latest generation may clear the class so a
  * rapid second switch never loses its suppression early. */
@@ -109,15 +125,7 @@ export function applyTheme(mode: ThemeMode): ResolvedTheme {
         root.classList?.remove("theme-switching");
       }
     };
-    if (typeof requestAnimationFrame === "function") {
-      requestAnimationFrame(() => {
-        requestAnimationFrame(release);
-      });
-    } else {
-      // Node test runs have no rAF; the same two-frame intent degrades to the
-      // next macrotask so the class still outlives the synchronous swap.
-      setTimeout(release, 0);
-    }
+    scheduleTwoFrames(release);
   }
   root.dataset.theme = resolved;
   root.style.colorScheme = resolved;
