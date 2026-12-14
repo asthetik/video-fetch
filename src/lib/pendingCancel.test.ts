@@ -18,6 +18,8 @@ function job(status: JobStatus): DownloadJob {
     progress: status === "done" ? 1 : 0,
     error: status === "failed" ? "用户取消下载" : null,
     output_path: null,
+    batch_id: null,
+    platform: "bilibili",
   };
 }
 

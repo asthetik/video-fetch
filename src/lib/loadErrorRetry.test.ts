@@ -9,15 +9,17 @@ import { join } from "node:path";
 // retry button, and their empty states are guarded on !loadError. Node
 // tests cannot mount React, so the wiring is pinned in source.
 const QUEUE = join(import.meta.dirname, "..", "components", "DownloadQueue.tsx");
+const FEED = join(import.meta.dirname, "..", "hooks", "useJobFeed.ts");
 const HISTORY = join(import.meta.dirname, "..", "pages", "HistoryPage.tsx");
 const queue = readFileSync(QUEUE, "utf8");
+const feed = readFileSync(FEED, "utf8");
 const history = readFileSync(HISTORY, "utf8");
 
 test("the queue renders a persistent load-error state with retry", () => {
   assert.match(
-    queue,
-    /const \[loadError, setLoadError\] = useState<string \| null>\(null\)/,
-    "the queue must hold the load error as state, not just a toast",
+    feed,
+    /const \[error, setError\] = useState<string \| null>\(null\)/,
+    "the queue feed must hold the load error as state, not just a toast",
   );
   assert.match(
     queue,
@@ -64,9 +66,9 @@ test("history renders a persistent load-error state with retry", () => {
 
 test("both load paths clear the error right where the load succeeds", () => {
   assert.match(
-    queue,
-    /setJobs\(sortJobs\(list\)\);\n\s+setLoadError\(null\);/,
-    "the queue must clear the error on the success path itself, not in some retry handler",
+    feed,
+    /setJobs\(list\);\n\s+setError\(null\);/,
+    "the queue feed must clear the error on the success path itself, not in some retry handler",
   );
   assert.match(
     history,
@@ -92,15 +94,28 @@ test("with data on screen a failed refresh degrades to a banner, not a fake page
     );
     assert.match(
       src,
-      /const retryLoadJobs = useCallback\(\(\) => \{\n    setLoading\(true\);\n    void loadJobs\(\);/,
-      `${name}'s retry must reset loading first so clicks cannot stack concurrent loads`,
-    );
-    assert.match(
-      src,
       /onAction=\{retryLoadJobs\}/,
       `${name}'s empty-state retry must be wired to the retry callback`,
     );
   }
+  // The queue's retry lives in the feed hook: it resets loading first so
+  // clicks cannot stack concurrent loads, and the queue renders its wiring.
+  assert.match(
+    feed,
+    /const retry = useCallback\(\(\) => \{\n    setLoading\(true\);\n    void reload\(\);/,
+    "the queue feed's retry must reset loading first so clicks cannot stack concurrent loads",
+  );
+  assert.match(
+    queue,
+    /const retryLoadJobs = useCallback\(\(\) => \{\n    retry\(\);/,
+    "the queue's retry callback must delegate to the feed's retry",
+  );
+  // History keeps its own loader, so its retry stays in the page.
+  assert.match(
+    history,
+    /const retryLoadJobs = useCallback\(\(\) => \{\n    setLoading\(true\);\n    void loadJobs\(\);/,
+    "history's retry must reset loading first so clicks cannot stack concurrent loads",
+  );
 });
 
 test("the filter empty state does not masquerade over a failed refresh", () => {

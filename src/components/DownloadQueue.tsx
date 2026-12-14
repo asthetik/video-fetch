@@ -1,66 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
-import { toErrorMessage } from "../lib/asyncAction";
-import {
-  Download,
-  FolderOpen,
-  History as HistoryIcon,
-  Pause,
-  Play,
-  RotateCcw,
-  Trash2,
-  X,
-} from "lucide-react";
-import { listen } from "@tauri-apps/api/event";
-import { createListenerBag } from "../lib/listenerBag";
-import { loadJobsFromStore } from "../lib/jobListLoader";
-import { EmptyState } from "./EmptyState";
+import { Download, History as HistoryIcon } from "lucide-react";
 import { toast } from "sonner";
+import { toErrorMessage, withToast } from "../lib/asyncAction";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
   DeleteConfirmDialog,
   type DeleteChoice,
 } from "./DeleteConfirmDialog";
+import { EmptyState } from "./EmptyState";
 import { IconButton } from "./IconButton";
-import { withToast } from "../lib/asyncAction";
+import { QueuePanel } from "./queue/QueuePanel";
+import type { QueueGroupActions } from "./queue/QueueGroupRow";
+import type { QueueRowActions } from "./queue/QueueItemRow";
+import { jobLabel } from "./queue/queueFormat";
+import { useJobFeed } from "../hooks/useJobFeed";
 import { cancelConfirmFor } from "../lib/cancelConfirm";
 import { pendingCancelStillCancelable } from "../lib/pendingCancel";
 import { api } from "../lib/tauri";
-import { formatBytes } from "../lib/format";
+import { isActiveStatus } from "../lib/queueJobs";
 import {
-  isActiveStatus,
-  partitionQueueJobs,
-  sortJobs,
-  upsertJob,
-} from "../lib/queueJobs";
-import {
-  type DownloadProgressPayload,
-  mergeJob,
-} from "../lib/downloadProgress";
-import { formatDuration } from "../lib/spaceFormat";
-import type { DownloadJob, JobStatus } from "../types";
-
-const STATUS_LABEL: Record<JobStatus, string> = {
-  pending: "等待中",
-  running: "下载中",
-  done: "完成",
-  failed: "失败",
-  paused: "已暂停",
-};
-
-function formatSpeed(bps?: number | null): string | null {
-  if (bps == null || !Number.isFinite(bps) || bps <= 0) {
-    return null;
-  }
-  return `${formatBytes(bps)}/s`;
-}
-
-function formatEta(seconds?: number | null): string | null {
-  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) {
-    return null;
-  }
-  return formatDuration(Math.round(seconds));
-}
+  groupQueueTasks,
+  partitionQueueTasks,
+  type QueueGroupTask,
+} from "../lib/queueGroups";
+import type { DownloadJob } from "../types";
 
 function parentDir(filePath: string): string {
   const normalized = filePath.replace(/\\/g, "/");
@@ -68,8 +31,22 @@ function parentDir(filePath: string): string {
   return idx > 0 ? filePath.slice(0, idx) : filePath;
 }
 
-function jobLabel(job: DownloadJob): string {
-  return job.page_index > 1 ? `${job.title} · P${job.page_index}` : job.title;
+type GroupOp = "pause" | "resume" | "cancel" | "delete";
+
+/** Children a group operation acts on; anything else would error per child. */
+function groupTargets(group: QueueGroupTask, op: GroupOp): DownloadJob[] {
+  switch (op) {
+    case "pause":
+      return group.jobs.filter(
+        (job) => job.status === "pending" || job.status === "running",
+      );
+    case "resume":
+      return group.jobs.filter((job) => job.status === "paused");
+    case "cancel":
+      return group.jobs.filter((job) => isActiveStatus(job.status));
+    case "delete":
+      return group.jobs;
+  }
 }
 
 interface DownloadQueueProps {
@@ -83,82 +60,65 @@ export function DownloadQueue({
   onOpenHistory,
   active,
 }: DownloadQueueProps) {
-  const [jobs, setJobs] = useState<DownloadJob[]>([]);
-  const [loading, setLoading] = useState(true);
+  const {
+    jobs,
+    loading,
+    error: loadError,
+    reload,
+    applyPatch,
+    retry,
+  } = useJobFeed();
   const [pendingDelete, setPendingDelete] = useState<DownloadJob | null>(null);
   const [pendingCancel, setPendingCancel] = useState<DownloadJob | null>(null);
+  const [pendingCancelGroup, setPendingCancelGroup] =
+    useState<QueueGroupTask | null>(null);
+  const [pendingDeleteGroup, setPendingDeleteGroup] =
+    useState<QueueGroupTask | null>(null);
   const [confirmCancelAll, setConfirmCancelAll] = useState(false);
+  const [confirmClearDone, setConfirmClearDone] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
   const bulkBusyRef = useRef(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const loadJobs = useCallback(
-    async (options: { force?: boolean } = {}) => {
-      try {
-        // The shared loader merges concurrent reloads (terminal-event
-        // storms) into one list_jobs call; the queue keeps its own sort.
-        // Mutations pass force: true — a coalesced snapshot taken before
-        // the mutation would resurrect deleted rows.
-        const list = await loadJobsFromStore(
-          async () => api.listJobs(),
-          options,
-        );
-        setJobs(sortJobs(list));
-        setLoadError(null);
-      } catch (err) {
-        // The persistent error state below replaces the old transient toast:
-        // a failed load must not masquerade as an empty queue.
-        setLoadError(toErrorMessage(err));
-      } finally {
-        setLoading(false);
-      }
-    },
-    [],
-  );
+  const tasks = groupQueueTasks(jobs);
+  // Group dialogs track the live group, not the snapshot captured when the
+  // dialog opened: children settle or disappear while it is open.
+  const pendingCancelGroupLive =
+    pendingCancelGroup === null
+      ? null
+      : (tasks.find(
+          (task): task is QueueGroupTask =>
+            task.kind === "group" && task.id === pendingCancelGroup.id,
+        ) ?? null);
+  const pendingDeleteGroupLive =
+    pendingDeleteGroup === null
+      ? null
+      : (tasks.find(
+          (task): task is QueueGroupTask =>
+            task.kind === "group" && task.id === pendingDeleteGroup.id,
+        ) ?? null);
 
+  // The refresh token bumps only after a mutation elsewhere (history
+  // deletes, restores): the reload must not attach to a stale snapshot.
+  // The initial value is skipped — the feed's mount effect already loaded.
+  const lastRefreshRef = useRef(refreshToken);
   useEffect(() => {
-    // The refresh token bumps only after a mutation elsewhere (history
-    // deletes, restores): the reload must not attach to a stale snapshot.
-    void loadJobs({ force: true });
-  }, [loadJobs, refreshToken]);
+    if (lastRefreshRef.current === refreshToken) {
+      return;
+    }
+    lastRefreshRef.current = refreshToken;
+    void reload({ force: true });
+  }, [reload, refreshToken]);
 
   // Retry resets the loading spinner first: clicks cannot stack concurrent
   // listJobs calls, and the error block hides while the retry is in flight.
   const retryLoadJobs = useCallback(() => {
-    setLoading(true);
-    void loadJobs();
-  }, [loadJobs]);
+    retry();
+  }, [retry]);
 
-  useEffect(() => {
-    const listeners = createListenerBag();
-
-    void listen<DownloadProgressPayload>("download://progress", (event) => {
-      const patch = event.payload;
-      setJobs((prev) => {
-        const idx = prev.findIndex((j) => j.id === patch.id);
-        if (idx < 0) {
-          void loadJobs();
-          return prev;
-        }
-        return upsertJob(prev, mergeJob(prev[idx], patch));
-      });
-    }).then(listeners.track);
-
-    // An undo on one surface must refresh the other: restore emits this
-    // event instead of relying on the deleting page still being mounted.
-    void listen<string>("download://restored", () => {
-      // A restore is a mutation (a row came back): force a fresh fetch.
-      void loadJobs({ force: true });
-    }).then(listeners.track);
-
-    return () => {
-      listeners.dispose();
-    };
-  }, [loadJobs]);
-
-  // Live progress patches merge into `jobs` while the cancel-confirm dialog
-  // is open. Once the tracked job reaches a terminal state (or leaves the
-  // list) its cancel is a no-op, so drop it instead of keeping stale copy.
+  // Live progress patches merge into the feed snapshot while the
+  // cancel-confirm dialog is open. Once the tracked job reaches a terminal
+  // state (or leaves the list) its cancel is a no-op, so drop it instead of
+  // keeping stale copy.
   useEffect(() => {
     if (!pendingCancel) {
       return;
@@ -169,6 +129,24 @@ export function DownloadQueue({
     }
   }, [jobs, pendingCancel]);
 
+  // Once every child of a pending group cancel settled (or the group left
+  // the list) the confirm is a no-op: close it instead of keeping stale copy.
+  useEffect(() => {
+    if (!pendingCancelGroup) {
+      return;
+    }
+    if (!pendingCancelGroupLive || groupTargets(pendingCancelGroupLive, "cancel").length === 0) {
+      setPendingCancelGroup(null);
+    }
+  }, [pendingCancelGroup, pendingCancelGroupLive]);
+
+  // A pending group delete closes when the group no longer exists.
+  useEffect(() => {
+    if (pendingDeleteGroup && !pendingDeleteGroupLive) {
+      setPendingDeleteGroup(null);
+    }
+  }, [pendingDeleteGroup, pendingDeleteGroupLive]);
+
   // A tab switch hides the dialogs via their `open={... && active}` gates.
   // Clear the flags too so returning to the page does not silently re-open a
   // dialog the user left behind (same pattern as SpaceListView).
@@ -176,32 +154,44 @@ export function DownloadQueue({
     if (!active) {
       setPendingDelete(null);
       setPendingCancel(null);
+      setPendingDeleteGroup(null);
+      setPendingCancelGroup(null);
       setConfirmCancelAll(false);
+      setConfirmClearDone(false);
     }
   }, [active]);
 
   async function handleCancel(id: string) {
+    if (bulkBusyRef.current) {
+      return;
+    }
     try {
       const updated = await api.cancelJob(id);
-      setJobs((prev) => upsertJob(prev, updated));
+      applyPatch(updated);
     } catch (err) {
       toast.error(toErrorMessage(err));
     }
   }
 
   async function handleRetry(id: string) {
+    if (bulkBusyRef.current) {
+      return;
+    }
     try {
       const updated = await api.retryJob(id);
-      setJobs((prev) => upsertJob(prev, updated));
+      applyPatch(updated);
     } catch (err) {
       toast.error(toErrorMessage(err));
     }
   }
 
   async function handlePause(id: string) {
+    if (bulkBusyRef.current) {
+      return;
+    }
     try {
       const updated = await api.pauseJob(id);
-      setJobs((prev) => upsertJob(prev, updated));
+      applyPatch(updated);
       if (updated.status !== "paused") {
         toast.info("任务已结束，未执行暂停");
       }
@@ -211,9 +201,12 @@ export function DownloadQueue({
   }
 
   async function handleResume(id: string) {
+    if (bulkBusyRef.current) {
+      return;
+    }
     try {
       const updated = await api.resumeJob(id);
-      setJobs((prev) => upsertJob(prev, updated));
+      applyPatch(updated);
     } catch (err) {
       toast.error(toErrorMessage(err));
     }
@@ -237,7 +230,7 @@ export function DownloadQueue({
       }
       // A bulk op is a mutation: the reload must not attach to a snapshot
       // taken before it ran.
-      await loadJobs({ force: true });
+      await reload({ force: true });
     } catch (err) {
       toast.error(toErrorMessage(err));
     } finally {
@@ -260,6 +253,68 @@ export function DownloadQueue({
     );
   }
 
+  // Group actions are explicitly non-atomic: they walk the group's children
+  // in order through the single-job APIs, count every outcome, report the
+  // split in one toast, and force a reload so the list reflects what stuck.
+  async function runGroupOp(group: QueueGroupTask, op: GroupOp) {
+    if (bulkBusyRef.current) {
+      return;
+    }
+    bulkBusyRef.current = true;
+    setBulkBusy(true);
+    let ok = 0;
+    let failed = 0;
+    try {
+      for (const job of groupTargets(group, op)) {
+        try {
+          let changed = true;
+          switch (op) {
+            case "pause": {
+              const updated = await api.pauseJob(job.id);
+              applyPatch(updated);
+              // A job that finished before the pause landed comes back
+              // unchanged: not a pause, so do not count it as a success.
+              changed = updated.status === "paused";
+              break;
+            }
+            case "resume": {
+              const updated = await api.resumeJob(job.id);
+              applyPatch(updated);
+              changed = updated.status === "pending" || updated.status === "running";
+              break;
+            }
+            case "cancel": {
+              const updated = await api.cancelJob(job.id);
+              applyPatch(updated);
+              changed = updated.status === "failed";
+              break;
+            }
+            case "delete":
+              await api.deleteJob(job.id, false);
+              break;
+          }
+          if (changed) {
+            ok += 1;
+          } else {
+            failed += 1;
+          }
+        } catch {
+          failed += 1;
+        }
+      }
+      const summary = `成功 ${ok} 项，失败 ${failed} 项`;
+      if (failed > 0) {
+        toast.warning(summary);
+      } else {
+        toast.success(summary);
+      }
+      await reload({ force: true });
+    } finally {
+      bulkBusyRef.current = false;
+      setBulkBusy(false);
+    }
+  }
+
   async function applyDelete(job: DownloadJob, choice: DeleteChoice) {
     setPendingDelete(null);
     if (choice === "cancel") {
@@ -268,7 +323,6 @@ export function DownloadQueue({
 
     try {
       await api.deleteJob(job.id, choice === "record_and_file");
-      setJobs((prev) => prev.filter((j) => j.id !== job.id));
       if (choice === "record" && !isActiveStatus(job.status)) {
         // Only a record-only delete of a terminal row is undoable; the
         // backend keeps the row for the undo window (RecentDeletedJobs,
@@ -281,10 +335,10 @@ export function DownloadQueue({
       }
       // A delete is a mutation: force a fresh fetch instead of attaching to
       // a snapshot that may predate the delete.
-      await loadJobs({ force: true });
+      await reload({ force: true });
     } catch (err) {
       toast.error(toErrorMessage(err));
-      await loadJobs({ force: true });
+      await reload({ force: true });
     }
   }
 
@@ -295,7 +349,7 @@ export function DownloadQueue({
     } catch (err) {
       toast.error(toErrorMessage(err));
     } finally {
-      await loadJobs({ force: true });
+      await reload({ force: true });
     }
   }
 
@@ -318,9 +372,38 @@ export function DownloadQueue({
     setConfirmCancelAll(false);
   }
 
-  const { active: activeJobs, recentFailed, failedTotal, doneFallback } =
-    partitionQueueJobs(jobs);
-  const cancellableCount = activeJobs.length;
+  // clear_finished_jobs deletes done AND failed rows globally, so the queue's
+  // "清空已完成" also empties the finished entries shown in history; the
+  // confirm copy says so before running.
+  async function handleClearFinished() {
+    if (bulkBusyRef.current) {
+      return;
+    }
+    bulkBusyRef.current = true;
+    setBulkBusy(true);
+    try {
+      await api.clearFinishedJobs();
+      setConfirmClearDone(false);
+      toast.success("已清空已完成记录");
+      await reload({ force: true });
+    } catch (err) {
+      setConfirmClearDone(false);
+      toast.error(toErrorMessage(err));
+    } finally {
+      bulkBusyRef.current = false;
+      setBulkBusy(false);
+    }
+  }
+
+  const {
+    active: activeTasks,
+    failed,
+    failedTotal,
+    doneJobs,
+  } = partitionQueueTasks(tasks);
+  const hasRows =
+    activeTasks.length > 0 || failed.length > 0 || doneJobs.length > 0;
+  const cancellableCount = jobs.filter((j) => isActiveStatus(j.status)).length;
   const pausableCount = jobs.filter(
     (j) => j.status === "pending" || j.status === "running",
   ).length;
@@ -329,121 +412,20 @@ export function DownloadQueue({
     ? cancelConfirmFor(pendingCancel.status)
     : null;
 
-  function renderJobItem(job: DownloadJob) {
-    const speed = job.status === "running" ? formatSpeed(job.speed) : null;
-    const eta = job.status === "running" ? formatEta(job.eta) : null;
-    const bytes =
-      job.status === "running" &&
-      job.downloaded_bytes != null &&
-      job.total_bytes != null &&
-      job.total_bytes > 0
-        ? `${formatBytes(job.downloaded_bytes)} / ${formatBytes(job.total_bytes)}`
-        : null;
-    const pct = Math.round(job.progress * 100);
-    return (
-      <motion.li
-        key={job.id}
-        layout
-        initial={{ opacity: 0, y: -6 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: -6 }}
-        transition={{ duration: 0.15 }}
-        className="q-row"
-      >
-        <div className="q-main">
-          <div className="q-title" title={jobLabel(job)}>
-            {job.title}
-            {job.page_index > 1 ? ` · P${job.page_index}` : ""}
-          </div>
-
-          {(job.status === "running" ||
-            job.status === "pending" ||
-            (job.status === "paused" && job.progress > 0)) && (
-            <div className="progress">
-              <span style={{ width: `${pct}%` }} />
-            </div>
-          )}
-
-          <div className="q-meta">
-            <span className={`q-chip ${job.status}`}>
-              {STATUS_LABEL[job.status]}
-              {job.status === "running" && ` ${pct}%`}
-              {job.status === "paused" && job.progress > 0 && ` ${pct}%`}
-            </span>
-            {job.error && (
-              <span className="q-err" title={job.error}>
-                {job.error}
-              </span>
-            )}
-          </div>
-        </div>
-        {(speed || eta || bytes) && (
-          <div className="q-nums">
-            {speed && <span className="speed">{speed}</span>}
-            {bytes && <span className="bytes">{bytes}</span>}
-            {eta && <span className="bytes">剩余 {eta}</span>}
-          </div>
-        )}
-        <div className="q-actions">
-          {(job.status === "pending" || job.status === "running") && (
-            <>
-              <IconButton
-                icon={Pause}
-                label="暂停"
-                action="pause-job"
-                onClick={() => void handlePause(job.id)}
-              />
-              <IconButton
-                icon={X}
-                label="取消"
-                action="cancel-job"
-                onClick={() => setPendingCancel(job)}
-              />
-            </>
-          )}
-          {job.status === "paused" && (
-            <>
-              <IconButton
-                icon={Play}
-                label="继续"
-                action="resume-job"
-                onClick={() => void handleResume(job.id)}
-              />
-              <IconButton
-                icon={X}
-                label="取消"
-                action="cancel-job"
-                onClick={() => setPendingCancel(job)}
-              />
-            </>
-          )}
-          {job.status === "failed" && (
-            <IconButton
-              icon={RotateCcw}
-              label="重试"
-              action="retry-job"
-              onClick={() => void handleRetry(job.id)}
-            />
-          )}
-          {job.status === "done" && job.output_path && (
-            <IconButton
-              icon={FolderOpen}
-              label="打开文件夹"
-              onClick={() => void handleOpenFolder(job)}
-            />
-          )}
-          <IconButton
-            icon={Trash2}
-            label="删除"
-            danger
-            onClick={() => {
-              setPendingDelete(job);
-            }}
-          />
-        </div>
-      </motion.li>
-    );
-  }
+  const rowActions: QueueRowActions = {
+    onPause: (job) => void handlePause(job.id),
+    onResume: (job) => void handleResume(job.id),
+    onCancel: (job) => setPendingCancel(job),
+    onRetry: (job) => void handleRetry(job.id),
+    onDelete: (job) => setPendingDelete(job),
+    onOpenFolder: (job) => void handleOpenFolder(job),
+  };
+  const groupActions: QueueGroupActions = {
+    onPause: (group) => void runGroupOp(group, "pause"),
+    onResume: (group) => void runGroupOp(group, "resume"),
+    onCancel: (group) => setPendingCancelGroup(group),
+    onDelete: (group) => setPendingDeleteGroup(group),
+  };
 
   return (
     <section className="queue">
@@ -499,9 +481,7 @@ export function DownloadQueue({
       </div>
       {loading && <p className="queue-empty">加载中…</p>}
       {!loading && loadError &&
-        (activeJobs.length === 0 &&
-        recentFailed.length === 0 &&
-        !doneFallback?.length ? (
+        (!hasRows ? (
           <EmptyState
             icon={Download}
             title="队列加载失败"
@@ -522,42 +502,21 @@ export function DownloadQueue({
             </button>
           </div>
         ))}
-      {!loading &&
-        activeJobs.length === 0 &&
-        recentFailed.length === 0 &&
-        !doneFallback?.length &&
-        !loadError && (
-          <p className="queue-empty">暂无下载任务</p>
-        )}
-      {activeJobs.length > 0 && (
-        <ul className="q-list">
-          <AnimatePresence initial={false}>{activeJobs.map(renderJobItem)}</AnimatePresence>
-        </ul>
+      {!loading && !hasRows && !loadError && (
+        <p className="queue-empty">暂无下载任务</p>
       )}
-      {recentFailed.length > 0 && (
-        <>
-          <div className="queue-section-heading">
-            <p className="queue-section-label">最近失败</p>
-            <button
-              type="button"
-              className="btn-text queue-section-link"
-              onClick={onOpenHistory}
-            >
-              共 {failedTotal} 条 · 在历史查看
-            </button>
-          </div>
-          <ul className="q-list">
-            <AnimatePresence initial={false}>{recentFailed.map(renderJobItem)}</AnimatePresence>
-          </ul>
-        </>
-      )}
-      {doneFallback && doneFallback.length > 0 && (
-        <>
-          {recentFailed.length > 0 && <p className="queue-section-label">最近完成</p>}
-          <ul className="q-list">
-            <AnimatePresence initial={false}>{doneFallback.map(renderJobItem)}</AnimatePresence>
-          </ul>
-        </>
+      {hasRows && (
+        <QueuePanel
+          active={activeTasks}
+          failed={failed}
+          failedTotal={failedTotal}
+          doneJobs={doneJobs}
+          actions={rowActions}
+          groupActions={groupActions}
+          onOpenHistory={onOpenHistory}
+          onClearFinished={() => setConfirmClearDone(true)}
+          busy={bulkBusy}
+        />
       )}
 
       <ConfirmDialog
@@ -580,7 +539,10 @@ export function DownloadQueue({
         confirmLabel={cancelCopy?.confirmLabel ?? "取消任务"}
         cancelLabel="关闭"
         danger
-        onCancel={() => setPendingCancel(null)}
+        busy={bulkBusy}
+        onCancel={() => {
+          if (!bulkBusy) setPendingCancel(null);
+        }}
         onConfirm={() => {
           const job = pendingCancel;
           setPendingCancel(null);
@@ -588,6 +550,68 @@ export function DownloadQueue({
             void handleCancel(job.id);
           }
         }}
+      />
+
+      <ConfirmDialog
+        open={pendingCancelGroupLive !== null && active}
+        title="取消分组下载"
+        message={
+          pendingCancelGroupLive
+            ? `将取消该分组的 ${groupTargets(pendingCancelGroupLive, "cancel").length} 个未完成任务（含暂停中的）；未完成任务的已下载部分会被删除，已保存到本地的成品不受影响。`
+            : ""
+        }
+        confirmLabel="全部取消"
+        cancelLabel="关闭"
+        danger
+        busy={bulkBusy}
+        onCancel={() => {
+          if (!bulkBusy) setPendingCancelGroup(null);
+        }}
+        onConfirm={() => {
+          const group = pendingCancelGroupLive;
+          setPendingCancelGroup(null);
+          if (group) {
+            void runGroupOp(group, "cancel");
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={pendingDeleteGroupLive !== null && active}
+        title="删除分组"
+        message={
+          pendingDeleteGroupLive
+            ? `将删除该分组的 ${pendingDeleteGroupLive.total} 个任务记录，本地已下载的文件不受影响；未完成任务的已下载部分会被删除。`
+            : ""
+        }
+        confirmLabel="删除"
+        cancelLabel="关闭"
+        danger
+        busy={bulkBusy}
+        onCancel={() => {
+          if (!bulkBusy) setPendingDeleteGroup(null);
+        }}
+        onConfirm={() => {
+          const group = pendingDeleteGroupLive;
+          setPendingDeleteGroup(null);
+          if (group) {
+            void runGroupOp(group, "delete");
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmClearDone && active}
+        title="清空已完成"
+        message={`将清除 ${doneJobs.length} 条已完成记录，同时清空下载历史中的已完成与失败记录。本地已下载的文件不会被删除。`}
+        confirmLabel="清空"
+        cancelLabel="关闭"
+        danger
+        busy={bulkBusy}
+        onCancel={() => {
+          if (!bulkBusy) setConfirmClearDone(false);
+        }}
+        onConfirm={() => void handleClearFinished()}
       />
 
       <DeleteConfirmDialog

@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+
+// Node tests cannot mount React, so the queue panel's behavior that lives in
+// JSX/event handlers is pinned in source: group actions are sequential
+// per-child API calls reporting the success/failure split, and the
+// "清空已完成" confirm states that it also clears done/failed history.
+const QUEUE = join(import.meta.dirname, "..", "components", "DownloadQueue.tsx");
+const PANEL = join(import.meta.dirname, "..", "components", "queue", "QueuePanel.tsx");
+const GROUP = join(import.meta.dirname, "..", "components", "queue", "QueueGroupRow.tsx");
+const ITEM = join(import.meta.dirname, "..", "components", "queue", "QueueItemRow.tsx");
+const FOOTER = join(import.meta.dirname, "..", "components", "queue", "QueueDoneFooter.tsx");
+const queue = readFileSync(QUEUE, "utf8");
+const panel = readFileSync(PANEL, "utf8");
+const group = readFileSync(GROUP, "utf8");
+const item = readFileSync(ITEM, "utf8");
+const footer = readFileSync(FOOTER, "utf8");
+
+test("group actions walk children in order through the single-job APIs", () => {
+  assert.match(queue, /for \(const job of groupTargets\(group, op\)\)/);
+  for (const call of [
+    "const updated = await api.pauseJob(job.id);\n              applyPatch(updated);",
+    "const updated = await api.resumeJob(job.id);\n              applyPatch(updated);",
+    "const updated = await api.cancelJob(job.id);\n              applyPatch(updated);",
+    "await api.deleteJob(job.id, false);",
+  ]) {
+    assert.ok(queue.includes(call), `group op must call ${call}`);
+  }
+  assert.match(
+    queue,
+    /const summary = `成功 \$\{ok\} 项，失败 \$\{failed\} 项`;/,
+    "the aggregated toast must report the exact success/failure split",
+  );
+  assert.match(
+    queue,
+    /changed = updated\.status === "paused";/,
+    "a pause that landed on an already-finished row is not a success",
+  );
+  assert.match(
+    queue,
+    /changed = updated\.status === "failed";/,
+    "a cancel that landed on an already-done row is not a success",
+  );
+  assert.match(
+    queue,
+    /changed = updated\.status === "pending" \|\| updated\.status === "running";/,
+    "a resume must land in pending/running to count as a success",
+  );
+  for (const fn of ["handleCancel", "handleRetry", "handlePause", "handleResume"]) {
+    assert.match(
+      queue,
+      new RegExp(`async function ${fn}\\(id: string\\) \\{\\n    if \\(bulkBusyRef\\.current\\) \\{\\n      return;`),
+      `${fn} must refuse to interleave with a running group/bulk operation`,
+    );
+  }
+  assert.match(
+    queue,
+    /if \(!pendingCancelGroupLive \|\| groupTargets\(pendingCancelGroupLive, "cancel"\)\.length === 0\) \{\n      setPendingCancelGroup\(null\);/,
+    "a group cancel dialog whose children all settled must close itself",
+  );
+  assert.match(
+    queue,
+    /if \(pendingDeleteGroup && !pendingDeleteGroupLive\) \{\n      setPendingDeleteGroup\(null\);/,
+    "a group delete dialog must close once its group left the list",
+  );
+  assert.match(
+    queue,
+    /if \(failed > 0\) \{\n        toast\.warning\(summary\);\n      \} else \{\n        toast\.success\(summary\);\n      \}\n      await reload\(\{ force: true \}\);/,
+    "the group op must report the split and force a reload afterwards",
+  );
+  assert.match(
+    queue,
+    /case "pause":\n      return group\.jobs\.filter\(\n        \(job\) => job\.status === "pending" \|\| job\.status === "running",\n      \);/,
+    "pause only touches pending/running children (others would error per child)",
+  );
+  assert.match(queue, /case "resume":\n      return group\.jobs\.filter\(\(job\) => job\.status === "paused"\);/);
+  assert.match(queue, /case "cancel":\n      return group\.jobs\.filter\(\(job\) => isActiveStatus\(job\.status\)\);/);
+  assert.match(queue, /case "delete":\n      return group\.jobs;/);
+});
+
+test("clear-finished confirms and warns that history done/failed rows are cleared too", () => {
+  assert.match(
+    queue,
+    /将清除 \$\{doneJobs\.length\} 条已完成记录，同时清空下载历史中的已完成与失败记录。/,
+    "the confirm copy must state the history side effect",
+  );
+  assert.match(
+    queue,
+    /title="清空已完成"[\s\S]{0,300}?onConfirm=\{\(\) => void handleClearFinished\(\)\}/,
+  );
+  assert.match(
+    queue,
+    /await api\.clearFinishedJobs\(\);\n      setConfirmClearDone\(false\);[\s\S]{0,200}?await reload\(\{ force: true \}\);/,
+    "clear-finished must run the backend clear and force a reload",
+  );
+  assert.match(
+    footer,
+    /data-action="clear-finished"[\s\S]{0,120}?清空已完成/,
+    "the done footer must expose the clear-finished button",
+  );
+});
+
+test("done footer is sticky, folded by default, and guarded against zero-byte copy", () => {
+  assert.match(panel, /const \[doneExpanded, setDoneExpanded\] = useState\(false\);/);
+  assert.match(panel, /const \[collapsedGroups, setCollapsedGroups\] = useState<Set<string>>\(\n    \(\) => new Set\(\),\n  \);/, "active groups start expanded");
+  assert.match(footer, /aria-expanded=\{expanded\}/);
+  assert.match(footer, /aria-controls=\{expanded \? "queue-done-children" : undefined\}/);
+  assert.match(footer, /aria-label=\{`\$\{expanded \? "收起已完成" : "展开已完成"\} \$\{doneJobs\.length\} 项`\}/);
+  assert.match(footer, /id="queue-done-children"/);
+  assert.match(footer, /已完成 \{doneJobs\.length\} 项/);
+  assert.match(footer, /totalBytes > 0 && \([\s\S]{0,120}?共 \{formatBytes\(totalBytes\)\}/, "only shown when a positive total is known");
+  assert.match(footer, /size != null && Number\.isFinite\(size\) && size > 0/);
+});
+
+test("group row shows the PBadge, degrades missing bytes, and folds children", () => {
+  assert.match(group, /<span className="q-title-text">\{group\.title\}<\/span>/);
+  assert.match(
+    group,
+    /\{group\.multiPage && \(\n              <span className="p-badge">\{group\.total\} P<\/span>\n            \)\}/,
+    "the P badge only shows for multi-P groups; space batches already say N 项 in the title",
+  );
+  assert.match(
+    group,
+    /\{hasBytes \? \([\s\S]{0,220}?\) : \(\n            <span className="bytes">\n              \{group\.doneCount\} \/ \{group\.total\} 项完成\n            <\/span>/,
+    "missing live bytes must fall back to the N / M 项完成 copy",
+  );
+  assert.match(group, /const hasBytes = group\.totalBytes != null && group\.downloadedBytes != null;/);
+  assert.match(group, /aria-expanded=\{expanded\}/);
+  assert.match(group, /aria-controls=\{children\.length > 0 \? childrenId : undefined\}/);
+  assert.match(group, /aria-label=\{`\$\{expanded \? "收起分组" : "展开分组"\}：\$\{group\.title\}`\}/);
+  assert.match(group, /id=\{childrenId\}[\s\S]{0,90}?hidden=\{!expanded\}/);
+  assert.match(group, /role="group"\n          aria-label=\{group\.title\}/);
+  assert.match(group, /const children = group\.jobs\.filter\(\(job\) => job\.status !== "done"\);/);
+  assert.match(group, /\{hasRunningLike && \([\s\S]{0,160}?label="暂停分组"/);
+  assert.match(group, /\{hasPaused && \([\s\S]{0,160}?label="继续分组"/);
+  assert.match(group, /\{hasActive && \([\s\S]{0,160}?label="取消分组"/);
+  assert.match(group, /label="删除分组"/);
+});
+
+test("failed rows keep an inline retry action; children indent; done rows open folder", () => {
+  assert.match(item, /className="btn btn-sm q-retry"\n            data-action="retry-job"/);
+  assert.match(item, /variant === "child" \? " q-child" : ""/);
+  assert.match(item, /isDone && job\.output_path && \(\n          <IconButton\n            icon=\{FolderOpen\}/);
+  assert.match(item, /className="h-status failed" aria-hidden="true"/);
+  assert.match(item, /className="h-status done" aria-hidden="true"/);
+  assert.match(item, /disabled=\{busy\}/, "row actions lock while a group/bulk op runs");
+});

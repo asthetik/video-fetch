@@ -137,6 +137,19 @@ pub struct DownloadJob {
     /// Row creation time (SQLite UTC datetime), exposed for history grouping.
     #[serde(default)]
     pub created_at: Option<String>,
+    /// Batch this job belongs to (multi-P enqueue or one space batch call).
+    /// None for single-job enqueues and legacy rows.
+    #[serde(default)]
+    pub batch_id: Option<String>,
+    /// Source platform derived by the backend at enqueue time.
+    #[serde(default = "default_platform")]
+    pub platform: String,
+}
+
+/// Missing platform in persisted/legacy JSON means a Bilibili job: the only
+/// source that existed before multi-platform support.
+fn default_platform() -> String {
+    "bilibili".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -324,6 +337,8 @@ mod wire_contract_tests {
             duration_secs: Some(300),
             file_size: Some(104857600),
             created_at: Some("2026-01-01 00:00:00".into()),
+            batch_id: None,
+            platform: "bilibili".into(),
         };
         assert_matches_fixture("DownloadJob", &job);
 
@@ -497,5 +512,30 @@ mod wire_contract_tests {
                 .unwrap_or_default(),
             "AuthStatus value set drifted from the fixture"
         );
+    }
+    #[test]
+    fn missing_platform_defaults_to_bilibili_on_deserialize() {
+        let value = serde_json::json!({
+            "id": "job-1",
+            "url": "https://www.bilibili.com/video/BV1xx",
+            "video_id": "BV1xx",
+            "page_index": 1,
+            "format_id": "80",
+            "audio_format": null,
+            "title": "demo",
+            "uploader": "",
+            "output_template": "%(title)s.%(ext)s",
+            "status": "done",
+            "progress": 1.0,
+            "error": null,
+            "output_path": null,
+            "thumbnail_url": null,
+            "duration_secs": null,
+            "file_size": null,
+            "created_at": null
+        });
+        let job: DownloadJob = serde_json::from_value(value).unwrap();
+        assert_eq!(job.platform, "bilibili");
+        assert!(job.batch_id.is_none());
     }
 }

@@ -9,7 +9,9 @@ import { join } from "node:path";
 // global listener that keeps calling loadJobs() on an unmounted component.
 // Node tests cannot mount React, so the wiring is pinned in source (see
 // homeListenerWiring.test.ts and listenerBag.test.ts for the behavior).
-const SOURCE = join(import.meta.dirname, "..", "components", "DownloadQueue.tsx");
+// The queue's listeners live in the shared feed hook; DownloadQueue renders
+// from it, so the wiring pin follows the effect.
+const SOURCE = join(import.meta.dirname, "..", "hooks", "useJobFeed.ts");
 const src = readFileSync(SOURCE, "utf8");
 
 test("the progress listener registers through the bag", () => {

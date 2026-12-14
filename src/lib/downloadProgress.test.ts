@@ -19,6 +19,8 @@ function baseJob(overrides: Partial<DownloadJob> = {}): DownloadJob {
     progress: 0.4,
     error: null,
     output_path: null,
+    batch_id: null,
+    platform: "bilibili",
     ...overrides,
   };
 }
@@ -128,6 +130,25 @@ describe("mergeJob", () => {
     });
     assert.equal(mergedFailed, failed);
     assert.equal(mergedFailed.status, "failed");
+  });
+
+  it("ignores a late running or pending patch on a finished job", () => {
+    for (const status of ["done", "failed"] as const) {
+      const settled = baseJob({ status, progress: status === "done" ? 1 : 0.4 });
+      for (const late of ["running", "pending"] as const) {
+        const merged = mergeJob(settled, {
+          id: "job-1",
+          progress: 0.6,
+          status: late,
+          speed: 123,
+        });
+        assert.equal(
+          merged,
+          settled,
+          `a ${status} row must ignore a late ${late} patch`,
+        );
+      }
+    }
   });
 
   it("accepts a pending patch on a paused job (resume path)", () => {

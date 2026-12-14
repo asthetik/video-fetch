@@ -2747,6 +2747,8 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             duration_secs: None,
             file_size: None,
             created_at: None,
+            batch_id: None,
+            platform: "bilibili".into(),
         };
         let downloader = Arc::new(crate::download::YtDlpDownloader::new(
             YtDlpConfig {
@@ -3307,6 +3309,8 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             duration_secs: None,
             file_size: None,
             created_at: None,
+            batch_id: None,
+            platform: "bilibili".into(),
         };
         let downloader = crate::download::YtDlpDownloader::new(
             YtDlpConfig {
@@ -3534,6 +3538,8 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             duration_secs: None,
             file_size: None,
             created_at: None,
+            batch_id: None,
+            platform: "bilibili".into(),
         };
         let downloader = crate::download::YtDlpDownloader::new(
             YtDlpConfig {
@@ -3897,6 +3903,8 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             duration_secs: None,
             file_size: None,
             created_at: None,
+            batch_id: None,
+            platform: "bilibili".into(),
         };
         let downloader = crate::download::YtDlpDownloader::new(
             YtDlpConfig {

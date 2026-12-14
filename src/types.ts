@@ -83,6 +83,10 @@ export interface DownloadJob {
   file_size?: number | null;
   /** SQLite UTC datetime "YYYY-MM-DD HH:MM:SS". */
   created_at?: string | null;
+  /** Batch id minted by the backend for multi-P or space-batch enqueues; null for single jobs and legacy rows. */
+  batch_id: string | null;
+  /** Source platform derived by the backend at enqueue time. */
+  platform: string;
   /** Bytes/sec; live from progress events only. */
   speed?: number | null;
   /** Seconds remaining; live from progress events only. */

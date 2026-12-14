@@ -1854,6 +1854,18 @@ fn new_job_id() -> String {
     format!("job-{nanos}-{seq}")
 }
 
+/// Mint an id for one enqueue call's batch (multi-P enqueue or one space
+/// batch call). The backend owns this key; frontends never supply one.
+pub(crate) fn new_batch_id() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("batch-{nanos}-{seq}")
+}
+
 fn lock_err<T>(_: std::sync::PoisonError<T>) -> AppError {
     AppError::Message("lock poisoned".into())
 }
@@ -2341,6 +2353,8 @@ mod tests {
             duration_secs: None,
             file_size: None,
             created_at: None,
+            batch_id: None,
+            platform: "bilibili".into(),
         }
     }
 

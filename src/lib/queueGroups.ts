@@ -1,0 +1,258 @@
+import type { DownloadJob, JobStatus } from "../types";
+import { isActiveStatus, sortJobs } from "./queueJobs.ts";
+
+/** Failed tasks shown inline before the "在历史查看" link; the rest live in history. */
+export const RECENT_FAILED_LIMIT = 3;
+
+/** Status order used for a task's aggregate: the best child status wins. */
+const STATUS_PRIORITY: JobStatus[] = [
+  "running",
+  "pending",
+  "paused",
+  "failed",
+  "done",
+];
+
+export interface QueueGroupTask {
+  kind: "group";
+  /** Stable React key, prefixed so it can never collide with a job id. */
+  id: string;
+  batchId: string;
+  title: string;
+  /** Children in sorted order (all statuses). */
+  jobs: DownloadJob[];
+  /** Best-ranked child status (running < pending < paused < failed < done). */
+  status: JobStatus;
+  total: number;
+  doneCount: number;
+  failedCount: number;
+  /** Mean child progress, clamped to 0..1. */
+  progress: number;
+  /** Sum of known live speeds; null when no child reports one. */
+  speed: number | null;
+  /** Sum of known live byte counters; null when no child reports a pair. */
+  downloadedBytes: number | null;
+  totalBytes: number | null;
+  /** True when every child shares one video (multi-P); false for space batches. */
+  multiPage: boolean;
+}
+
+interface QueueSingleTask {
+  kind: "single";
+  id: string;
+  job: DownloadJob;
+  status: JobStatus;
+}
+
+export type QueueTask = QueueGroupTask | QueueSingleTask;
+
+export interface QueuePartition {
+  /** Pending / running / paused tasks (groups included). */
+  active: QueueTask[];
+  /** Most recent failed tasks, capped at RECENT_FAILED_LIMIT. */
+  failed: QueueTask[];
+  /** Total failed jobs across every task, for the "共 N 条" history link. */
+  failedTotal: number;
+  /** Every done job (standalone or a done child of a group), sorted for the footer. */
+  doneJobs: DownloadJob[];
+}
+
+/** Strip a trailing " · P12" suffix so a multi-P group keeps the video title. */
+export function stripPageSuffix(title: string): string {
+  return title.replace(/\s*·\s*P\d+$/, "");
+}
+
+function bestStatus(jobs: DownloadJob[]): JobStatus {
+  let best: JobStatus = "done";
+  let bestRank = STATUS_PRIORITY.indexOf(best);
+  for (const job of jobs) {
+    const rank = STATUS_PRIORITY.indexOf(job.status);
+    if (rank !== -1 && rank < bestRank) {
+      best = job.status;
+      bestRank = rank;
+    }
+  }
+  return best;
+}
+
+function finitePositive(value?: number | null): number | null {
+  return value != null && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function sumKnownSpeeds(jobs: DownloadJob[]): number | null {
+  let total = 0;
+  let any = false;
+  for (const job of jobs) {
+    const speed = finitePositive(job.speed);
+    if (speed != null) {
+      total += speed;
+      any = true;
+    }
+  }
+  return any ? total : null;
+}
+
+/**
+ * Sum live byte counters only over children that report a usable pair.
+ * Missing live fields must degrade to null (the row falls back to the
+ * "N / M 项完成" copy) — never to NaN or "0 B / 0 B".
+ */
+function sumKnownBytes(
+  jobs: DownloadJob[],
+): { downloaded: number | null; total: number | null } {
+  let downloaded = 0;
+  let total = 0;
+  let any = false;
+  for (const job of jobs) {
+    const totalBytes = finitePositive(job.total_bytes);
+    if (totalBytes == null) {
+      continue;
+    }
+    const downloadedBytes = job.downloaded_bytes;
+    if (
+      downloadedBytes == null ||
+      !Number.isFinite(downloadedBytes) ||
+      downloadedBytes < 0
+    ) {
+      continue;
+    }
+    downloaded += downloadedBytes;
+    total += totalBytes;
+    any = true;
+  }
+  return any ? { downloaded, total } : { downloaded: null, total: null };
+}
+
+function groupTitle(jobs: DownloadJob[], sameVideo: boolean): string {
+  const first = jobs[0];
+  return sameVideo
+    ? stripPageSuffix(first.title)
+    : `空间批量 · ${jobs.length} 项`;
+}
+
+/**
+ * Multi-P children display in page order within each status (enqueue order
+ * would otherwise be reversed: the backend lists newest rows first). Space
+ * batches keep the already-status-sorted order.
+ */
+function orderGroupJobs(
+  jobs: DownloadJob[],
+  sameVideo: boolean,
+): DownloadJob[] {
+  if (!sameVideo) {
+    return jobs;
+  }
+  return [...jobs].sort((a, b) => {
+    const diff =
+      STATUS_PRIORITY.indexOf(a.status) - STATUS_PRIORITY.indexOf(b.status);
+    return diff !== 0 ? diff : a.page_index - b.page_index;
+  });
+}
+
+function makeGroup(batchId: string, jobs: DownloadJob[]): QueueGroupTask {
+  const first = jobs[0];
+  const sameVideo = jobs.every((job) => job.video_id === first.video_id);
+  jobs = orderGroupJobs(jobs, sameVideo);
+  const total = jobs.length;
+  let progressSum = 0;
+  let doneCount = 0;
+  let failedCount = 0;
+  for (const job of jobs) {
+    const progress = Number.isFinite(job.progress)
+      ? Math.min(1, Math.max(0, job.progress))
+      : 0;
+    progressSum += progress;
+    if (job.status === "done") {
+      doneCount += 1;
+    } else if (job.status === "failed") {
+      failedCount += 1;
+    }
+  }
+  const bytes = sumKnownBytes(jobs);
+  return {
+    kind: "group",
+    id: `batch:${batchId}`,
+    batchId,
+    title: groupTitle(jobs, sameVideo),
+    jobs,
+    status: bestStatus(jobs),
+    total,
+    doneCount,
+    failedCount,
+    progress: total > 0 ? progressSum / total : 0,
+    speed: sumKnownSpeeds(jobs),
+    downloadedBytes: bytes.downloaded,
+    totalBytes: bytes.total,
+    multiPage: sameVideo && total > 1,
+  };
+}
+
+/**
+ * Collapse batch jobs into group tasks, keeping unbatched jobs as single
+ * rows. The backend order is the input; `sortJobs` semantics decide the task
+ * order (best status first, input order within a status), and each group
+ * sits at the position of its highest-priority child.
+ */
+export function groupQueueTasks(jobs: DownloadJob[]): QueueTask[] {
+  const sorted = sortJobs(jobs);
+  const batches = new Map<string, DownloadJob[]>();
+  const entries: Array<
+    { kind: "group"; batchId: string } | { kind: "single"; job: DownloadJob }
+  > = [];
+  for (const job of sorted) {
+    const batchId = job.batch_id ?? null;
+    if (!batchId) {
+      entries.push({ kind: "single", job });
+      continue;
+    }
+    const existing = batches.get(batchId);
+    if (existing) {
+      existing.push(job);
+    } else {
+      batches.set(batchId, [job]);
+      entries.push({ kind: "group", batchId });
+    }
+  }
+  return entries.map((entry) =>
+    entry.kind === "single"
+      ? {
+          kind: "single" as const,
+          id: entry.job.id,
+          job: entry.job,
+          status: entry.job.status,
+        }
+      : makeGroup(entry.batchId, batches.get(entry.batchId) ?? []),
+  );
+}
+
+/**
+ * Split grouped tasks into the panel's three areas: active rows, recent
+ * failures, and the completed jobs behind the sticky footer.
+ */
+export function partitionQueueTasks(tasks: QueueTask[]): QueuePartition {
+  const active: QueueTask[] = [];
+  const failedAll: QueueTask[] = [];
+  const doneJobs: DownloadJob[] = [];
+  let failedTotal = 0;
+  for (const task of tasks) {
+    const jobs = task.kind === "single" ? [task.job] : task.jobs;
+    for (const job of jobs) {
+      if (job.status === "failed") {
+        failedTotal += 1;
+      } else if (job.status === "done") {
+        doneJobs.push(job);
+      }
+    }
+    if (isActiveStatus(task.status)) {
+      active.push(task);
+    } else if (task.status === "failed") {
+      failedAll.push(task);
+    }
+  }
+  return {
+    active,
+    failed: failedAll.slice(0, RECENT_FAILED_LIMIT),
+    failedTotal,
+    doneJobs: sortJobs(doneJobs),
+  };
+}

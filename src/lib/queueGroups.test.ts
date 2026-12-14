@@ -1,0 +1,317 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { DownloadJob, JobStatus } from "../types";
+import {
+  RECENT_FAILED_LIMIT,
+  groupQueueTasks,
+  partitionQueueTasks,
+  stripPageSuffix,
+} from "./queueGroups.ts";
+
+function job(
+  id: string,
+  status: JobStatus,
+  overrides: Partial<DownloadJob> = {},
+): DownloadJob {
+  return {
+    id,
+    url: "https://www.bilibili.com/video/BV1",
+    video_id: "BV1",
+    page_index: 1,
+    format_id: "80",
+    title: `title-${id}`,
+    uploader: "",
+    output_template: "%(title)s.%(ext)s",
+    status,
+    progress: status === "done" ? 1 : 0,
+    error: status === "failed" ? "网络错误" : null,
+    output_path: null,
+    batch_id: null,
+    platform: "bilibili",
+    ...overrides,
+  };
+}
+
+function kindAndId(tasks: ReturnType<typeof groupQueueTasks>): string[] {
+  return tasks.map((t) => (t.kind === "group" ? `group:${t.batchId}` : t.id));
+}
+
+describe("stripPageSuffix", () => {
+  it("removes a trailing page suffix only", () => {
+    assert.equal(stripPageSuffix("合集 · P12"), "合集");
+    assert.equal(stripPageSuffix("合集·P3"), "合集");
+    assert.equal(stripPageSuffix("合集"), "合集");
+    assert.equal(stripPageSuffix("合集 P12"), "合集 P12");
+  });
+});
+
+describe("groupQueueTasks", () => {
+  it("returns an empty list for an empty input", () => {
+    assert.deepEqual(groupQueueTasks([]), []);
+  });
+
+  it("keeps single jobs ungrouped and groups by batch_id", () => {
+    const jobs = [
+      job("s1", "running"),
+      job("a1", "pending", { batch_id: "b1", title: "合集", page_index: 1 }),
+      job("a2", "pending", { batch_id: "b1", title: "合集", page_index: 2 }),
+      job("s2", "done"),
+    ];
+    const tasks = groupQueueTasks(jobs);
+    assert.deepEqual(kindAndId(tasks), ["s1", "group:b1", "s2"]);
+    const group = tasks[1];
+    assert.equal(group.kind, "group");
+    if (group.kind === "group") {
+      assert.deepEqual(group.jobs.map((j) => j.id), ["a1", "a2"]);
+      assert.equal(group.total, 2);
+      assert.equal(group.title, "合集");
+    }
+  });
+
+  it("groups a space batch under the generic title when videos differ", () => {
+    const jobs = [
+      job("v1", "pending", { batch_id: "b2", video_id: "BV1", title: "视频一" }),
+      job("v2", "pending", { batch_id: "b2", video_id: "BV2", title: "视频二" }),
+    ];
+    const [group] = groupQueueTasks(jobs);
+    assert.equal(group.kind, "group");
+    if (group.kind === "group") {
+      assert.equal(group.title, "空间批量 · 2 项");
+    }
+  });
+
+  it("orders tasks by the best child status and keeps input order within a status", () => {
+    const jobs = [
+      job("d", "done"),
+      job("g1a", "done", { batch_id: "g1", page_index: 1 }),
+      job("g1b", "running", { batch_id: "g1", page_index: 2 }),
+      job("r", "running"),
+      job("f", "failed"),
+      job("g2", "paused", { batch_id: "g2" }),
+    ];
+    // g1 ranks with running and sits at the position of its first sorted
+    // child relative to the unbatched running row.
+    assert.deepEqual(kindAndId(groupQueueTasks(jobs)), [
+      "group:g1",
+      "r",
+      "group:g2",
+      "f",
+      "d",
+    ]);
+  });
+
+  it("aggregates mixed child states (mean progress, summed known speed/bytes)", () => {
+    const jobs = [
+      job("a", "running", {
+        batch_id: "b",
+        progress: 0.5,
+        speed: 1_000_000,
+        downloaded_bytes: 100,
+        total_bytes: 1000,
+      }),
+      job("b", "running", {
+        batch_id: "b",
+        progress: 0.25,
+        speed: 3_000_000,
+        downloaded_bytes: 50,
+        total_bytes: 500,
+      }),
+      job("c", "pending", { batch_id: "b", progress: 0 }),
+      job("d", "done", { batch_id: "b", progress: 1, file_size: 4000 }),
+      job("e", "failed", { batch_id: "b", progress: 0.1 }),
+    ];
+    const [group] = groupQueueTasks(jobs);
+    assert.equal(group.kind, "group");
+    if (group.kind !== "group") return;
+    assert.equal(group.status, "running");
+    assert.equal(group.total, 5);
+    assert.equal(group.doneCount, 1);
+    assert.equal(group.failedCount, 1);
+    assert.equal(group.progress, (0.5 + 0.25 + 0 + 1 + 0.1) / 5);
+    assert.equal(group.speed, 4_000_000);
+    assert.equal(group.downloadedBytes, 150);
+    assert.equal(group.totalBytes, 1500);
+  });
+
+  it("degrades live-only aggregates to null when no child reports them", () => {
+    const jobs = [
+      job("a", "pending", { batch_id: "b", progress: 0 }),
+      job("b", "done", { batch_id: "b", progress: 1 }),
+    ];
+    const [group] = groupQueueTasks(jobs);
+    assert.equal(group.kind, "group");
+    if (group.kind !== "group") return;
+    assert.equal(group.speed, null);
+    assert.equal(group.downloadedBytes, null);
+    assert.equal(group.totalBytes, null);
+    assert.equal(Number.isFinite(group.progress), true);
+    assert.equal(group.progress, 0.5);
+  });
+
+  it("sums only children with a complete byte pair and ignores NaN/zero", () => {
+    const jobs = [
+      job("a", "running", {
+        batch_id: "b",
+        speed: Number.NaN,
+        downloaded_bytes: 200,
+        total_bytes: 800,
+      }),
+      job("b", "running", {
+        batch_id: "b",
+        speed: 2_000,
+        downloaded_bytes: 10, // no total_bytes: pair incomplete
+      }),
+      job("c", "running", {
+        batch_id: "b",
+        downloaded_bytes: Number.NaN,
+        total_bytes: 0,
+      }),
+    ];
+    const [group] = groupQueueTasks(jobs);
+    if (group.kind !== "group") return assert.fail("expected a group");
+    assert.equal(group.speed, 2_000);
+    assert.equal(group.downloadedBytes, 200);
+    assert.equal(group.totalBytes, 800);
+  });
+
+  it("orders multi-P children by page within a status and flags multiPage", () => {
+    const jobs = [
+      job("p3", "pending", { batch_id: "b", page_index: 3, title: "合集" }),
+      job("p1", "pending", { batch_id: "b", page_index: 1, title: "合集" }),
+      job("p2", "running", { batch_id: "b", page_index: 2, title: "合集" }),
+    ];
+    const [group] = groupQueueTasks(jobs);
+    assert.equal(group.kind, "group");
+    if (group.kind !== "group") return;
+    assert.equal(group.multiPage, true);
+    assert.deepEqual(
+      group.jobs.map((j) => `${j.page_index}:${j.status}`),
+      ["2:running", "1:pending", "3:pending"],
+    );
+  });
+
+  it("marks a space batch as non-multiPage and keeps its status-sorted order", () => {
+    const jobs = [
+      job("v1", "pending", { batch_id: "s", video_id: "BV1", title: "视频一" }),
+      job("v2", "pending", { batch_id: "s", video_id: "BV2", title: "视频二" }),
+    ];
+    const [group] = groupQueueTasks(jobs);
+    if (group.kind !== "group") return assert.fail("expected group");
+    assert.equal(group.multiPage, false);
+    assert.deepEqual(
+      group.jobs.map((j) => j.id),
+      ["v1", "v2"],
+    );
+  });
+
+  it("does not mark a single-child group as multiPage", () => {
+    const [group] = groupQueueTasks([
+      job("only", "pending", { batch_id: "s1", video_id: "BV1", title: "视频一" }),
+    ]);
+    if (group.kind !== "group") return assert.fail("expected group");
+    assert.equal(group.multiPage, false, "a one-item batch has no P badge");
+    assert.equal(group.title, "视频一");
+  });
+
+  it("treats a legacy null/absent batch_id as a standalone row", () => {
+    const jobs = [
+      job("legacy", "done", { batch_id: null }),
+      job("missing", "done"),
+    ];
+    const tasks = groupQueueTasks(jobs);
+    assert.deepEqual(kindAndId(tasks), ["legacy", "missing"]);
+  });
+});
+
+describe("partitionQueueTasks", () => {
+  it("splits active, capped recent failed, and all done jobs", () => {
+    const jobs = [
+      job("r", "running"),
+      job("pa", "paused"),
+      job("f1", "failed"),
+      job("f2", "failed"),
+      job("f3", "failed"),
+      job("f4", "failed"),
+      job("d1", "done"),
+      job("d2", "done"),
+    ];
+    const part = partitionQueueTasks(groupQueueTasks(jobs));
+    assert.deepEqual(
+      part.active.map((t) => t.id),
+      ["r", "pa"],
+    );
+    assert.equal(part.failed.length, RECENT_FAILED_LIMIT);
+    assert.deepEqual(
+      part.failed.map((t) => t.id),
+      ["f1", "f2", "f3"],
+    );
+    assert.equal(part.failedTotal, 4);
+    assert.deepEqual(
+      part.doneJobs.map((j) => j.id),
+      ["d1", "d2"],
+    );
+  });
+
+  it("keeps done children of an active group in the done footer", () => {
+    const jobs = [
+      job("a", "running", { batch_id: "b" }),
+      job("b", "done", { batch_id: "b", page_index: 2 }),
+      job("c", "done", { batch_id: "b", page_index: 3 }),
+    ];
+    const part = partitionQueueTasks(groupQueueTasks(jobs));
+    assert.equal(part.active.length, 1);
+    assert.deepEqual(
+      part.doneJobs.map((j) => j.id),
+      ["b", "c"],
+    );
+    assert.equal(part.failedTotal, 0);
+  });
+
+  it("puts a batch with only failed/done children in the failed area", () => {
+    const jobs = [
+      job("a", "failed", { batch_id: "b" }),
+      job("b", "done", { batch_id: "b", page_index: 2 }),
+    ];
+    const part = partitionQueueTasks(groupQueueTasks(jobs));
+    assert.equal(part.active.length, 0);
+    assert.equal(part.failed.length, 1);
+    assert.equal(part.failed[0].kind, "group");
+    assert.equal(part.failedTotal, 1);
+    assert.deepEqual(
+      part.doneJobs.map((j) => j.id),
+      ["b"],
+    );
+  });
+
+  it("keeps paused rows active when a peer fails", () => {
+    const jobs = [
+      job("r", "failed"),
+      job("pa", "paused"),
+      job("f-old", "failed"),
+    ];
+    const part = partitionQueueTasks(groupQueueTasks(jobs));
+    assert.deepEqual(
+      part.active.map((t) => t.id),
+      ["pa"],
+    );
+    assert.deepEqual(
+      part.failed.map((t) => t.id),
+      ["r", "f-old"],
+    );
+  });
+
+  it("collects done jobs even when failures exist and nothing is active", () => {
+    const jobs = [
+      job("f1", "failed"),
+      job("d1", "done"),
+      job("d2", "done"),
+    ];
+    const part = partitionQueueTasks(groupQueueTasks(jobs));
+    assert.equal(part.active.length, 0);
+    assert.equal(part.failedTotal, 1);
+    assert.deepEqual(
+      part.doneJobs.map((j) => j.id),
+      ["d1", "d2"],
+    );
+  });
+});

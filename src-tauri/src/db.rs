@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   file_size INTEGER,
   title TEXT NOT NULL,
   uploader TEXT,
+  batch_id TEXT,
+  platform TEXT NOT NULL DEFAULT 'bilibili',
   output_template TEXT NOT NULL,
   status TEXT NOT NULL,
   progress REAL NOT NULL DEFAULT 0,
@@ -162,11 +164,22 @@ impl Db {
             ("file_size", "INTEGER"),
             ("uploader", "TEXT"),
             ("output_path_exact", "BLOB"),
+            ("batch_id", "TEXT"),
         ] {
             if !column_exists(&conn, "jobs", col)? {
                 conn.execute(&format!("ALTER TABLE jobs ADD COLUMN {col} {kind}"), [])?;
                 migrated.push(col);
             }
+        }
+        // platform is NOT NULL, so the ALTER needs the same default as fresh
+        // SCHEMA installs: every legacy row predates multi-platform support
+        // and is a Bilibili job.
+        if !column_exists(&conn, "jobs", "platform")? {
+            conn.execute(
+                "ALTER TABLE jobs ADD COLUMN platform TEXT NOT NULL DEFAULT 'bilibili'",
+                [],
+            )?;
+            migrated.push("platform");
         }
         if !migrated.is_empty() {
             tracing::info!(target: "core", "db: 迁移 jobs 表（新增 {}）", migrated.join("、"));
@@ -239,12 +252,12 @@ impl Db {
         self.conn.execute(
             "INSERT INTO jobs (
                 id, url, video_id, page_index, format_id, audio_format, title, uploader,
-                output_template,
+                output_template, batch_id, platform,
                 status, progress, error, output_path, thumbnail_url, duration_secs, file_size,
                 created_at, updated_at
             ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                COALESCE(?17, datetime('now')), datetime('now')
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+                COALESCE(?19, datetime('now')), datetime('now')
             )",
             params![
                 job.id,
@@ -256,6 +269,8 @@ impl Db {
                 job.title,
                 job.uploader,
                 job.output_template,
+                job.batch_id,
+                job.platform,
                 status_to_str(&job.status),
                 job.progress,
                 job.error,
@@ -338,7 +353,8 @@ impl Db {
             "SELECT
                 id, url, video_id, page_index, format_id, title, output_template,
                 status, progress, error, output_path, audio_format,
-                thumbnail_url, duration_secs, file_size, created_at, uploader
+                thumbnail_url, duration_secs, file_size, created_at, uploader,
+                batch_id, platform
             FROM jobs
             ORDER BY created_at DESC, id DESC",
         )?;
@@ -362,6 +378,8 @@ impl Db {
                 file_size: row.get::<_, Option<i64>>(14)?.map(|v| v as u64),
                 created_at: row.get(15)?,
                 uploader: row.get::<_, Option<String>>(16)?.unwrap_or_default(),
+                batch_id: row.get(17)?,
+                platform: row.get(18)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
@@ -379,7 +397,8 @@ impl Db {
             "SELECT
                 id, url, video_id, page_index, format_id, title, output_template,
                 status, progress, error, output_path, audio_format,
-                thumbnail_url, duration_secs, file_size, created_at, uploader
+                thumbnail_url, duration_secs, file_size, created_at, uploader,
+                batch_id, platform
             FROM jobs
             WHERE id = ?1",
         )?;
@@ -404,6 +423,8 @@ impl Db {
                     file_size: row.get::<_, Option<i64>>(14)?.map(|v| v as u64),
                     created_at: row.get(15)?,
                     uploader: row.get::<_, Option<String>>(16)?.unwrap_or_default(),
+                    batch_id: row.get(17)?,
+                    platform: row.get(18)?,
                 })
             })
             .optional()?;
@@ -781,6 +802,66 @@ mod tests {
     }
 
     #[test]
+    fn migrates_batch_and_platform_columns_and_backfills_legacy_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE jobs (
+                    id TEXT PRIMARY KEY,
+                    url TEXT NOT NULL,
+                    video_id TEXT NOT NULL,
+                    page_index INTEGER NOT NULL,
+                    format_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    output_template TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    progress REAL NOT NULL DEFAULT 0,
+                    error TEXT,
+                    output_path TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO jobs (
+                    id, url, video_id, page_index, format_id, title, output_template,
+                    status, progress, created_at, updated_at
+                ) VALUES (
+                    'legacy-1', 'https://www.bilibili.com/video/BV1xx', 'BV1xx', 1, '80',
+                    'legacy', '%(title)s.%(ext)s', 'done', 1.0,
+                    '2026-01-01 00:00:00', '2026-01-01 00:00:00'
+                );",
+            )
+            .unwrap();
+        }
+        let db = Db::open_with_outcome(&path).unwrap().0;
+        assert!(column_exists(&db.conn, "jobs", "batch_id").unwrap());
+        assert!(column_exists(&db.conn, "jobs", "platform").unwrap());
+
+        let legacy = db.get_job("legacy-1").unwrap();
+        assert_eq!(
+            legacy.platform, "bilibili",
+            "legacy rows backfill as bilibili"
+        );
+        assert!(legacy.batch_id.is_none(), "legacy rows stay standalone");
+
+        let mut job = sample_job_for_db("batched-1");
+        job.batch_id = Some("batch-1".into());
+        db.insert_job(&job).unwrap();
+        let loaded = db.get_job("batched-1").unwrap();
+        assert_eq!(loaded.batch_id.as_deref(), Some("batch-1"));
+        assert_eq!(loaded.platform, "bilibili");
+
+        // The column is a real stored value, not a hardcoded "bilibili" on read.
+        job.id = "other-platform".into();
+        job.platform = "youtube".into();
+        db.insert_job(&job).unwrap();
+        let stored = db.get_job("other-platform").unwrap();
+        assert_eq!(stored.platform, "youtube");
+        assert_eq!(stored.batch_id.as_deref(), Some("batch-1"));
+    }
+
+    #[test]
     fn open_purges_legacy_resolve_cache_keys() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
@@ -1152,6 +1233,8 @@ mod tests {
             duration_secs: None,
             file_size: None,
             created_at: None,
+            batch_id: None,
+            platform: "bilibili".into(),
         }
     }
 
@@ -1174,6 +1257,8 @@ mod tests {
             duration_secs: None,
             file_size: None,
             created_at: None,
+            batch_id: None,
+            platform: "bilibili".into(),
         }
     }
 
@@ -1429,6 +1514,8 @@ mod tests {
             ("file_size", "INTEGER"),
             ("uploader", "TEXT"),
             ("output_path_exact", "BLOB"),
+            ("batch_id", "TEXT"),
+            ("platform", "TEXT"),
         ] {
             assert_eq!(
                 column_decl_type(&db.conn, col).as_deref(),

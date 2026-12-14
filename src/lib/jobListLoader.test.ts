@@ -5,7 +5,8 @@ import { join } from "node:path";
 
 import { loadJobsFromStore, resetJobListLoaderForTests } from "./jobListLoader.ts";
 
-const QUEUE = join(import.meta.dirname, "..", "components", "DownloadQueue.tsx");
+// The queue's listJobs path moved into the shared feed hook.
+const QUEUE = join(import.meta.dirname, "..", "hooks", "useJobFeed.ts");
 const HISTORY = join(import.meta.dirname, "..", "pages", "HistoryPage.tsx");
 const queue = readFileSync(QUEUE, "utf8");
 const history = readFileSync(HISTORY, "utf8");
