@@ -110,10 +110,6 @@
   --nav-transition-ms: 150ms;
   --micro-ms: 150ms;
   --ease: cubic-bezier(0.4, 0, 0.2, 1);
-
-  /* No app header remains above the pages after the sidebar shell; the
-     history toolbar slice (PR-4) replaces this token entirely. */
-  --header-h: 0rem;
 }
 
 html[data-theme="dark"] {

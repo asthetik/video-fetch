@@ -2,8 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   createActivityLogger,
+  logTimeLabel,
   type UiLogEvent,
 } from "./activityLog.ts";
+
+test("logTimeLabel trims RFC3339 and space-separated timestamps to HH:MM:SS", () => {
+  assert.equal(logTimeLabel("2026-12-15T22:41:08.123+08:00"), "22:41:08");
+  assert.equal(logTimeLabel("2026-12-15 22:41:08"), "22:41:08");
+  assert.equal(logTimeLabel("22:41:08"), "22:41:08");
+  assert.equal(logTimeLabel("opaque"), "opaque");
+});
 
 test("logUi defaults to error level (whitelist-safe default)", async () => {
   const seen: UiLogEvent[] = [];

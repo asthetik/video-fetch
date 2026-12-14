@@ -53,12 +53,12 @@ test("changing the filter scope resets the window during render", () => {
 test("the history toolbar sticks to the viewport", () => {
   assert.match(
     css,
-    /\.history-toolbar \{[\s\S]{0,400}?top: var\(--header-h\);/,
-    "the toolbar must pin below the app header, not under it",
+    /\.history-toolbar \{[\s\S]{0,400}?top: 0;/,
+    "the toolbar must pin to the top of the scrolling page",
   );
   assert.match(
     css,
-    /\.history-toolbar \{[\s\S]{0,400}?background: var\(--surface\);/,
-    "an opaque surface keeps rows from showing through the pinned bar",
+    /\.history-toolbar \{[\s\S]{0,400}?background: var\(--bg-base\);/,
+    "an opaque page-background fill keeps rows from showing through the pinned bar",
   );
 });

@@ -335,13 +335,20 @@ html[data-theme="dark"] .sidebar {
   max-width: 40rem;
 }
 
-/* Logs scrolls inside its viewer: let it take the remaining height without
-   fixing the wrapper's own height (which would drop the bottom padding on
-   scrolling history/settings pages). */
+/* Logs takes the remaining height inside its viewport-fixed wrapper (see
+   .page.global.page-logs below) while scrolling history/settings/about pages
+   keep an auto-height wrapper so their bottom padding survives. */
 .page.global > .logs-page {
   flex: 1;
   height: auto;
   min-height: 0;
+}
+
+/* Logs fills the viewport instead of growing with the log tail: fixing the
+   wrapper height keeps overflow inside .log-view (and the jump-to-bottom
+   button measured against it) rather than the .main scroller. */
+.page.global.page-logs {
+  height: 100%;
 }
 
 /* ─── auth chip (top-right of the source page) ─── */

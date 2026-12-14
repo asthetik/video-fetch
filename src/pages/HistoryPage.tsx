@@ -5,10 +5,13 @@ import { createListenerBag } from "../lib/listenerBag";
 import { loadJobsFromStore } from "../lib/jobListLoader";
 import { toast } from "sonner";
 import {
+  ArrowDown,
+  Check,
+  Clock,
   FolderOpen,
   History as HistoryIcon,
   Play,
-  RotateCcw,
+  RefreshCw,
   Search,
   Trash2,
   X,
@@ -323,29 +326,60 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
   }
 
   function renderRow(job: DownloadJob, active: boolean) {
+    const pct = Math.round(job.progress * 100);
+    const statusClass =
+      job.status === "done"
+        ? "done"
+        : job.status === "failed"
+          ? "failed"
+          : "active";
+    const statusIcon =
+      job.status === "done" ? (
+        <Check size={14} strokeWidth={2} />
+      ) : job.status === "failed" ? (
+        <X size={14} strokeWidth={2} />
+      ) : job.status === "running" ? (
+        <ArrowDown size={14} strokeWidth={2} />
+      ) : (
+        <Clock size={14} strokeWidth={2} />
+      );
     return (
       <div className="history-row" key={job.id}>
+        <span
+          className={`h-status ${statusClass}`}
+          role="img"
+          aria-label={STATUS_LABEL[job.status]}
+          title={STATUS_LABEL[job.status]}
+        >
+          {statusIcon}
+        </span>
         <ThumbTile job={job} />
         <div className="history-row-main">
           <p className="history-row-title" title={jobLabel(job)}>{jobLabel(job)}</p>
           <p className="history-row-sub">
+            {active && (
+              <span className={`q-chip ${job.status}`} aria-hidden="true">
+                {STATUS_LABEL[job.status]}
+                {job.status === "running" && ` ${pct}%`}
+              </span>
+            )}
             {job.audio_format && (
               <span className="tag fmt">{job.audio_format.toUpperCase()}</span>
             )}
             {job.audio_format === "flac" && <span className="tag hires">Hi-Res</span>}
             {job.file_size && <span>{formatBytes(job.file_size)}</span>}
-            {job.error && <span className="history-row-err">{job.error}</span>}
+            {job.error && (
+              <span className="history-row-err" title={job.error}>
+                {job.error}
+              </span>
+            )}
           </p>
           {active && (
-            <div className="progress-bar">
-              <div
-                className="progress-fill"
-                style={{ width: `${Math.round(job.progress * 100)}%` }}
-              />
+            <div className="progress">
+              <span style={{ width: `${pct}%` }} />
             </div>
           )}
         </div>
-        <span className={`queue-badge ${job.status}`}>{STATUS_LABEL[job.status]}</span>
         <div className="history-row-actions">
           {/* Cancel is wired for pending/running only: history never lists
               paused rows, and finished rows have nothing to cancel. */}
@@ -358,12 +392,15 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
             />
           )}
           {job.status === "failed" && (
-            <IconButton
-              icon={RotateCcw}
-              label="重试"
-              action="retry-job"
+            <button
+              type="button"
+              className="btn btn-sm q-retry"
+              data-action="retry-job"
               onClick={() => void handleRetry(job)}
-            />
+            >
+              <RefreshCw size={14} strokeWidth={2} />
+              重试
+            </button>
           )}
           {job.status === "done" && job.output_path && (
             <>
@@ -386,26 +423,28 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
   return (
     <div className="history-page">
       <div className="history-head">
-        <h2 className="history-title">下载历史</h2>
-        <span className="history-count">
-          {visibleJobs.length > 0 ? `${visibleJobs.length} 条记录` : ""}
-        </span>
+        <div className="history-head-main">
+          <h2 className="history-title">下载历史</h2>
+          {visibleJobs.length > 0 && (
+            <p className="history-count">{visibleJobs.length} 条记录</p>
+          )}
+        </div>
         {finishedTotal > 0 && (
           <button
             type="button"
-            className="btn btn-sm btn-danger history-clear"
+            className="btn btn-ghost danger history-clear"
             data-action="clear-finished"
             disabled={bulkBusy}
             onClick={() => setConfirmClear(true)}
           >
-            清空
+            清空已完成
           </button>
         )}
       </div>
 
       <div className="history-toolbar">
         <div className="history-search">
-          <Search size={14} strokeWidth={2} />
+          <Search size={15} strokeWidth={2} />
           <input
             type="search"
             aria-label="搜索历史"
@@ -488,14 +527,16 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
       ))}
 
       {!loading && hiddenCount > 0 && (
-        <button
-          type="button"
-          className="btn history-load-more"
-          data-action="history-load-more"
-          onClick={() => setRenderLimit((limit) => limit + 200)}
-        >
-          显示更多（还有 {hiddenCount} 条）
-        </button>
+        <div className="history-more">
+          <button
+            type="button"
+            className="btn btn-outline history-load-more"
+            data-action="history-load-more"
+            onClick={() => setRenderLimit((limit) => limit + 200)}
+          >
+            显示更多（还有 {hiddenCount} 条）
+          </button>
+        </div>
       )}
 
       <ConfirmDialog
