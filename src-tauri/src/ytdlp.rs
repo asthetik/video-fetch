@@ -1348,6 +1348,111 @@ struct Attempt<'a> {
     stop_flags: &'a StopFlags,
 }
 
+/// The terminal yt-dlp error is the only one that decides — an earlier
+/// recoverable line must not turn an unrelated failure into the upower hint.
+/// Same last-`ERROR:` rule as `is_transport_failure`; the stored copy prefixes
+/// its first line with `yt-dlp 下载失败:`, so `ERROR:` is matched inside a line.
+fn terminal_error_line(message: &str) -> Option<&str> {
+    message
+        .lines()
+        .rev()
+        .find_map(|line| line.find("ERROR:").map(|i| &line[i..]))
+}
+
+/// The exact rejection a Bilibili preview-only (充电专属) response produces
+/// when the selector wants an audio-only stream.
+fn is_missing_bilibili_format(message: &str) -> bool {
+    terminal_error_line(message)
+        .map(|line| {
+            line.contains("[BiliBili]") && line.contains("Requested format is not available")
+        })
+        .unwrap_or(false)
+}
+
+const UPOWER_EXCLUSIVE_MESSAGE: &str = "该视频为充电专属视频，当前账号未充电或没有观看权限，B 站仅提供试看片段，无法下载。请为该 UP 主充电后重试；若已充电，请重新登录。";
+
+/// The original message when this failure is worth probing, None otherwise.
+fn upower_probe_needed<'a>(err: &'a crate::error::AppError, url: &str) -> Option<&'a str> {
+    let crate::error::AppError::Message(message) = err else {
+        return None;
+    };
+    if !is_missing_bilibili_format(message)
+        || crate::resolve_cache::extract_bilibili_id(url).is_none()
+    {
+        return None;
+    }
+    Some(message)
+}
+
+fn upower_hint(state: Option<crate::bilibili_view::UpowerState>) -> Option<&'static str> {
+    match state {
+        Some(crate::bilibili_view::UpowerState {
+            exclusive: true,
+            playable: false,
+        }) => Some(UPOWER_EXCLUSIVE_MESSAGE),
+        _ => None,
+    }
+}
+
+fn upower_replacement(
+    message: &str,
+    job_id: &str,
+    state: Option<crate::bilibili_view::UpowerState>,
+) -> Option<crate::error::AppError> {
+    let hint = upower_hint(state)?;
+    tracing::warn!(target: "core", "download: 充电专属视频无法下载 {job_id}：{message}");
+    Some(crate::error::AppError::Message(hint.into()))
+}
+
+/// Probe-agnostic core: the probe is awaited only after the message and URL
+/// guards pass, so unrelated failures never touch the network.
+async fn explain_format_failure_with<F>(
+    err: crate::error::AppError,
+    url: &str,
+    job_id: &str,
+    probe: F,
+) -> crate::error::AppError
+where
+    F: std::future::Future<Output = Option<crate::bilibili_view::UpowerState>>,
+{
+    let Some(message) = upower_probe_needed(&err, url) else {
+        return err;
+    };
+    let state = probe.await;
+    upower_replacement(message, job_id, state).unwrap_or(err)
+}
+
+/// Read the materialized Netscape jar and build the Bilibili cookie header;
+/// None when the jar is absent/unreadable or carries no usable cookies.
+fn cookie_header_from_jar(path: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let cookies = crate::cookies::parse_netscape_cookies(&text).ok()?;
+    let header = crate::cookies::cookie_header_for_bilibili(&cookies);
+    (!header.is_empty()).then_some(header)
+}
+
+/// Replace the raw format rejection with actionable copy when the video is
+/// upower-exclusive and this session cannot play it. Every other error and
+/// any probe failure keep the original text.
+async fn explain_format_failure(
+    err: crate::error::AppError,
+    url: &str,
+    job_id: &str,
+    cookies_path: Option<&std::path::Path>,
+) -> crate::error::AppError {
+    if upower_probe_needed(&err, url).is_none() {
+        return err;
+    }
+    let header = cookies_path.and_then(cookie_header_from_jar);
+    explain_format_failure_with(
+        err,
+        url,
+        job_id,
+        crate::bilibili_view::probe_upower_state(url, header.as_deref()),
+    )
+    .await
+}
+
 /// Spawn yt-dlp to download a single video and stream progress from stdout/stderr.
 ///
 /// Transport failures (the CDN node died mid-transfer) are retried with a
@@ -1444,7 +1549,9 @@ pub async fn download(
         attempts += 1;
         match download_once(&attempt, &mut on_progress).await {
             Ok(path) => return Ok(path),
-            Err(AttemptError::Fatal(err)) => return Err(err),
+            Err(AttemptError::Fatal(err)) => {
+                return Err(explain_format_failure(err, &url, job_id, cookies_path).await);
+            }
             Err(AttemptError::Transport(err)) => {
                 if attempts >= DOWNLOAD_ATTEMPTS {
                     return Err(AppError::Message(format!(
@@ -4079,5 +4186,183 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+    }
+
+    /// The real rejection from a 充电专属 preview-only response: the selector
+    /// wants an audio-only stream but Bilibili offered only preview durl.
+    #[test]
+    fn detects_the_bilibili_missing_format_rejection() {
+        let real = "yt-dlp 下载失败: ERROR: [BiliBili] BV14aCizuEh6: Requested format is not available. Use --list-formats for a list of available formats";
+        assert!(is_missing_bilibili_format(real));
+
+        let transport = "yt-dlp 下载失败: ERROR: [BiliBili] Unable to download JSON metadata: HTTPSConnectionPool(host='api.bilibili.com', port=443): Max retries exceeded (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol')))";
+        assert!(!is_missing_bilibili_format(transport));
+
+        let resolve = "yt-dlp 下载失败: ERROR: [BiliBili] Unable to extract initial state";
+        assert!(!is_missing_bilibili_format(resolve));
+
+        let generic = "yt-dlp 下载失败: ffmpeg exited with code 1";
+        assert!(!is_missing_bilibili_format(generic));
+
+        // Only the terminal ERROR line decides: an earlier recoverable line
+        // must not rewrite a different failure, same rule as the transport
+        // classifier.
+        let earlier = "yt-dlp 下载失败: ERROR: [BiliBili] BV1: Requested format is not available\nERROR: HTTP Error 403: Forbidden";
+        assert!(!is_missing_bilibili_format(earlier));
+
+        let other_extractor =
+            "yt-dlp 下载失败: ERROR: [SomeExtractor] BV1: Requested format is not available";
+        assert!(!is_missing_bilibili_format(other_extractor));
+    }
+
+    #[test]
+    fn upower_hint_maps_only_unplayable_exclusive_videos() {
+        use crate::bilibili_view::UpowerState;
+        let state = |exclusive, playable| {
+            Some(UpowerState {
+                exclusive,
+                playable,
+            })
+        };
+        assert_eq!(
+            upower_hint(state(true, false)),
+            Some(UPOWER_EXCLUSIVE_MESSAGE)
+        );
+        assert_eq!(upower_hint(state(true, true)), None);
+        assert_eq!(upower_hint(state(false, false)), None);
+        assert_eq!(upower_hint(state(false, true)), None);
+        assert_eq!(upower_hint(None), None);
+    }
+
+    #[test]
+    fn cookie_header_from_jar_keeps_only_live_bilibili_cookies() {
+        let dir = tempfile::tempdir().unwrap();
+        let jar = dir.path().join("cookies.txt");
+        let text = "# Netscape HTTP Cookie File\n\
+            .bilibili.com\tTRUE\t/\tFALSE\t0\tSESSDATA\tabc123\n\
+            .bilibili.com\tTRUE\t/\tFALSE\t1\tbuvid3\texpired\n\
+            example.com\tFALSE\t/\tFALSE\t0\tsid\tforeign\n";
+        std::fs::write(&jar, text).unwrap();
+        assert_eq!(
+            cookie_header_from_jar(&jar).as_deref(),
+            Some("SESSDATA=abc123")
+        );
+
+        assert_eq!(
+            cookie_header_from_jar(&dir.path().join("missing.txt")),
+            None
+        );
+    }
+
+    /// Guards run before the probe is awaited, so unrelated failures never
+    /// touch the network: the probe body sets a flag only when polled.
+    #[tokio::test]
+    async fn explain_format_failure_never_probes_unrelated_errors() {
+        use crate::bilibili_view::UpowerState;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let polled = Arc::new(AtomicBool::new(false));
+        let flag = polled.clone();
+        let probe = async move {
+            flag.store(true, Ordering::SeqCst);
+            Some(UpowerState {
+                exclusive: true,
+                playable: false,
+            })
+        };
+        let unrelated = "yt-dlp 下载失败: ffmpeg exited with code 1";
+        let err = explain_format_failure_with(
+            AppError::Message(unrelated.into()),
+            "https://www.bilibili.com/video/BV14aCizuEh6",
+            "job-1",
+            probe,
+        )
+        .await;
+        assert!(matches!(&err, AppError::Message(m) if m.as_str() == unrelated));
+        assert!(
+            !polled.load(Ordering::SeqCst),
+            "the probe must not be polled"
+        );
+    }
+
+    #[tokio::test]
+    async fn explain_format_failure_never_probes_non_bilibili_urls() {
+        use crate::bilibili_view::UpowerState;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let polled = Arc::new(AtomicBool::new(false));
+        let flag = polled.clone();
+        let probe = async move {
+            flag.store(true, Ordering::SeqCst);
+            Some(UpowerState {
+                exclusive: true,
+                playable: false,
+            })
+        };
+        let matching = "yt-dlp 下载失败: ERROR: [BiliBili] BV14aCizuEh6: Requested format is not available. Use --list-formats for a list of available formats";
+        let err = explain_format_failure_with(
+            AppError::Message(matching.into()),
+            "https://example.com/watch?v=abc123",
+            "job-2",
+            probe,
+        )
+        .await;
+        assert!(matches!(&err, AppError::Message(m) if m.as_str() == matching));
+        assert!(
+            !polled.load(Ordering::SeqCst),
+            "the probe must not be polled"
+        );
+    }
+
+    /// Pins the composition: only a probe reporting an unplayable exclusive
+    /// video replaces the error; every other state keeps it verbatim.
+    #[tokio::test]
+    async fn explain_format_failure_replaces_only_unplayable_exclusive_videos() {
+        use crate::bilibili_view::UpowerState;
+        let matching = "yt-dlp 下载失败: ERROR: [BiliBili] BV14aCizuEh6: Requested format is not available. Use --list-formats for a list of available formats";
+        let url = "https://www.bilibili.com/video/BV14aCizuEh6";
+        let state = |exclusive, playable| {
+            std::future::ready(Some(UpowerState {
+                exclusive,
+                playable,
+            }))
+        };
+
+        let err = explain_format_failure_with(
+            AppError::Message(matching.into()),
+            url,
+            "job-3",
+            state(true, false),
+        )
+        .await;
+        assert!(
+            matches!(&err, AppError::Message(m) if m.as_str() == UPOWER_EXCLUSIVE_MESSAGE),
+            "an unplayable exclusive video must get the charge hint"
+        );
+
+        for (exclusive, playable) in [(true, true), (false, false), (false, true)] {
+            let err = explain_format_failure_with(
+                AppError::Message(matching.into()),
+                url,
+                "job-4",
+                state(exclusive, playable),
+            )
+            .await;
+            assert!(
+                matches!(&err, AppError::Message(m) if m.as_str() == matching),
+                "state ({exclusive}, {playable}) must keep the original error"
+            );
+        }
+
+        let err = explain_format_failure_with(
+            AppError::Message(matching.into()),
+            url,
+            "job-5",
+            std::future::ready(None),
+        )
+        .await;
+        assert!(matches!(&err, AppError::Message(m) if m.as_str() == matching));
     }
 }

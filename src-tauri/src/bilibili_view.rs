@@ -171,6 +171,51 @@ pub fn merge_view_with_formats(view: VideoMeta, ytdlp_meta: VideoMeta) -> VideoM
     merged
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpowerState {
+    pub exclusive: bool,
+    pub playable: bool,
+}
+
+/// Map view API JSON into the upower flags. Both flags must be present: a
+/// missing `is_upower_play` means playability is unknown, not false, and must
+/// never produce the charge hint. `is_upower_play` reflects the credential
+/// that made the request, so it is only meaningful with a cookie header.
+pub fn parse_upower_state(body: &Value) -> Option<UpowerState> {
+    if body.get("code").and_then(Value::as_i64) != Some(0) {
+        return None;
+    }
+    let data = body.get("data")?.as_object()?;
+    Some(UpowerState {
+        exclusive: data.get("is_upower_exclusive")?.as_bool()?,
+        playable: data.get("is_upower_play")?.as_bool()?,
+    })
+}
+
+/// Best-effort probe used only on a failed download; any network/parse error
+/// yields None and the caller keeps the original error.
+pub async fn probe_upower_state(url: &str, cookie_header: Option<&str>) -> Option<UpowerState> {
+    let bvid = crate::resolve_cache::extract_bilibili_id(url)?;
+    let client = Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let mut req = client
+        .get(VIEW_URL)
+        .query(&[("bvid", bvid.as_str())])
+        .header("Referer", REFERER);
+    if let Some(header) = cookie_header {
+        req = req.header("Cookie", header);
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: Value = resp.json().await.ok()?;
+    parse_upower_state(&body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,5 +311,54 @@ mod tests {
         assert_eq!(merged.formats.len(), 2);
         assert_eq!(merged.formats[0].format_id, "vh1080");
         assert_eq!(merged.formats[1].format_id, "vh720");
+    }
+
+    #[test]
+    fn parse_upower_state_reads_both_flags() {
+        let body = json!({
+            "code": 0,
+            "data": { "is_upower_exclusive": true, "is_upower_play": false }
+        });
+        assert_eq!(
+            parse_upower_state(&body),
+            Some(UpowerState {
+                exclusive: true,
+                playable: false,
+            })
+        );
+
+        let body = json!({
+            "code": 0,
+            "data": { "is_upower_exclusive": false, "is_upower_play": true }
+        });
+        assert_eq!(
+            parse_upower_state(&body),
+            Some(UpowerState {
+                exclusive: false,
+                playable: true,
+            })
+        );
+    }
+
+    #[test]
+    fn parse_upower_state_requires_both_flags() {
+        let body = json!({ "code": 0, "data": { "title": "ordinary video" } });
+        assert_eq!(parse_upower_state(&body), None);
+
+        let body = json!({ "code": 0, "data": { "is_upower_exclusive": true } });
+        assert_eq!(parse_upower_state(&body), None);
+
+        let body = json!({ "code": 0, "data": { "is_upower_play": false } });
+        assert_eq!(parse_upower_state(&body), None);
+    }
+
+    #[test]
+    fn parse_upower_state_without_data_is_none() {
+        assert_eq!(parse_upower_state(&json!({ "code": 0 })), None);
+        assert_eq!(parse_upower_state(&json!({ "code": -400 })), None);
+        assert_eq!(
+            parse_upower_state(&json!({ "code": 0, "data": "oops" })),
+            None
+        );
     }
 }
