@@ -30,6 +30,12 @@ test("a claim from an older discard epoch is dropped regardless of ids", () => {
   assert.equal(claimSurvivesDiscard(9, 6, 3, 4), false);
 });
 
+test("a discarded resolve resets the floor to zero so the next claim always survives", () => {
+  // Repeated resets with no claim between must not lift the floor above the
+  // backend's next allocated id, or the next resolve is silently rejected.
+  assert.equal(claimSurvivesDiscard(1, 0, 5, 5), true);
+});
+
 const HOME = join(import.meta.dirname, "..", "pages", "HomePage.tsx");
 const homeSrc = readFileSync(HOME, "utf8")
   .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -48,6 +54,14 @@ test("discard advances the epoch that vets claims", () => {
     homeSrc,
     /discardEpochRef\.current \+= 1/,
     "discard must change the epoch or the mid-window claim resurrects",
+  );
+});
+
+test("discard zeroes the request id instead of outrunning the backend allocator", () => {
+  assert.match(
+    homeSrc,
+    /discardEpochRef\.current \+= 1;[\s\S]{0,300}?requestIdRef\.current = 0;/,
+    "repeated resets must not lift requestIdRef above next_resolve_id's next value",
   );
 });
 

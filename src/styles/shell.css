@@ -1,120 +1,376 @@
+/* Shell: sidebar (280px / 56px rail) + main scroll area + source page chrome.
+   Geometry follows the scheme C prototype (DeepSeek Harness sidebar/main). */
+
 .app {
-  min-height: 100vh;
   display: flex;
-  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
 }
 
-.app-header {
-  position: sticky;
-  top: 0;
-  z-index: 100;
+/* ─── sidebar ─── */
+.sidebar {
+  width: 280px;
+  flex: none;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding: 6px 8px;
+  transition: width 0.18s var(--ease), padding 0.18s var(--ease);
+  background-color: var(--sidebar-fill);
+  background-image:
+    linear-gradient(
+      to bottom,
+      rgb(122 155 240 / 0.1),
+      rgb(122 155 240 / 0) 35%,
+      rgb(143 137 184 / 0) 68%,
+      rgb(143 137 184 / 0.09)
+    ),
+    linear-gradient(
+      color-mix(in srgb, color-mix(in srgb, #f9fafb 97%, rgb(122 155 240)) 40%, #ffffff),
+      color-mix(in srgb, color-mix(in srgb, #f9fafb 97%, rgb(122 155 240)) 40%, #ffffff)
+    );
+  border-right: 0.5px solid var(--border-l3);
+}
+
+html[data-theme="dark"] .sidebar {
+  background-color: #1b1b1c;
+  background-image: linear-gradient(
+    to bottom,
+    rgb(122 155 240 / 0.08),
+    rgb(122 155 240 / 0) 35%,
+    rgb(143 137 184 / 0) 68%,
+    rgb(143 137 184 / 0.07)
+  );
+}
+
+.logo-row {
+  flex: none;
+  height: 56px;
+  padding: 8px 2px 8px 8px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
-  padding: 0.6rem 1.25rem;
-  background: var(--header-bg);
-  border-bottom: 1px solid var(--hairline);
 }
 
-.app-header-end {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.app-nav {
-  display: flex;
-  gap: 0.25rem;
-}
-
-.nav-btn {
-  position: relative;
+.brand {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  padding: 0.4rem 0.8rem;
-  border: none;
-  border-radius: var(--radius-ctl);
-  background: transparent;
-  color: var(--muted);
-  font-size: 0.9rem;
-  cursor: pointer;
-  transition: color var(--nav-label-ms) ease-in, background-color var(--nav-transition-ms) ease;
+  gap: 5px;
+  height: 24px;
+  color: var(--ink);
 }
 
-/* Lifted above .nav-indicator so the active label paints on the coral fill
-   rather than under it. Document order decides the rest: the pill is its own
-   button's first child, so on a jump the buttons ahead of it paint under the
-   pill while the ones behind it paint over. */
-.nav-btn svg,
-.nav-btn-label {
-  position: relative;
+.brand-mark {
+  width: 24px;
+  height: 24px;
+  flex: none;
 }
 
-.nav-btn svg {
-  width: 16px;
-  height: 16px;
-}
-
-/* One shared element that travels between buttons (motion layoutId in
-   App.tsx) rather than two backgrounds cross-fading, so a selection change
-   reads as the selection moving instead of blinking twice. */
-.nav-indicator {
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: var(--btn-primary-bg);
-  transition: background-color var(--micro-ms) ease;
-}
-
-.nav-btn:hover {
-  color: var(--text);
-  background: var(--space-hover);
-}
-
-.nav-btn.active {
-  color: var(--btn-primary-fg);
-  /* Held back until the pill is under the label: the label colour change on
-     click would otherwise paint an unreadable label over the page for the
-     whole travel. This rule outranks the base one, so prefers-reduced-motion
-     must name it too (see below). --on-accent is white on the light blue
-     fill (#4176e6) and dark ink on the dark fill (#7aaaff), keeping the
-     label above 3:1 in both themes. The fill itself lives on .nav-indicator. */
-  transition: color var(--nav-label-ms) ease-out var(--nav-label-in-delay),
-    background-color var(--nav-transition-ms) ease;
+.brand-name {
+  font-size: 18px;
+  line-height: 24px;
   font-weight: 600;
+  letter-spacing: 0.04em;
 }
 
-/* DESIGN.md asks every interactive element for all four states. These step the
-   colour rather than the scale() the .btn family uses: .nav-btn holds the
-   absolutely positioned pill, so a transform here would turn the pressed
-   button into a stacking context and reshuffle the paint order mid-press.
-   Disabled is not a state a nav button can reach, so it has none. */
-.nav-btn:active:not(.active) {
-  background: var(--space-selected);
+/* New-download bar: 38px, radius 12, 0.5px hairline, glass fill; shortcut
+   hint shows on hover/focus. */
+.new-task-row {
+  flex: none;
+  display: flex;
+  margin: 0 4px 6px;
 }
 
-.nav-btn.active:active .nav-indicator {
-  background: var(--btn-primary-hover);
+.new-task {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  padding: 8px 12px;
+  border: none;
+  border-radius: var(--r-md);
+  background: var(--glass-fill);
+  box-shadow: inset 0 0 0 0.5px var(--border-l3);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--micro-ms) var(--ease);
 }
 
+.new-task:hover {
+  background: var(--glass-hover);
+}
+
+.new-task-shortcut {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  font-weight: 400;
+  color: var(--ink-2);
+  font-size: 12px;
+  transition: opacity var(--micro-ms) var(--ease);
+}
+
+.new-task:hover .new-task-shortcut,
+.new-task:focus-visible .new-task-shortcut {
+  opacity: 1;
+}
+
+.nav {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 2px 0 8px;
+  overflow-y: auto;
+}
+
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 9px;
+  border: none;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  text-decoration: none;
+  font-size: 14px;
+  line-height: 22px;
+  cursor: pointer;
+  background-clip: padding-box;
+  transition: background-color var(--nav-transition-ms) var(--ease);
+}
+
+.nav-item:hover {
+  background: var(--hover);
+}
+
+/* Main sidebar selection uses the same interactive-bg-hover fill as hover
+   (harness main sidebar: the #ebeef2 selected row is settings-only). */
+.nav-item.active {
+  background: var(--hover);
+}
+
+.nav-glyph {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.nav-item > svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  color: var(--ink);
+  stroke-width: 1.6;
+}
+
+.foot-area {
+  flex: none;
+  padding-top: 8px;
+}
+
+/* Collapsed sidebar: 56px icon rail (36×36 controls, 10px side padding). */
+.rail-expand {
+  display: none;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  margin: 0 auto 12px;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.rail-expand:hover {
+  background: var(--hover);
+}
+
+.sidebar.collapsed {
+  width: 56px;
+  padding: 18px 10px 10px;
+}
+
+.sidebar.collapsed .logo-row {
+  display: none;
+}
+
+.sidebar.collapsed .rail-expand {
+  display: flex;
+}
+
+.sidebar.collapsed .new-task-row {
+  margin: 0 0 12px;
+}
+
+.sidebar.collapsed .new-task {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  gap: 0;
+  background: transparent;
+  box-shadow: none;
+  justify-content: center;
+  flex: none;
+}
+
+.sidebar.collapsed .new-task:hover {
+  background: var(--hover);
+}
+
+.sidebar.collapsed .new-task span {
+  display: none;
+}
+
+.sidebar.collapsed .new-task svg {
+  width: 18px;
+  height: 18px;
+}
+
+.sidebar.collapsed .nav {
+  gap: 12px;
+  align-items: center;
+  padding: 0 0 8px;
+}
+
+.sidebar.collapsed .nav-group {
+  align-items: center;
+  gap: 4px;
+}
+
+.sidebar.collapsed .nav-item {
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
+  justify-content: center;
+  border-radius: var(--r-md);
+}
+
+.sidebar.collapsed .nav-item span {
+  display: none;
+}
+
+.sidebar.collapsed .nav-item > svg,
+.sidebar.collapsed .nav-glyph {
+  width: 18px;
+  height: 18px;
+}
+
+.sidebar.collapsed .foot-area {
+  padding-top: 8px;
+}
+
+.sidebar.collapsed .foot-area .nav-group {
+  align-items: center;
+  gap: 4px;
+}
+
+/* ─── main scroll area ─── */
+.main {
+  flex: 1;
+  min-width: 0;
+  height: 100vh;
+  overflow-y: auto;
+  position: relative;
+  background: var(--bg-base);
+}
+
+.page-shell {
+  height: 100%;
+}
+
+.page {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  min-height: 100%;
+  position: relative;
+  padding: 24px 32px 44px;
+}
+
+.page.active {
+  display: flex;
+}
+
+/* Global pages (history / logs / settings / about) keep their own internal
+   layout until their redesign slices land; the wrapper only supplies the
+   centered 960px column from the prototype. */
+.page.global {
+  align-items: center;
+  justify-content: flex-start;
+  min-height: 100%;
+  padding: 30px 32px 56px;
+}
+
+.page.global > * {
+  width: 100%;
+  max-width: 960px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.page.global > .about-page {
+  max-width: 40rem;
+}
+
+/* Logs scrolls inside its viewer: let it take the remaining height without
+   fixing the wrapper's own height (which would drop the bottom padding on
+   scrolling history/settings pages). */
+.page.global > .logs-page {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+
+/* ─── auth chip (top-right of the source page) ─── */
 .auth-chip {
+  position: absolute;
+  top: 14px;
+  right: 20px;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
-  padding: 0.3rem 0.75rem;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-chip);
-  background: var(--ctl-bg);
-  color: var(--muted);
-  font-size: 0.8rem;
+  gap: 7px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 0.5px var(--border-l3);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 18px;
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color var(--micro-ms) var(--ease),
+    color var(--micro-ms) var(--ease);
 }
 
 .auth-chip:hover:not(:disabled) {
-  color: var(--text);
+  background: var(--surface-2-hover);
+  color: var(--ink);
 }
 
 .auth-chip:disabled {
@@ -123,10 +379,11 @@
 }
 
 .auth-chip-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--muted);
+  background: var(--ink-caption);
+  flex: none;
 }
 
 .auth-chip.logged_in {
@@ -145,9 +402,6 @@
   background: var(--warn-ink);
 }
 
-/* The login-status chip is a button, and DESIGN.md's 2026-09-20 rule keeps
-   button colours on the base semantic tones (the ink scale is for status and
-   hint text, not buttons; the top-bar login status button is named there). */
 .auth-chip.error {
   color: var(--danger-ink);
 }
@@ -156,51 +410,249 @@
   background: var(--danger);
 }
 
-/* Loading is its own chip state, not a muted "logged out" look: a dashed
-   border and a hollow dashed ring replace the filled dot, so an in-flight
-   read is distinguishable by shape as well as by colour. Static treatment
-   only -- no decorative animation (DESIGN.md: functional motion only). */
+/* Loading is its own chip state: a dashed border and a hollow dashed ring
+   replace the filled dot, distinguishable by shape as well as colour. Static
+   treatment only — no decorative animation. */
 .auth-chip.loading {
-  border-style: dashed;
+  border: 1px dashed var(--ink-3);
+  box-shadow: none;
 }
 
 .auth-chip.loading .auth-chip-dot {
   background: transparent;
-  border: 1px dashed var(--muted);
+  border: 1px dashed var(--ink-3);
 }
 
-/* The in-flight chip is disabled as a mechanic (there is no action to take
-   while the read runs), not as a dimmed control: the 0.5 fade would halve
-   the ring and the dashed border into near-invisibility, landing back at
-   the muted "未登录" look this class exists to end. */
+/* The in-flight chip is disabled as a mechanic, not as a dimmed control. */
 .auth-chip.loading:disabled {
   opacity: 1;
 }
 
-.app-main {
-  flex: 1;
-  max-width: 640px;
+/* ─── source page hero + composer ─── */
+.stack {
+  margin: auto 0;
   width: 100%;
-  margin: 0 auto;
-  padding: 1.25rem;
+  max-width: 960px;
+  display: flex;
+  flex-direction: column;
 }
 
-.page-hidden {
+.hero-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.headline {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 26px;
+  line-height: 32px;
+  font-weight: 500;
+  color: var(--ink);
+  letter-spacing: 0;
+}
+
+.headline-glyph {
+  width: 30px;
+  height: 30px;
+  flex: none;
+}
+
+.workspace-row {
+  padding-left: 8px;
+  display: flex;
+}
+
+.workspace {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--micro-ms) var(--ease);
+}
+
+.workspace:hover {
+  background: var(--hover);
+}
+
+.workspace > span {
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.workspace > .chev {
+  width: 12px;
+  height: 12px;
+  color: var(--ink-3);
+}
+
+/* Composer card: 28px radius, soft elevation stroke + shadow. */
+.composer {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 8px;
+  background: var(--surface);
+  border-radius: var(--r-panel);
+  box-shadow: var(--elev-soft);
+  transition: box-shadow var(--micro-ms) var(--ease);
+}
+
+.composer:focus-within {
+  box-shadow: var(--focus-ring-shadow);
+}
+
+.composer-input {
+  min-height: 52px;
+  padding: 4px 12px 0 14px;
+  display: flex;
+  align-items: flex-start;
+}
+
+.composer-input input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-size: 14px;
+  line-height: 24px;
+  color: var(--ink);
+  caret-color: var(--blue);
+}
+
+.composer-input input::placeholder {
+  color: var(--placeholder);
+}
+
+.composer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 8px 8px;
+  min-width: 0;
+}
+
+.tools,
+.trailing {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.send-btn {
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 999px;
+  background: var(--blue);
+  color: var(--on-accent);
+  display: grid;
+  place-items: center;
+  flex: none;
+  cursor: pointer;
+  transition: background-color 0.1s ease, color 0.1s ease;
+}
+
+.send-btn:hover {
+  background: var(--blue-hover);
+  color: var(--on-blue-hover);
+}
+
+.send-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.send-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* While a resolve is in flight the send control shows the pending dot
+   instead of the arrow. */
+.send-btn.loading svg {
   display: none;
 }
 
-.page-shell {
-  height: 100%;
+.send-btn.loading::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--on-accent);
+  animation: composer-pending 1s ease-in-out infinite alternate;
+}
+
+@keyframes composer-pending {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 /* Page transitions are handled by PageTransition (motion/react); no CSS phase classes. */
 
+:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.nav-item:focus-visible,
+.new-task:focus-visible,
+.rail-expand:focus-visible,
+.workspace:focus-visible,
+.sidebar-toggle:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (max-width: 960px) {
+  .sidebar {
+    width: 236px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .nav-btn,
-  .nav-btn.active,
-  .nav-indicator,
-  .space-row {
+  .sidebar,
+  .nav-item,
+  .nav-item.active,
+  .new-task,
+  .new-task-shortcut,
+  .workspace,
+  .send-btn,
+  .auth-chip,
+  .space-row,
+  .send-btn.loading::after {
     transition: none;
+    animation: none;
   }
 
   .page-shell {
@@ -208,9 +660,4 @@
     transform: none !important;
     opacity: 1 !important;
   }
-}
-
-:focus-visible {
-  outline: 2px solid var(--pink);
-  outline-offset: 2px;
 }

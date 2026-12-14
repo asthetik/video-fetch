@@ -1,4 +1,4 @@
-import { Link2, Loader2 } from "lucide-react";
+import { ArrowDown } from "lucide-react";
 import { useCallback, useEffect, useRef } from "react";
 import {
   EMPTY_RESOLVE_GATE,
@@ -18,9 +18,22 @@ interface UrlBarProps {
   onResolve: (url: string) => Promise<boolean> | boolean;
   /** Drops any in-flight resolve without starting a new one. */
   onDiscard: () => void;
+  /** Bumped by 新建下载 / ⌘N: forget the dedup gate and pending attempt. */
+  resetSignal?: number;
+  /** Bumped when focus should move to the input (after a reset). */
+  focusToken?: number;
 }
 
-export function UrlBar({ url, loading, error, onUrlChange, onResolve, onDiscard }: UrlBarProps) {
+export function UrlBar({
+  url,
+  loading,
+  error,
+  onUrlChange,
+  onResolve,
+  onDiscard,
+  resetSignal,
+  focusToken,
+}: UrlBarProps) {
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Dedup gate: remembers only URLs whose resolve succeeded, so re-pasting a
   // link after a failure schedules a fresh attempt instead of dead-ending.
@@ -35,6 +48,9 @@ export function UrlBar({ url, loading, error, onUrlChange, onResolve, onDiscard 
   const resultShownRef = useRef(false);
   const urlRef = useRef(url);
   urlRef.current = url;
+  const inputRef = useRef<HTMLInputElement>(null);
+  const lastResetRef = useRef(resetSignal ?? 0);
+  const lastFocusRef = useRef(focusToken ?? 0);
 
   const runResolve = useCallback(
     (trimmed: string) => {
@@ -101,6 +117,31 @@ export function UrlBar({ url, loading, error, onUrlChange, onResolve, onDiscard 
     };
   }, []);
 
+  // 新建下载: a fresh composer must not remember the previous link as already
+  // resolved, nor let a pending debounce fire into the cleared input.
+  useEffect(() => {
+    if (resetSignal === undefined || lastResetRef.current === resetSignal) {
+      return;
+    }
+    lastResetRef.current = resetSignal;
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    gateRef.current = EMPTY_RESOLVE_GATE;
+    pendingRef.current = null;
+    attemptRef.current += 1;
+    resultShownRef.current = false;
+  }, [resetSignal]);
+
+  useEffect(() => {
+    if (focusToken === undefined || lastFocusRef.current === focusToken) {
+      return;
+    }
+    lastFocusRef.current = focusToken;
+    inputRef.current?.focus();
+  }, [focusToken]);
+
   function handleChange(value: string) {
     onUrlChange(value);
     scheduleResolve(value);
@@ -118,35 +159,58 @@ export function UrlBar({ url, loading, error, onUrlChange, onResolve, onDiscard 
     runResolve(trimmed);
   }
 
+  function handleSubmit() {
+    const trimmed = url.trim();
+    if (!trimmed || loading) {
+      return;
+    }
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    runResolve(trimmed);
+  }
+
   return (
-    <div className="url-bar">
-      <label htmlFor="video-url" className="field-label">
-        视频链接
-      </label>
-      <div className={`url-input-row${loading ? " resolving" : ""}`}>
-        {loading ? (
-          <Loader2 className="url-status-icon" size={16} strokeWidth={2} />
-        ) : (
-          <Link2 className="url-status-icon" size={16} strokeWidth={2} />
-        )}
-        <input
-          id="video-url"
-          className="url-input"
-          type="url"
-          placeholder="粘贴 B 站视频或 UP 主空间链接，自动解析"
-          value={url}
-          onChange={(e) => handleChange(e.target.value)}
-          onFocus={(e) => {
-            if (url.trim()) {
-              e.currentTarget.select();
-            }
-          }}
-          onClick={(e) => {
-            if (url.trim()) {
-              e.currentTarget.select();
-            }
-          }}
-        />
+    <>
+      <div className="composer">
+        <div className="composer-input">
+          <input
+            ref={inputRef}
+            id="video-url"
+            aria-label="视频链接"
+            type="url"
+            placeholder="粘贴哔哩哔哩视频链接或 UP 主空间地址…"
+            value={url}
+            onChange={(e) => handleChange(e.target.value)}
+            onFocus={(e) => {
+              if (url.trim()) {
+                e.currentTarget.select();
+              }
+            }}
+            onClick={(e) => {
+              if (url.trim()) {
+                e.currentTarget.select();
+              }
+            }}
+          />
+        </div>
+        <div className="composer-row">
+          <div className="tools" />
+          <div className="trailing">
+            <button
+              type="button"
+              className={loading ? "send-btn loading" : "send-btn"}
+              data-action="resolve"
+              aria-label={loading ? "正在解析…" : "解析链接"}
+              aria-busy={loading || undefined}
+              disabled={loading || !url.trim()}
+              onClick={handleSubmit}
+            >
+              <ArrowDown size={16} strokeWidth={2} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
       </div>
       {error && !loading && (
         <p className="url-hint error">
@@ -167,6 +231,6 @@ export function UrlBar({ url, loading, error, onUrlChange, onResolve, onDiscard 
       {!loading && !error && url.trim() && (
         <p className="url-hint">粘贴或修改链接后自动解析</p>
       )}
-    </div>
+    </>
   );
 }

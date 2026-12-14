@@ -1,4 +1,4 @@
-import { Download as DownloadIcon, RefreshCw } from "lucide-react";
+import { Check, Download as DownloadIcon, RefreshCw } from "lucide-react";
 import { toErrorMessage } from "../lib/asyncAction";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { logUi } from "../lib/activityLog";
@@ -221,14 +221,26 @@ export function VideoCard({
   }
 
   return (
-    <div className="video-card">
-      <div className="video-card-header">
-        {meta.thumbnail && (
-          <img className="video-thumb" src={meta.thumbnail} alt="" />
-        )}
-        <div className="video-meta">
+    <article className="video-card">
+      <div className="video-top">
+        <div className="video-thumb-wrap">
+          {meta.thumbnail ? (
+            <img className="video-thumb" src={meta.thumbnail} alt="" />
+          ) : (
+            <div className="video-thumb video-thumb-empty" aria-hidden="true" />
+          )}
+          {meta.pages.length > 1 && (
+            <span className="thumb-badge">{meta.pages.length} P</span>
+          )}
+        </div>
+        <div className="video-info">
           <h2>{meta.title}</h2>
-          {meta.uploader && <p>{meta.uploader}</p>}
+          {meta.uploader && <p className="uploader">{meta.uploader}</p>}
+          {meta.pages.length > 1 && (
+            <p className="meta">
+              {meta.pages.length} 个分 P · 已选 {selectedPages.size}
+            </p>
+          )}
         </div>
         <IconButton
           icon={RefreshCw}
@@ -258,27 +270,29 @@ export function VideoCard({
       </div>
 
       {mode === "video" ? (
-        <div>
-          <label className="field-label" htmlFor="format-select">
-            清晰度
-          </label>
-          {formatsLoading && meta.formats.length === 0 ? (
-            <p className="loading-text">正在获取清晰度…</p>
-          ) : (
-            <select
-              id="format-select"
-              className="format-select"
-              value={selectedFormatId}
-              onChange={(e) => setSelectedFormatId(e.target.value)}
-              disabled={formatsLoading || meta.formats.length === 0}
-            >
-              {sortedFormats.map((f) => (
-                <option key={f.format_id} value={f.format_id}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
-          )}
+        <div className="form-block">
+          <div className="form-row">
+            <label className="form-label" htmlFor="format-select">
+              清晰度
+            </label>
+            {formatsLoading && meta.formats.length === 0 ? (
+              <p className="loading-text">正在获取清晰度…</p>
+            ) : (
+              <select
+                id="format-select"
+                className="format-select"
+                value={selectedFormatId}
+                onChange={(e) => setSelectedFormatId(e.target.value)}
+                disabled={formatsLoading || meta.formats.length === 0}
+              >
+                {sortedFormats.map((f) => (
+                  <option key={f.format_id} value={f.format_id}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
           {!formatsLoading && !formatsError && formatsHint && (
             <p className="url-hint">{formatsHint}</p>
           )}
@@ -287,8 +301,7 @@ export function VideoCard({
               清晰度获取失败：{formatsError}
               <button
                 type="button"
-                className="btn btn-sm"
-                style={{ marginLeft: "0.5rem" }}
+                className="btn btn-sm hint-action"
                 onClick={handleRefresh}
                 disabled={refreshing || downloading}
               >
@@ -298,82 +311,79 @@ export function VideoCard({
           )}
         </div>
       ) : (
-        <div>
-          <div className="audio-format-row">
-            <div>
-              <label className="field-label" htmlFor="audio-format-select">
-                音质
-              </label>
-              {formatsLoading && sortedAudioFormats.length === 0 ? (
-                <p className="loading-text">正在获取音质…</p>
-              ) : formatsError ? (
-                <p className="url-hint error">
-                  音质获取失败：{formatsError}
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    style={{ marginLeft: "0.5rem" }}
-                    onClick={handleRefresh}
-                    disabled={refreshing || downloading}
-                  >
-                    重试
-                  </button>
-                </p>
-              ) : sortedAudioFormats.length === 0 ? (
-                <p className="loading-text">该视频暂无可下载的音频</p>
-              ) : (
-                <select
-                  id="audio-format-select"
-                  className="format-select"
-                  value={selectedAudioId}
-                  onChange={(e) => setSelectedAudioId(e.target.value)}
+        <div className="audio-format-row">
+          <div className="form-block">
+            <label className="form-label" htmlFor="audio-format-select">
+              音质
+            </label>
+            {formatsLoading && sortedAudioFormats.length === 0 ? (
+              <p className="loading-text">正在获取音质…</p>
+            ) : formatsError ? (
+              <p className="url-hint error">
+                音质获取失败：{formatsError}
+                <button
+                  type="button"
+                  className="btn btn-sm hint-action"
+                  onClick={handleRefresh}
+                  disabled={refreshing || downloading}
                 >
-                  {sortedAudioFormats.map((f) => (
-                    <option key={f.format_id} value={f.format_id}>
-                      {f.label}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-            <div>
-              <label className="field-label" htmlFor="audio-container-select">
-                格式
-              </label>
+                  重试
+                </button>
+              </p>
+            ) : sortedAudioFormats.length === 0 ? (
+              <p className="loading-text">该视频暂无可下载的音频</p>
+            ) : (
               <select
-                id="audio-container-select"
-                className="format-select audio-container-select"
-                value={audioFormat}
-                disabled={sortedAudioFormats.length === 0}
-                onChange={(e) =>
-                  setAudioFormat(e.target.value as "m4a" | "mp3" | "flac")
-                }
+                id="audio-format-select"
+                className="format-select"
+                value={selectedAudioId}
+                onChange={(e) => setSelectedAudioId(e.target.value)}
               >
-                {(["m4a", "mp3", "flac"] as const).map((fmt) => (
-                  <option key={fmt} value={fmt} disabled={fmt === "flac" && !audioIsHires}>
-                    {fmt === "flac"
-                      ? audioIsHires
-                        ? "FLAC"
-                        : "FLAC（需 Hi-Res）"
-                      : fmt}
+                {sortedAudioFormats.map((f) => (
+                  <option key={f.format_id} value={f.format_id}>
+                    {f.label}
                   </option>
                 ))}
               </select>
-            </div>
+            )}
+          </div>
+          <div className="form-block">
+            <label className="form-label" htmlFor="audio-container-select">
+              格式
+            </label>
+            <select
+              id="audio-container-select"
+              className="format-select audio-container-select"
+              value={audioFormat}
+              disabled={sortedAudioFormats.length === 0}
+              onChange={(e) =>
+                setAudioFormat(e.target.value as "m4a" | "mp3" | "flac")
+              }
+            >
+              {(["m4a", "mp3", "flac"] as const).map((fmt) => (
+                <option key={fmt} value={fmt} disabled={fmt === "flac" && !audioIsHires}>
+                  {fmt === "flac"
+                    ? audioIsHires
+                      ? "FLAC"
+                      : "FLAC（需 Hi-Res）"
+                    : fmt}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
       )}
 
       {meta.pages.length > 1 && (
-        <div className="pages-section">
-          <div className="pages-toolbar">
-            <span className="field-label" style={{ margin: 0 }}>
-              分 P（已选 {selectedPages.size}/{meta.pages.length}）
+        <div className="parts">
+          <div className="parts-head">
+            <span className="parts-label">
+              分 P <em>已选 {selectedPages.size} / {meta.pages.length}</em>
             </span>
-            <div className="pages-actions">
+            <div className="acts">
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-ghost"
                 onClick={selectAll}
                 disabled={allSelected}
               >
@@ -381,7 +391,7 @@ export function VideoCard({
               </button>
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-ghost"
                 onClick={selectNone}
                 disabled={noneSelected}
               >
@@ -389,19 +399,29 @@ export function VideoCard({
               </button>
             </div>
           </div>
-          <div className="pages-list">
-            {meta.pages.map((page) => (
-              <label key={page.page_id} className="page-item">
-                <input
-                  type="checkbox"
-                  checked={selectedPages.has(page.index)}
-                  onChange={() => togglePage(page.index)}
-                />
-                <span>
-                  P{page.index} {page.title}
-                </span>
-              </label>
-            ))}
+          <div className="parts-list" role="group" aria-label="分 P 列表">
+            {meta.pages.map((page) => {
+              const checked = selectedPages.has(page.index);
+              return (
+                <button
+                  key={page.page_id}
+                  type="button"
+                  className="part"
+                  aria-pressed={checked}
+                  title={page.title}
+                  onClick={() => togglePage(page.index)}
+                >
+                  <span
+                    className={checked ? "check checked" : "check"}
+                    aria-hidden="true"
+                  >
+                    {checked && <Check size={12} strokeWidth={2.4} />}
+                  </span>
+                  <span className="p-no">P{page.index}</span>
+                  <span className="part-name">{page.title}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
@@ -409,7 +429,8 @@ export function VideoCard({
       {info && <p className="url-hint">{info}</p>}
       {error && <p className="url-hint error">{error}</p>}
 
-      <div className="video-card-actions">
+      <div className="card-foot">
+        <span className="foot-note">共 {selectedPages.size} 项</span>
         <button
           type="button"
           data-action="download"
@@ -428,7 +449,7 @@ export function VideoCard({
             noneSelected
           }
         >
-          <DownloadIcon size={15} strokeWidth={2.2} />
+          <DownloadIcon size={16} strokeWidth={2} />
           {downloading
             ? "加入队列…"
             : formatsLoading
@@ -440,6 +461,6 @@ export function VideoCard({
                 : "下载"}
         </button>
       </div>
-    </div>
+    </article>
   );
 }

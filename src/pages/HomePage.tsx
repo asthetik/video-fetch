@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronDown, Folder } from "lucide-react";
 import { toErrorMessage } from "../lib/asyncAction";
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
@@ -15,6 +16,8 @@ import {
 } from "../lib/resolveStatus";
 import { createListenerBag } from "../lib/listenerBag";
 import { claimSurvivesDiscard } from "../lib/resolveClaim";
+import { AuthChip } from "../components/AuthChip";
+import { BiliGlyph } from "../components/BiliGlyph";
 import { DownloadQueue } from "../components/DownloadQueue";
 import { SpaceListView } from "../components/SpaceListView";
 import { UrlBar } from "../components/UrlBar";
@@ -29,6 +32,9 @@ interface HomePageProps {
   queueRefresh: number;
   onQueueRefresh: () => void;
   onOpenHistory: () => void;
+  onOpenSettings: () => void;
+  /** Bumped by the sidebar's 新建下载 and ⌘N: reset the composer in place. */
+  newDownloadSignal: number;
   active?: boolean;
 }
 
@@ -36,6 +42,8 @@ export function HomePage({
   queueRefresh,
   onQueueRefresh,
   onOpenHistory,
+  onOpenSettings,
+  newDownloadSignal,
   active = true,
 }: HomePageProps) {
   const [url, setUrl] = useState("");
@@ -45,6 +53,11 @@ export function HomePage({
   const [resolveStatus, setResolveStatus] =
     useState<ResolveStatus>(initialResolveStatus);
   const [authStatus, setAuthStatus] = useState<AuthStatusType>("logged_out");
+  const [saveDir, setSaveDir] = useState("");
+  const [focusToken, setFocusToken] = useState(0);
+  const [pendingFocus, setPendingFocus] = useState(false);
+  const lastNewDownloadRef = useRef(newDownloadSignal);
+  const pendingFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const urlRef = useRef(url);
   const metaRef = useRef(meta);
@@ -168,7 +181,10 @@ export function HomePage({
    */
   const discardResolve = useCallback(() => {
     discardEpochRef.current += 1;
-    requestIdRef.current += 1;
+    // Zero invalidates every old request id without lifting the floor above
+    // the backend's next allocation: repeated resets with no claim between
+    // would otherwise outrun `next_resolve_id` and reject the next claim.
+    requestIdRef.current = 0;
     setLoading(false);
     setResolveStatus((s) => reduceResolveStatus(s, { type: "settled_idle" }));
   }, []);
@@ -179,6 +195,75 @@ export function HomePage({
       authRef.current = status;
     });
   }, []);
+
+  // The workspace chip mirrors the configured save directory; refresh each
+  // time the source page becomes active so a change made in settings shows
+  // up on return.
+  useEffect(() => {
+    if (!active) {
+      return;
+    }
+    let cancelled = false;
+    api
+      .getSettings()
+      .then((settings) => {
+        if (!cancelled) {
+          setSaveDir(settings.save_dir ?? "");
+        }
+      })
+      .catch(() => {
+        // A failed read leaves the chip on "使用默认下载目录"; downloads still run.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [active]);
+
+  // 新建下载 / ⌘N: drop the composer contents and result without touching
+  // the queue. The URL bar's gate resets too, so re-pasting the same link
+  // resolves again.
+  useEffect(() => {
+    if (newDownloadSignal === lastNewDownloadRef.current) {
+      return;
+    }
+    lastNewDownloadRef.current = newDownloadSignal;
+    discardResolve();
+    setUrl("");
+    setMeta(null);
+    setSpace(null);
+    setPendingFocus(true);
+    if (pendingFocusTimerRef.current !== null) {
+      clearTimeout(pendingFocusTimerRef.current);
+    }
+    // If the user navigates somewhere else during the transition back, the
+    // focus request expires instead of ambushing a later visit.
+    pendingFocusTimerRef.current = setTimeout(() => {
+      pendingFocusTimerRef.current = null;
+      setPendingFocus(false);
+    }, 800);
+  }, [newDownloadSignal, discardResolve]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingFocusTimerRef.current !== null) {
+        clearTimeout(pendingFocusTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Focus lands once the page is actually on screen: a shortcut pressed from
+  // a global page waits for the transition back to the source page.
+  useEffect(() => {
+    if (!pendingFocus || !active) {
+      return;
+    }
+    if (pendingFocusTimerRef.current !== null) {
+      clearTimeout(pendingFocusTimerRef.current);
+      pendingFocusTimerRef.current = null;
+    }
+    setPendingFocus(false);
+    setFocusToken((n) => n + 1);
+  }, [pendingFocus, active]);
 
   useEffect(() => {
     // listen() resolves asynchronously. A late unlisten must be called, not
@@ -257,45 +342,96 @@ export function HomePage({
     }
   }
 
+  const saveDirLabel = saveDir.trim() ? `保存到 ${saveDir}` : "使用默认下载目录";
+
   return (
-    <div className="home-page">
-      <UrlBar
-        url={url}
-        loading={loading}
-        error={resolveStatus.error}
-        onUrlChange={setUrl}
-        onResolve={(next) => handleResolve(next)}
-        onDiscard={discardResolve}
-      />
-
-      {loading && !meta && !space && <p className="loading-text">正在获取视频信息…</p>}
-
-      {space ? (
-        <SpaceListView
-          key={space.mid}
-          mid={space.mid}
-          active={active}
-          onEnqueued={handleEnqueued}
-        />
-      ) : (
-        meta && (
-          <VideoCard
-            meta={meta}
-            active={active}
-            refreshing={loading}
-            formatsLoading={resolveStatus.formatsLoading}
-            formatsError={resolveStatus.formatsError}
-            onEnqueued={handleEnqueued}
-            onRefresh={() => void handleResolve(meta.webpage_url, true)}
+    <section
+      id="page-bilibili"
+      className={active ? "page active" : "page"}
+      aria-hidden={active ? undefined : true}
+      {...(active ? {} : { inert: true })}
+    >
+      <AuthChip />
+      <div className="stack">
+        <div className="hero-group">
+          <h1 className="headline">
+            <BiliGlyph className="headline-glyph" />
+            <span>下载哔哩哔哩视频</span>
+          </h1>
+          <div className="workspace-row">
+            <button
+              type="button"
+              className="workspace"
+              title="更改保存目录"
+              onClick={onOpenSettings}
+            >
+              <Folder size={16} strokeWidth={1.75} aria-hidden="true" />
+              <span>{saveDirLabel}</span>
+              <ChevronDown
+                className="chev"
+                size={12}
+                strokeWidth={2}
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+          <UrlBar
+            url={url}
+            loading={loading}
+            error={resolveStatus.error}
+            onUrlChange={setUrl}
+            onResolve={(next) => handleResolve(next)}
+            onDiscard={discardResolve}
+            resetSignal={newDownloadSignal}
+            focusToken={focusToken}
           />
-        )
-      )}
+        </div>
 
-      <DownloadQueue
-        refreshToken={queueRefresh}
-        onOpenHistory={onOpenHistory}
-        active={active}
-      />
-    </div>
+        {loading && !meta && !space && (
+          <article className="video-card" role="status">
+            <div className="sk-note">
+              <span className="pending-dot" aria-hidden="true" />
+              正在获取视频信息…
+            </div>
+            <div className="video-top" aria-hidden="true">
+              <div className="sk-thumb" />
+              <div className="video-info">
+                <div className="sk-line w70" />
+                <div className="sk-line w40" />
+                <div className="sk-line w24" />
+              </div>
+            </div>
+            <div className="sk-block" aria-hidden="true" />
+          </article>
+        )}
+
+        {space ? (
+          <SpaceListView
+            key={space.mid}
+            mid={space.mid}
+            active={active}
+            onEnqueued={handleEnqueued}
+          />
+        ) : (
+          meta && (
+            <VideoCard
+              meta={meta}
+              active={active}
+              refreshing={loading}
+              formatsLoading={resolveStatus.formatsLoading}
+              formatsError={resolveStatus.formatsError}
+              onEnqueued={handleEnqueued}
+              onRefresh={() => void handleResolve(meta.webpage_url, true)}
+            />
+          )
+        )}
+
+        <DownloadQueue
+          refreshToken={queueRefresh}
+          onOpenHistory={onOpenHistory}
+          active={active}
+        />
+      </div>
+    </section>
   );
 }

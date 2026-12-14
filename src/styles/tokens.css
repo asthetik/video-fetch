@@ -109,26 +109,11 @@
   --page-exit-ms: 150ms;
   --nav-transition-ms: 150ms;
   --micro-ms: 150ms;
-  --nav-label-ms: 90ms;
-  --nav-label-in-delay: 70ms;
+  --ease: cubic-bezier(0.4, 0, 0.2, 1);
 
-  /* Layout tokens kept until the shell/sidebar slices replace them. */
-  --header-h: 3.25rem;
-
-  /* Temporary shell.css compatibility aliases (the top-nav shell is replaced
-     by the sidebar in PR-2; delete this block together with those rules). */
-  --text: var(--ink);
-  --muted: var(--ink-2);
-  --hairline: var(--border-l2);
-  --accent: var(--blue);
-  --accent-hover: var(--blue-hover);
-  --pink: var(--thumb-rose);
-  --ctl-bg: var(--surface-2);
-  --header-bg: rgba(255, 255, 255, 0.92);
-  --radius-ctl: var(--r-md);
-  --radius-chip: 999px;
-  --space-hover: var(--hover);
-  --space-selected: var(--blue-soft);
+  /* No app header remains above the pages after the sidebar shell; the
+     history toolbar slice (PR-4) replaces this token entirely. */
+  --header-h: 0rem;
 }
 
 html[data-theme="dark"] {
@@ -202,5 +187,4 @@ html[data-theme="dark"] {
   --focus-ring-shadow: 0 0 0 1.5px var(--blue), 0 4px 16px 0 rgba(0, 0, 0, 0.25),
     0 0 24px 0 rgba(0, 0, 0, 0.18);
   --sticky-shadow: 0 -6px 12px rgba(0, 0, 0, 0.3);
-  --header-bg: rgba(21, 21, 23, 0.92);
 }
