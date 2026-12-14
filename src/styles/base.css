@@ -3,8 +3,8 @@
 }
 
 /* Form controls do not inherit font by default. Without this, `--font-ui`
-   (bundled MiSans) is bypassed and every button/select renders in the UA
-   default, which differs per platform. */
+   is bypassed and every button/select renders in the UA default, which
+   differs per platform. */
 button,
 input,
 select,
@@ -14,6 +14,15 @@ textarea {
 
 body {
   margin: 0;
-  background: var(--bg);
-  color: var(--text);
+  background: var(--bg-base);
+  color: var(--ink);
+}
+
+/* Pause every CSS transition while the light/dark switch is applied (the
+   theme helper adds this class for two frames) so colours land in one step
+   instead of fading piecemeal across the tree. */
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+  transition: none !important;
 }

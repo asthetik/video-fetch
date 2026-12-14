@@ -53,8 +53,17 @@ g.CustomEvent ??= class {
     this.init = init;
   }
 };
+const themeClassSet = new Set<string>();
 g.document = {
-  documentElement: { dataset: {} as Record<string, string>, style: {} as Record<string, string> },
+  documentElement: {
+    dataset: {} as Record<string, string>,
+    style: {} as Record<string, string>,
+    classList: {
+      add: (name: string) => void themeClassSet.add(name),
+      remove: (name: string) => void themeClassSet.delete(name),
+      contains: (name: string) => themeClassSet.has(name),
+    },
+  },
 };
 const storage = new Map<string, string>();
 g.localStorage = {
@@ -179,4 +188,35 @@ test("a rejected IPC is logged and the next apply retries", async () => {
     logged.some((call) => JSON.stringify(call.args).includes("同步原生窗口主题失败")),
     "the rejected theme IPC should reach the activity log",
   );
+});
+
+test("switching themes pauses transitions for two frames via .theme-switching", async () => {
+  installWindow({ withInternals: false });
+  applyTheme("light");
+  themeClassSet.delete("theme-switching");
+  applyTheme("dark");
+  assert.equal(g.document.documentElement.dataset.theme, "dark");
+  assert.equal(themeClassSet.has("theme-switching"), true, "the switch must begin paused");
+  await settle();
+  assert.equal(themeClassSet.has("theme-switching"), false, "the class clears after the release");
+});
+
+test("rapid switches release .theme-switching only after the latest generation", async () => {
+  installWindow({ withInternals: false });
+  applyTheme("light");
+  themeClassSet.delete("theme-switching");
+  applyTheme("dark");
+  applyTheme("light");
+  assert.equal(g.document.documentElement.dataset.theme, "light");
+  assert.equal(themeClassSet.has("theme-switching"), true);
+  await settle();
+  assert.equal(themeClassSet.has("theme-switching"), false);
+});
+
+test("re-applying the same resolved theme does not add .theme-switching", () => {
+  installWindow({ withInternals: false });
+  applyTheme("light");
+  themeClassSet.delete("theme-switching");
+  applyTheme("light");
+  assert.equal(themeClassSet.has("theme-switching"), false);
 });

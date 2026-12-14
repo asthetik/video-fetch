@@ -1,181 +1,196 @@
-/* src/styles/tokens.css */
-/* MiSans subsets: GB2312 full set + app UI chars, one file per used weight. */
-@font-face {
-  font-family: "MiSans";
-  src: url("../assets/fonts/MiSans-400.woff2") format("woff2");
-  font-weight: 400;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "MiSans";
-  src: url("../assets/fonts/MiSans-600.woff2") format("woff2");
-  font-weight: 600;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "MiSans";
-  src: url("../assets/fonts/MiSans-700.woff2") format("woff2");
-  font-weight: 700;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "MiSans";
-  src: url("../assets/fonts/MiSans-800.woff2") format("woff2");
-  font-weight: 800;
-  font-display: swap;
-}
-
+/* src/styles/tokens.css
+   Design tokens for scheme C (DeepSeek Harness style): semantic surfaces,
+   ink, borders and action colours with light and dark palettes. Dark values
+   follow deepseek-harness design-platform.css dark tokens. */
 :root {
   color-scheme: light;
-  --font-ui: "MiSans", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
-  --font-data: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --font-human: "LXGW WenKai", "Kaiti SC", "STKaiti", "KaiTi", serif;
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial,
+    sans-serif;
+  --font-data: "SF Mono", "JetBrains Mono", "Fira Code", Consolas,
+    "Liberation Mono", Menlo, Courier, "PingFang SC", "Microsoft YaHei",
+    monospace;
   font-family: var(--font-ui);
   line-height: 1.6;
 
-  --bg: #faf7f4;
-  /* Surfaces stay pure white so the paper canvas earns its warmth: the tint
-     exists to let cards float, and at #fffdf8 the gap to --bg collapsed to
-     6/255, which is not enough to read as a layer. */
-  --surface: #ffffff;
-  --surface-border: #e6dfd5;
-  --surface-shadow: 0 1px 3px rgba(34, 31, 38, 0.07);
-  --ctl-bg: #ffffff;
-  --hairline: #e6dfd5;
-  --header-h: 3.25rem;
-  --header-bg: rgba(255, 255, 255, 0.92);
-
-  --text: #221f26;
-  --muted: #73707a;
-  --accent: #f2596f;
-  --accent-hover: #d8435c;
-  --pink: #fb7299;
-  --pink-hover: #e05c80;
-  --celebrate: #ffb042;
-  --danger: #d6453f;
-  --success: #2f9e6e;
+  /* neutral-bluish scale (light) */
+  --bg-base: #ffffff;
+  --sidebar-fill: #f9fafb;
+  --neutral-60: #f5f6f7;
+  --neutral-75: #f1f3f5;
+  --neutral-100: #ebeef2;
+  --hover: rgba(38, 49, 72, 0.06);
+  --active: rgba(38, 49, 72, 0.1);
+  --border-l1: rgba(0, 0, 0, 0.04);
+  --border-l2: rgba(0, 0, 0, 0.1);
+  --border-l3: rgba(0, 0, 0, 0.12);
+  --border-l4: rgba(0, 0, 0, 0.16);
+  --ink: #0f1115;
+  --ink-2: #61666b;
+  --ink-3: #81858c;
+  --ink-caption: #adb2b8;
+  --placeholder: #6b7076;
+  --success: #22c55e;
   --warn: #d98a2b;
+  --danger: #ec1313;
 
-  /* Status "ink": the semantic colours above are decorative-grade (fills,
-     borders, large icons). As chip labels at 10.5-13px they are small text
-     and need a darker step of the same hue to clear WCAG AA (4.5:1). These
-     are solved against the darker of the two backdrops a chip can sit on --
-     its own tint over the paper canvas, not over pure white -- so a label
-     holds whichever surface the chip lands on. */
-  --accent-ink: #b2404f;
-  /* Solved against the chip's own tint over the card surface (4.57:1). The
-     same chip over the paper canvas only reaches 4.34:1, so a warn chip
-     belongs on --surface / --ctl-bg, not straight on --bg. */
-  --warn-ink: #965f1e;
-  --danger-ink: #bb3b36;
-  --success-ink: #1f7049;
-  --muted-ink: #66636d;
-  --celebrate-ink: #8a5a10;
-  /* Buttons and focus rings keep every one of their original colours. White on
-     --accent is 3.26:1 light / 2.74:1 dark, on --danger 4.39:1 / 3.46:1, the
-     labels that use --accent/--danger/--pink sit below 4.5:1, and the brand
-     pink ring is 2.64:1 on white / 2.47:1 on paper against the 3:1 indicator
-     bar -- product decision 2026-09-20: buttons keep their colours, pink is
-     the standard for the pink identity. These are known deviations; do not
-     "fix" them without asking. */
+  /* deepseek blue scale */
+  --blue: #4176e6;
+  --blue-hover: #7aaaff;
+  --blue-soft: #edf3fe;
+  --blue-ink: #1e40af;
 
-  /* Chip fills for the status colours. Explicit rgba rather than derived, so
-     the four sit on one deliberate ramp instead of inheriting whatever alpha
-     the brand hue happens to imply; the light ramp lands within 1.15-1.16:1
-     of white for all four, so no chip reads heavier than its siblings. */
-  --accent-tint: rgba(242, 89, 111, 0.12);
-  --warn-tint: rgba(217, 138, 43, 0.16);
-  --danger-tint: rgba(214, 69, 63, 0.1);
-  --success-tint: rgba(47, 158, 110, 0.13);
-  /* Neutral chips -- queue "pending", the DEBUG badge, the format tag -- are
-     grey in both themes, so unlike the four above they need no dark step. */
-  --muted-tint: rgba(120, 120, 128, 0.14);
-  --muted-tint-soft: rgba(120, 120, 128, 0.12);
-  /* Hi-Res tag: amber tint, the only celebrate chip. Dark runs a touch
-     stronger so it holds on the night surface (see the dark block). */
-  --celebrate-tint: rgba(255, 176, 66, 0.16);
+  /* themed surfaces & roles */
+  --surface: #ffffff;
+  --surface-2: #ffffff;
+  --surface-3: #f9fafb;
+  --modal-bg: #ffffff;
+  --glass-fill: rgb(255 255 255 / 0.55);
+  --glass-hover: rgb(255 255 255 / 0.3);
+  --check-mark: #ffffff;
+  --seg-active: #ffffff;
+  --on-accent: #ffffff;
+  /* Controlled exception: white on --blue-hover (#7aaaff) is 2.3:1, so the
+     hovered send arrow switches to dark ink (5.7:1). */
+  --on-blue-hover: #0f1115;
+  --switch-off: #81858c;
+  --switch-thumb: #ffffff;
+  --surface-tint: rgba(38, 49, 72, 0.025);
+  --surface-2-hover: #f2f3f4;
+  --sk-bg: rgba(0, 0, 0, 0.04);
+  --scroll-thumb: rgba(0, 0, 0, 0.12);
+  --mask: rgba(0, 0, 0, 0.24);
+  --btn-primary-bg: var(--ink);
+  --btn-primary-fg: #ffffff;
+  --btn-primary-hover: #43454a;
+  --danger-ink: #b42318;
+  --danger-soft: #fef2f2;
+  --danger-hover: rgba(236, 19, 19, 0.05);
+  --danger-msg: #8f1d14;
+  --warn-soft: #fef5e7;
+  --warn-ink: #8a5a10;
+  --warn-msg: #5c4a12;
+  --success-soft: #e6faed;
+  --success-ink: #15803d;
 
-  /* Log badges are louder than status chips: WARN/ERROR pair a strong tint
-     with a darker ink step, while INFO drops accent entirely -- neutral grey
-     with body ink, so the default level stops reading as a primary-action
-     colour next to the coral buttons. */
-  --warn-tint-strong: rgba(217, 138, 43, 0.28);
-  --warn-ink-strong: #7d4f15;
-  --danger-tint-strong: rgba(214, 69, 63, 0.22);
-  --danger-ink-strong: #a2302c;
+  /* thumbnail fallback palette (white glyph must stay >= 3:1 over the scrim) */
+  --thumb-rose: #fb7299;
+  --thumb-coral: #f2596f;
+  --thumb-green: #2f9e6e;
+  --thumb-amber: #d98a2b;
 
-  --seg-track: #efe8de;
-  --radius-card: 18px;
-  /* Panels and dialogs: DESIGN.md rounded lg */
-  --radius-panel: 24px;
-  --radius-ctl: 10px;
-  --radius-chip: 999px;
+  /* radii */
+  --r-xs: 4px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 20px;
+  --r-panel: 28px;
 
+  /* elevation */
+  --elev-soft: 0 0 0 0.5px var(--border-l2), 0 4px 16px 0 rgba(0, 0, 0, 0.03),
+    0 0 24px 0 rgba(0, 0, 0, 0.03);
+  --elev-panel: 0 0 0 0.5px var(--border-l4), 0 3px 8px 0 rgba(0, 0, 0, 0.03),
+    0 0 16px 0 rgba(0, 0, 0, 0.02);
+  --elev-prominent: 0 0 0 0.5px var(--border-l4), 0 3px 8px 0 rgba(0, 0, 0, 0.04),
+    0 0 20px 0 rgba(0, 0, 0, 0.05);
+  --focus-ring-shadow: 0 0 0 1.5px var(--blue), 0 4px 16px 0 rgba(0, 0, 0, 0.03),
+    0 0 24px 0 rgba(0, 0, 0, 0.03);
+  --sticky-shadow: 0 -6px 12px rgba(0, 0, 0, 0.04);
+
+  /* motion */
   --page-enter-ms: 200ms;
   --page-exit-ms: 150ms;
   --nav-transition-ms: 150ms;
   --micro-ms: 150ms;
-  /* A nav label's colour rides the sliding indicator, not the click. The
-     deselected label returns to grey fast (ease-in, DESIGN.md's "出"); the
-     selected one waits --in-delay for the pill to get under it before turning
-     white (ease-out, "进"). Whitening on click instead leaves a white label on
-     paper at 1.07:1 for the length of the travel. */
   --nav-label-ms: 90ms;
   --nav-label-in-delay: 70ms;
 
-  --space-accent: var(--pink);
-  --space-hover: rgba(115, 112, 122, 0.08);
-  --space-selected: rgba(251, 114, 153, 0.12);
+  /* Layout tokens kept until the shell/sidebar slices replace them. */
+  --header-h: 3.25rem;
+
+  /* Temporary shell.css compatibility aliases (the top-nav shell is replaced
+     by the sidebar in PR-2; delete this block together with those rules). */
+  --text: var(--ink);
+  --muted: var(--ink-2);
+  --hairline: var(--border-l2);
+  --accent: var(--blue);
+  --accent-hover: var(--blue-hover);
+  --pink: var(--thumb-rose);
+  --ctl-bg: var(--surface-2);
+  --header-bg: rgba(255, 255, 255, 0.92);
+  --radius-ctl: var(--r-md);
+  --radius-chip: 999px;
+  --space-hover: var(--hover);
+  --space-selected: var(--blue-soft);
 }
 
 html[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #17151c;
-  --surface: #211e27;
-  --surface-border: #2b2e36;
-  --surface-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
-  --ctl-bg: #211e27;
-  --hairline: #2b2e36;
-  --header-h: 3.25rem;
-  --header-bg: #1d1a22;
-
-  --text: #f3efe8;
-  --muted: #a0a3ae;
-  --accent: #ff6b82;
-  --accent-hover: #ff8a9c;
-  --pink: #fb7299;
-  --pink-hover: #ff8aa3;
-  --celebrate: #ffb042;
-  --danger: #e26060;
-  --success: #4bbe8b;
-  --warn: #e3a04c;
-
-  --accent-ink: #ff6b82;
-  --warn-ink: #e3a04c;
-  --danger-ink: #f07070;
-  --success-ink: #4bbe8b;
-  --muted-ink: #a0a3ae;
-  --celebrate-ink: #ffb042;
-
-  --warn-tint: rgba(227, 160, 76, 0.16);
-  --danger-tint: rgba(226, 96, 96, 0.15);
-  --success-tint: rgba(75, 190, 139, 0.16);
-  --celebrate-tint: rgba(255, 176, 66, 0.18);
-  /* Raised from 0.12 to sit in the same band as its siblings, so the running
-     queue chip reads with equal weight in dark mode. */
-  --accent-tint: rgba(242, 89, 111, 0.15);
-
-  /* Log badge strong grades: dark has thin contrast headroom, so the tints
-     step up only slightly and the inks keep their regular dark values. */
-  --warn-tint-strong: rgba(227, 160, 76, 0.24);
-  --warn-ink-strong: #e3a04c;
-  --danger-tint-strong: rgba(226, 96, 96, 0.17);
-  --danger-ink-strong: #f07070;
-
-  --seg-track: #2b2e36;
-  --space-hover: rgba(160, 163, 174, 0.12);
-  --space-selected: rgba(251, 114, 153, 0.16);
+  --bg-base: #151517;
+  --sidebar-fill: #1b1b1c;
+  --neutral-60: #353638;
+  --neutral-75: #43454a;
+  --neutral-100: #43454a;
+  --hover: rgba(255, 255, 255, 0.08);
+  --active: rgba(255, 255, 255, 0.14);
+  --border-l1: rgba(255, 255, 255, 0.06);
+  --border-l2: rgba(255, 255, 255, 0.12);
+  --border-l3: rgba(255, 255, 255, 0.16);
+  --border-l4: rgba(255, 255, 255, 0.2);
+  --ink: #f9fafb;
+  --ink-2: #cfd3d6;
+  --ink-3: #adb2b8;
+  --ink-caption: #81858c;
+  --placeholder: #9a9fa6;
+  --success: #22c55e;
+  --warn: #f0b35a;
+  --danger: #f25a5a;
+  --blue: #7aaaff;
+  --blue-hover: #4176e6;
+  --blue-soft: rgba(122, 170, 255, 0.16);
+  --blue-ink: #bcd3ff;
+  --surface: #2c2c2e;
+  --surface-2: #353638;
+  --surface-3: #353638;
+  --modal-bg: #2c2c2e;
+  --glass-fill: rgb(255 255 255 / 0.15);
+  --glass-hover: rgb(255 255 255 / 0.2);
+  --check-mark: #0f1115;
+  --seg-active: #43454a;
+  --on-accent: #0f1115;
+  --on-blue-hover: #0f1115;
+  --switch-off: #81858c;
+  --switch-thumb: #ffffff;
+  --surface-tint: rgba(255, 255, 255, 0.03);
+  --surface-2-hover: #454648;
+  --sk-bg: rgba(255, 255, 255, 0.08);
+  --scroll-thumb: rgba(255, 255, 255, 0.18);
+  --mask: rgba(0, 0, 0, 0.5);
+  --btn-primary-bg: #f9fafb;
+  --btn-primary-fg: #0f1115;
+  --btn-primary-hover: #ebeef2;
+  --danger-ink: #ff9c9c;
+  --danger-soft: rgba(242, 90, 90, 0.14);
+  --danger-hover: rgba(242, 90, 90, 0.12);
+  --danger-msg: #ffb3b3;
+  --warn-soft: #27241f;
+  --warn-ink: #f0b35a;
+  --warn-msg: #d9b36a;
+  --success-soft: #233c2c;
+  --success-ink: #4ade80;
+  --thumb-rose: #fb7299;
+  --thumb-coral: #ff6b82;
+  --thumb-green: #4bbe8b;
+  --thumb-amber: #e3a04c;
+  --elev-soft: 0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 4px 16px 0 rgba(0, 0, 0, 0.25),
+    0 0 24px 0 rgba(0, 0, 0, 0.18);
+  --elev-panel: 0 0 0 0.5px var(--border-l4), 0 3px 8px 0 rgba(0, 0, 0, 0.25),
+    0 0 16px 0 rgba(0, 0, 0, 0.18);
+  --elev-prominent: 0 0 0 0.5px var(--border-l4), 0 3px 8px 0 rgba(0, 0, 0, 0.35),
+    0 0 20px 0 rgba(0, 0, 0, 0.35);
+  --focus-ring-shadow: 0 0 0 1.5px var(--blue), 0 4px 16px 0 rgba(0, 0, 0, 0.25),
+    0 0 24px 0 rgba(0, 0, 0, 0.18);
+  --sticky-shadow: 0 -6px 12px rgba(0, 0, 0, 0.3);
+  --header-bg: rgba(21, 21, 23, 0.92);
 }
