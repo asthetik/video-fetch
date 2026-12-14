@@ -58,8 +58,8 @@ function cssBlock(source: string, selector: string): string {
 test(".nav-indicator carries the selected fill", () => {
   assert.match(
     cssBlock(css, ".nav-indicator"),
-    /background:\s*var\(--accent\)/,
-    ".nav-indicator must be the one coral fill the selection is drawn from",
+    /background:\s*var\(--btn-primary-bg\)/,
+    ".nav-indicator must be the one primary fill the selection is drawn from",
   );
 });
 

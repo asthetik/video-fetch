@@ -9,10 +9,10 @@ import type { DownloadJob } from "../types";
 // it in both themes.
 const SCRIM = "linear-gradient(rgba(0, 0, 0, 0.3), rgba(0, 0, 0, 0.3))";
 const FALLBACK_GRADIENTS = [
-  "linear-gradient(135deg, var(--pink), var(--accent))",
-  "linear-gradient(135deg, var(--success), var(--pink))",
-  "linear-gradient(135deg, var(--warn), var(--accent))",
-  "linear-gradient(135deg, var(--accent), var(--success))",
+  "linear-gradient(135deg, var(--thumb-rose), var(--thumb-coral))",
+  "linear-gradient(135deg, var(--thumb-green), var(--thumb-rose))",
+  "linear-gradient(135deg, var(--thumb-amber), var(--thumb-coral))",
+  "linear-gradient(135deg, var(--thumb-coral), var(--thumb-green))",
 ];
 
 // Deterministic gradient pick: the multiply-accumulate is exact in double
