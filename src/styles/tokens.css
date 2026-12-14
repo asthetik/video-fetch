@@ -51,10 +51,13 @@
   --seg-active: #ffffff;
   --on-accent: #ffffff;
   /* Controlled exception: white on --blue-hover (#7aaaff) is 2.3:1, so the
-     hovered send arrow switches to dark ink (5.7:1). */
+     hovered send arrow switches to dark ink (8.1:1). Consumed by the composer
+     send control landing in PR-2; contrast-checked here meanwhile. */
   --on-blue-hover: #0f1115;
   --switch-off: #81858c;
   --switch-thumb: #ffffff;
+  /* Reserved for the queue-grouping slice (PR-3, nested child rows); it is
+     declared here so both palettes land together. */
   --surface-tint: rgba(38, 49, 72, 0.025);
   --surface-2-hover: #f2f3f4;
   --sk-bg: rgba(0, 0, 0, 0.04);
@@ -72,6 +75,9 @@
   --warn-msg: #5c4a12;
   --success-soft: #e6faed;
   --success-ink: #15803d;
+  /* Hi-Res quality tag: its own gold pair (not the warning pair). */
+  --hires-soft: #fef5e7;
+  --hires-ink: #8a5a10;
 
   /* thumbnail fallback palette (white glyph must stay >= 3:1 over the scrim) */
   --thumb-rose: #fb7299;
@@ -146,6 +152,8 @@ html[data-theme="dark"] {
   --success: #22c55e;
   --warn: #f0b35a;
   --danger: #f25a5a;
+  /* Dark swaps the info-fill pair: resting #7aaaff, hover #4176e6 (harness
+     dark button-info-fill / hover). */
   --blue: #7aaaff;
   --blue-hover: #4176e6;
   --blue-soft: rgba(122, 170, 255, 0.16);
@@ -179,6 +187,8 @@ html[data-theme="dark"] {
   --warn-msg: #d9b36a;
   --success-soft: #233c2c;
   --success-ink: #4ade80;
+  --hires-soft: #27241f;
+  --hires-ink: #f0b35a;
   --thumb-rose: #fb7299;
   --thumb-coral: #ff6b82;
   --thumb-green: #4bbe8b;

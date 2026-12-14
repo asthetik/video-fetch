@@ -64,7 +64,7 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: var(--accent);
+  background: var(--btn-primary-bg);
   transition: background-color var(--micro-ms) ease;
 }
 
@@ -74,17 +74,15 @@
 }
 
 .nav-btn.active {
-  color: #fff;
-  /* Held back until the pill is under the label: whitening on click puts a
-     white label on paper at 1.07:1 for the whole travel. This rule outranks
-     the base one, so prefers-reduced-motion must name it too (see below). */
+  color: var(--btn-primary-fg);
+  /* Held back until the pill is under the label: the label colour change on
+     click would otherwise paint an unreadable label over the page for the
+     whole travel. This rule outranks the base one, so prefers-reduced-motion
+     must name it too (see below). --on-accent is white on the light blue
+     fill (#4176e6) and dark ink on the dark fill (#7aaaff), keeping the
+     label above 3:1 in both themes. The fill itself lives on .nav-indicator. */
   transition: color var(--nav-label-ms) ease-out var(--nav-label-in-delay),
     background-color var(--nav-transition-ms) ease;
-  /* The selected menu button keeps the full-strength brand coral: button
-     fills stay as designed. Consequence: white on #F2596F is 3.26:1, below
-     the 4.5:1 small-text bar -- a deliberate, documented exception (see the
-     CHANGELOG "Unreleased" entry and the comment above --accent-ink in
-     tokens.css). The fill itself lives on .nav-indicator. */
   font-weight: 600;
 }
 
@@ -98,7 +96,7 @@
 }
 
 .nav-btn.active:active .nav-indicator {
-  background: var(--accent-hover);
+  background: var(--btn-primary-hover);
 }
 
 .auth-chip {
@@ -132,26 +130,26 @@
 }
 
 .auth-chip.logged_in {
-  color: var(--success);
+  color: var(--success-ink);
 }
 
 .auth-chip.logged_in .auth-chip-dot {
-  background: var(--success);
+  background: var(--success-ink);
 }
 
 .auth-chip.possibly_expired {
-  color: var(--warn);
+  color: var(--warn-ink);
 }
 
 .auth-chip.possibly_expired .auth-chip-dot {
-  background: var(--warn);
+  background: var(--warn-ink);
 }
 
 /* The login-status chip is a button, and DESIGN.md's 2026-09-20 rule keeps
    button colours on the base semantic tones (the ink scale is for status and
    hint text, not buttons; the top-bar login status button is named there). */
 .auth-chip.error {
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 .auth-chip.error .auth-chip-dot {

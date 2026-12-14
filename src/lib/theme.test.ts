@@ -190,33 +190,150 @@ test("a rejected IPC is logged and the next apply retries", async () => {
   );
 });
 
-test("switching themes pauses transitions for two frames via .theme-switching", async () => {
+// --- .theme-switching: controllable frame scheduler --------------------------
+
+const rafQueue: FrameRequestCallback[] = [];
+function resetThemeDom(): void {
+  g.document.documentElement.dataset = {};
+  g.document.documentElement.style = {};
+  themeClassSet.clear();
+}
+function installRaf(): void {
+  rafQueue.length = 0;
+  g.requestAnimationFrame = (cb: FrameRequestCallback) => {
+    rafQueue.push(cb);
+    return rafQueue.length;
+  };
+}
+function uninstallRaf(): void {
+  delete g.requestAnimationFrame;
+}
+function flushRaf(): void {
+  const cb = rafQueue.shift();
+  assert.ok(cb, "expected a queued animation frame");
+  cb(0);
+}
+
+test("switching themes pauses transitions for two frames via .theme-switching", () => {
   installWindow({ withInternals: false });
+  resetThemeDom();
   applyTheme("light");
   themeClassSet.delete("theme-switching");
-  applyTheme("dark");
-  assert.equal(g.document.documentElement.dataset.theme, "dark");
-  assert.equal(themeClassSet.has("theme-switching"), true, "the switch must begin paused");
-  await settle();
-  assert.equal(themeClassSet.has("theme-switching"), false, "the class clears after the release");
+  installRaf();
+  try {
+    applyTheme("dark");
+    assert.equal(g.document.documentElement.dataset.theme, "dark");
+    assert.equal(themeClassSet.has("theme-switching"), true, "the switch must begin paused");
+    flushRaf();
+    assert.equal(
+      themeClassSet.has("theme-switching"),
+      true,
+      "the class must survive the first frame; only the second frame releases it",
+    );
+    assert.equal(rafQueue.length, 1, "the first frame schedules the second");
+    flushRaf();
+    assert.equal(themeClassSet.has("theme-switching"), false, "the second frame releases the class");
+  } finally {
+    uninstallRaf();
+  }
 });
 
-test("rapid switches release .theme-switching only after the latest generation", async () => {
+test("rapid switches release .theme-switching only after the latest generation", () => {
   installWindow({ withInternals: false });
+  resetThemeDom();
   applyTheme("light");
   themeClassSet.delete("theme-switching");
-  applyTheme("dark");
-  applyTheme("light");
-  assert.equal(g.document.documentElement.dataset.theme, "light");
-  assert.equal(themeClassSet.has("theme-switching"), true);
-  await settle();
-  assert.equal(themeClassSet.has("theme-switching"), false);
+  installRaf();
+  try {
+    applyTheme("dark"); // generation 1, outer frame A
+    applyTheme("light"); // generation 2, outer frame B
+    assert.equal(g.document.documentElement.dataset.theme, "light");
+    assert.equal(themeClassSet.has("theme-switching"), true);
+    flushRaf(); // A runs -> queues inner A2
+    flushRaf(); // B runs -> queues inner B2
+    flushRaf(); // stale A2 must not clear the class
+    assert.equal(
+      themeClassSet.has("theme-switching"),
+      true,
+      "a stale generation must not release the suppression early",
+    );
+    flushRaf(); // B2 releases generation 2
+    assert.equal(themeClassSet.has("theme-switching"), false);
+  } finally {
+    uninstallRaf();
+  }
 });
 
 test("re-applying the same resolved theme does not add .theme-switching", () => {
   installWindow({ withInternals: false });
+  resetThemeDom();
   applyTheme("light");
   themeClassSet.delete("theme-switching");
+  installRaf();
+  try {
+    applyTheme("light");
+    assert.equal(themeClassSet.has("theme-switching"), false);
+  } finally {
+    uninstallRaf();
+  }
+});
+
+test("without requestAnimationFrame the suppression spans two macrotasks", async () => {
+  installWindow({ withInternals: false });
+  resetThemeDom();
+  uninstallRaf();
   applyTheme("light");
+  themeClassSet.delete("theme-switching");
+  applyTheme("dark");
+  assert.equal(themeClassSet.has("theme-switching"), true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(
+    themeClassSet.has("theme-switching"),
+    true,
+    "the first tick schedules the second and must not release yet",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(themeClassSet.has("theme-switching"), false);
+});
+
+test("the first application does not add .theme-switching", () => {
+  installWindow({ withInternals: false });
+  resetThemeDom();
+  installRaf();
+  try {
+    applyTheme("dark");
+    assert.equal(g.document.documentElement.dataset.theme, "dark");
+    assert.equal(themeClassSet.has("theme-switching"), false, "there is no previous palette to transition from");
+    assert.equal(rafQueue.length, 0, "no frame callback is scheduled on the first apply");
+  } finally {
+    uninstallRaf();
+  }
+});
+
+test("re-entrant applyTheme during native sync still suppresses transitions", async () => {
+  installWindow({ withInternals: true });
+  resetThemeDom();
+  installRaf();
+  try {
+    mediaMatchesDark = true;
+    invokeImpl = (cmd, args) => {
+      if (cmd === "set_window_theme" && args.theme === null) mediaMatchesDark = false;
+      return Promise.resolve();
+    };
+    setThemeMode("dark"); // first apply: no class
+    await settle();
+    assert.equal(g.document.documentElement.dataset.theme, "dark");
+    assert.equal(themeClassSet.has("theme-switching"), false);
+
+    setThemeMode("system"); // resolves dark first (stale pin), then re-enters as light once cleared
+    await settle();
+    assert.equal(g.document.documentElement.dataset.theme, "light");
+    assert.equal(themeClassSet.has("theme-switching"), true, "the re-entrant switch must pause transitions");
+    assert.equal(rafQueue.length, 1);
+    flushRaf();
+    flushRaf();
+    assert.equal(themeClassSet.has("theme-switching"), false);
+  } finally {
+    uninstallRaf();
+  }
 });

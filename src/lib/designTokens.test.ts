@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Design-token conformance for scheme C (DeepSeek Harness style): the radius
@@ -90,4 +90,21 @@ test("the theme switch suppresses transitions while swapping", () => {
     base,
     /\.theme-switching \*,\s*\.theme-switching \*::before,\s*\.theme-switching \*::after\s*\{[^}]*transition:\s*none !important;/,
   );
+});
+
+test("no MiSans or --font-human references remain in app sources", () => {
+  const srcRoot = join(import.meta.dirname, "..");
+  const entries = readdirSync(srcRoot, { recursive: true, withFileTypes: true });
+  const files = entries
+    .filter(
+      (entry) =>
+        entry.isFile() &&
+        /\.(ts|tsx|css|html)$/.test(entry.name) &&
+        !entry.name.endsWith(".test.ts"),
+    )
+    .map((entry) => join(entry.parentPath, entry.name));
+  for (const file of files) {
+    const content = readFileSync(file, "utf8");
+    assert.doesNotMatch(content, /MiSans|--font-human/, `${file} still references the removed font`);
+  }
 });

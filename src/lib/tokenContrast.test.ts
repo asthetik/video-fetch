@@ -6,9 +6,9 @@ import { join } from "node:path";
 // Guards the scheme C palette (light and dark) against small-text ink pairs
 // that fall below WCAG AA, and pins the consumer rules to the semantic tokens
 // they must use. Values are read from tokens.css, so drift fails loudly.
-// White labels on solid accent fills are covered by the --on-accent /
-// --on-blue-hover indicator checks; --blue-hover's dark arrow is a documented
-// controlled exception in tokens.css.
+// Text pairs are checked at 4.5:1 and icon/dot pairs at 3:1 on the actual
+// backdrops they use. --on-blue-hover is reserved for the PR-2 composer send
+// control and checked here meanwhile.
 
 const TOKENS_CSS = join(import.meta.dirname, "..", "styles", "tokens.css");
 
@@ -132,14 +132,30 @@ const CHECKS: Array<[string, string, string, number]> = [
   ["ink on bg-base", "--ink", "--bg-base", TEXT_MIN],
   ["ink-2 on surface", "--ink-2", "--surface", TEXT_MIN],
   ["ink-2 on bg-base", "--ink-2", "--bg-base", TEXT_MIN],
-  ["placeholder on surface", "--placeholder", "--surface", TEXT_MIN],
+  ["placeholder on surface-2", "--placeholder", "--surface-2", TEXT_MIN],
+  ["ink-2 on surface-2", "--ink-2", "--surface-2", TEXT_MIN],
   ["ink-2 on hover/surface", "--ink-2", "--hover|--surface", TEXT_MIN],
+  ["ink on hover/surface", "--ink", "--hover|--surface", TEXT_MIN],
+  ["ink on hover/surface-2", "--ink", "--hover|--surface-2", TEXT_MIN],
+  ["blue-ink on surface", "--blue-ink", "--surface", TEXT_MIN],
   // Status ink on its own soft tint composited over the surface.
   ["blue-ink on blue-soft/surface", "--blue-ink", "--blue-soft|--surface", TEXT_MIN],
   ["warn-ink on warn-soft/surface", "--warn-ink", "--warn-soft|--surface", TEXT_MIN],
   ["danger-ink on danger-soft/surface", "--danger-ink", "--danger-soft|--surface", TEXT_MIN],
   ["success-ink on success-soft/surface", "--success-ink", "--success-soft|--surface", TEXT_MIN],
+  ["hires-ink on hires-soft/surface", "--hires-ink", "--hires-soft|--surface", TEXT_MIN],
+  ["success-ink on surface-2", "--success-ink", "--surface-2", TEXT_MIN],
+  ["warn-ink on surface-2", "--warn-ink", "--surface-2", TEXT_MIN],
+  ["danger-ink on surface", "--danger-ink", "--surface", TEXT_MIN],
+  ["danger-ink on surface-2", "--danger-ink", "--surface-2", TEXT_MIN],
+  ["ink on hover/surface-2 (log info)", "--ink", "--hover|--surface-2", TEXT_MIN],
+  ["warn-ink on warn-soft/surface-2", "--warn-ink", "--warn-soft|--surface-2", TEXT_MIN],
+  ["danger-ink on danger-soft/surface-2", "--danger-ink", "--danger-soft|--surface-2", TEXT_MIN],
+  ["success-ink on bg-base", "--success-ink", "--bg-base", TEXT_MIN],
+  ["warn-ink on bg-base", "--warn-ink", "--bg-base", TEXT_MIN],
   ["btn primary label on primary fill", "--btn-primary-fg", "--btn-primary-bg", TEXT_MIN],
+  ["btn primary label on primary hover", "--btn-primary-fg", "--btn-primary-hover", TEXT_MIN],
+  ["danger hover label on danger-ink", "--btn-primary-fg", "--danger-ink", TEXT_MIN],
   // Non-text indicators (3:1 floor).
   ["on-accent on blue", "--on-accent", "--blue", INDICATOR_MIN],
   ["on-blue-hover on blue-hover", "--on-blue-hover", "--blue-hover", INDICATOR_MIN],
@@ -177,9 +193,24 @@ for (const [themeName, theme] of [
   }
 }
 
-test("every ink token is defined for both themes", () => {
-  for (const name of ["--ink", "--ink-2", "--ink-3", "--ink-caption", "--placeholder", "--blue-ink", "--warn-ink", "--danger-ink", "--success-ink", "--warn-msg", "--danger-msg"]) {
-    assert.ok(dark.has(name), `${name} has no dark-theme value`);
+test("the dark block defines every themed colour token explicitly", () => {
+  const rawDark = readTokens(cssBlock(css, 'html[data-theme="dark"]'));
+  const themed = [
+    "--bg-base", "--sidebar-fill", "--neutral-60", "--neutral-75", "--neutral-100",
+    "--hover", "--active", "--border-l1", "--border-l2", "--border-l3", "--border-l4",
+    "--ink", "--ink-2", "--ink-3", "--ink-caption", "--placeholder", "--success", "--warn", "--danger",
+    "--blue", "--blue-hover", "--blue-soft", "--blue-ink", "--surface", "--surface-2", "--surface-3",
+    "--modal-bg", "--glass-fill", "--glass-hover", "--check-mark", "--seg-active", "--on-accent",
+    "--on-blue-hover", "--switch-off", "--switch-thumb", "--surface-tint", "--surface-2-hover",
+    "--sk-bg", "--scroll-thumb", "--mask", "--btn-primary-bg", "--btn-primary-fg", "--btn-primary-hover",
+    "--danger-ink", "--danger-soft", "--danger-hover", "--danger-msg",
+    "--warn-soft", "--warn-ink", "--warn-msg", "--success-soft", "--success-ink", "--hires-soft", "--hires-ink",
+    "--thumb-rose", "--thumb-coral", "--thumb-green", "--thumb-amber",
+    "--elev-soft", "--elev-panel", "--elev-prominent", "--focus-ring-shadow", "--sticky-shadow",
+    "--header-bg",
+  ];
+  for (const name of themed) {
+    assert.ok(rawDark.has(name), `${name} is missing from the dark theme block`);
   }
 });
 
@@ -207,7 +238,7 @@ const CONSUMER_RULES: Array<[string, string, string[]]> = [
   [pagesCss, ".log-badge-warn", ["background: var(--warn-soft)", "color: var(--warn-ink)"]],
   [pagesCss, ".log-badge-error", ["background: var(--danger-soft)", "color: var(--danger-ink)"]],
   [pagesCss, ".log-badge-debug", ["background: var(--hover)", "color: var(--ink-2)"]],
-  [pagesCss, ".tag.hires", ["background: var(--warn-soft)", "color: var(--warn-ink)"]],
+  [pagesCss, ".tag.hires", ["background: var(--hires-soft)", "color: var(--hires-ink)"]],
   [pagesCss, ".tag.fmt", ["background: var(--hover)", "color: var(--ink-2)"]],
   [componentsCss, ".url-hint.error", ["color: var(--danger-ink)"]],
   [componentsCss, ".auth-hint", ["color: var(--danger-ink)"]],
@@ -220,10 +251,27 @@ const CONSUMER_RULES: Array<[string, string, string[]]> = [
   [shellCss, ".auth-chip.loading .auth-chip-dot", ["background: transparent", "border: 1px dashed var(--muted)"]],
   // The ring's CHECKS row above is only honest while the disabled fade is off.
   [shellCss, ".auth-chip.loading:disabled", ["opacity: 1"]],
-  [shellCss, ".auth-chip.error", ["color: var(--danger)"]],
+  [shellCss, ".auth-chip.error", ["color: var(--danger-ink)"]],
   [shellCss, ".auth-chip.error .auth-chip-dot", ["background: var(--danger)"]],
+  [shellCss, ".auth-chip.logged_in", ["color: var(--success-ink)"]],
+  [shellCss, ".auth-chip.logged_in .auth-chip-dot", ["background: var(--success-ink)"]],
+  [shellCss, ".auth-chip.possibly_expired", ["color: var(--warn-ink)"]],
+  [shellCss, ".auth-chip.possibly_expired .auth-chip-dot", ["background: var(--warn-ink)"]],
+  [shellCss, ".nav-btn.active", ["color: var(--btn-primary-fg)"]],
+  [componentsCss, ".btn-primary", ["background: var(--btn-primary-bg)", "color: var(--btn-primary-fg)"]],
+  [componentsCss, ".btn-primary:hover:not(:disabled)", ["background: var(--btn-primary-hover)", "color: var(--btn-primary-fg)"]],
+  [componentsCss, ".btn-text:hover:not(:disabled)", ["color: var(--blue-ink)"]],
+  [componentsCss, ".btn-text", ["color: var(--blue-ink)"]],
+  [componentsCss, ".btn-danger", ["color: var(--danger-ink)", "border-color: var(--danger)"]],
+  [componentsCss, ".btn-text.btn-danger", ["color: var(--danger-ink)"]],
+  [componentsCss, ".segment-item.on", ["background: var(--seg-active)"]],
+  [componentsCss, ".switch", ["background: var(--switch-off)"]],
+  [componentsCss, ".switch.on", ["background: var(--blue)"]],
+  [componentsCss, ".switch-knob", ["background: var(--switch-thumb)"]],
+  [componentsCss, ".switch.on .switch-knob", ["background: var(--on-accent)"]],
+  [pagesCss, ".chip.on", ["background: var(--btn-primary-bg)", "color: var(--btn-primary-fg)"]],
   [pagesCss, ".history-row-err", ["color: var(--danger-ink)"]],
-  [pagesCss, ".settings-input::placeholder", ["color: var(--ink-2)"]],
+  [pagesCss, ".settings-input::placeholder", ["color: var(--placeholder)"]],
   [pagesCss, ".about-card-hint", ["color: var(--ink-2)"]],
   [pagesCss, ".about-card-label", ["color: var(--ink-2)"]],
   [pagesCss, ".about-card:hover .about-card-hint", ["color: var(--blue-ink)"]],
@@ -245,6 +293,6 @@ test("Hi-Res tag needs no dark override (tint is a themed token)", () => {
   assert.equal(
     pagesCss.indexOf('html[data-theme="dark"] .tag.hires'),
     -1,
-    "the dark .tag.hires override should not exist; --warn-soft carries the dark value",
+    "the dark .tag.hires override should not exist; --hires-soft carries the dark value",
   );
 });

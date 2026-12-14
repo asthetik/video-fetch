@@ -42,7 +42,7 @@
   height: 68px;
   object-fit: cover;
   border-radius: 10px;
-  background: var(--bg-base);
+  background: var(--neutral-100);
   flex-shrink: 0;
 }
 
@@ -428,7 +428,7 @@
    than the UA default — muted ink per the ink-grade rule for 10-16px
    hint text. Other inputs keep the UA default for now. */
 .settings-input::placeholder {
-  color: var(--ink-2);
+  color: var(--placeholder);
 }
 
 .settings-hint {
@@ -982,9 +982,9 @@
 }
 
 .chip.on {
-  background: var(--blue);
-  border-color: var(--blue);
-  color: #fff;
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
 }
 
 .history-clear {
@@ -1084,8 +1084,8 @@
 }
 
 .tag.hires {
-  background: var(--warn-soft);
-  color: var(--warn-ink);
+  background: var(--hires-soft);
+  color: var(--hires-ink);
 }
 
 .history-row-actions {
