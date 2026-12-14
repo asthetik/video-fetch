@@ -82,3 +82,65 @@ test("the home page passes its active flag down to the queue", () => {
     "the home page owns `active`; the queue cannot see a tab switch without it",
   );
 });
+
+const SETTINGS_MODAL = join(
+  import.meta.dirname,
+  "..",
+  "components",
+  "settings",
+  "SettingsModal.tsx",
+);
+const APP = join(import.meta.dirname, "..", "App.tsx");
+const settingsModal = readFileSync(SETTINGS_MODAL, "utf8");
+const app = readFileSync(APP, "utf8");
+
+test("the settings modal portals to document.body and gates itself on its open state", () => {
+  assert.match(
+    settingsModal,
+    /createPortal\(/,
+    "the settings modal must portal out of .app: an inert/aria-hidden ancestor would otherwise hide the dialog from assistive tech",
+  );
+  assert.match(
+    settingsModal,
+    /document\.body/,
+    "the portal target must be document.body",
+  );
+  assert.match(
+    settingsModal,
+    /if \(!state\.open\) \{\s*return null;\s*\}/,
+    "a closed settings modal must render nothing so the draft hook unmounts and flushes",
+  );
+  assert.match(
+    settingsModal,
+    /role="dialog"[\s\S]{0,120}aria-modal="true"/,
+    "the panel must declare itself a modal dialog",
+  );
+  assert.match(
+    settingsModal,
+    /aria-labelledby=\{titleId\}/,
+    "the dialog must be labelled by the 设置 title",
+  );
+  assert.match(
+    settingsModal,
+    /if \(e\.key === "Escape" && isTopModal\(panelRef\.current\)\)/,
+    "Escape must close the settings modal only while it is the top modal",
+  );
+});
+
+test("App inerts only .app while the modal is open and keeps Toaster outside it", () => {
+  assert.match(
+    app,
+    /className="app"\s*inert=\{settingsModal\.open\}\s*aria-hidden=\{settingsModal\.open \|\| undefined\}/,
+    ".app must become inert and aria-hidden only while the settings modal is open",
+  );
+  assert.match(
+    app,
+    /<\/div>\s*<Toaster/,
+    "Toaster must sit outside .app so startup and save toasts stay accessible while the modal is open",
+  );
+  assert.match(
+    app,
+    /<\/div>\s*<Toaster[\s\S]*?<SettingsModal/,
+    "SettingsModal must be a sibling of .app, not inside the inert subtree",
+  );
+});

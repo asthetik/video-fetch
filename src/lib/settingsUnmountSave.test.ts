@@ -3,13 +3,19 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-// The settings page flushes a pending debounced save on unmount. That flush
-// cannot setState, which is how its failure used to disappear: the user's last
-// change was silently not persisted. A toast does not depend on React state,
-// so the unmount flush must surface there. Node tests cannot mount React, so
-// the call site is pinned in source.
+// The settings modal's draft hook flushes a pending debounced save on close
+// (the modal body unmounts). That flush cannot setState, which is how its
+// failure used to disappear: the user's last change was silently not persisted.
+// A toast does not depend on React state, so the unmount flush must surface
+// there. Node tests cannot mount React, so the call site is pinned in source.
 
-const SETTINGS = join(import.meta.dirname, "..", "pages", "SettingsPage.tsx");
+const SETTINGS = join(
+  import.meta.dirname,
+  "..",
+  "components",
+  "settings",
+  "useSettingsDraft.ts",
+);
 const src = readFileSync(SETTINGS, "utf8");
 
 test("the unmount flush reports a failed save instead of swallowing it", () => {

@@ -33,11 +33,17 @@ test("a non-empty save_dir gets no placeholder", () => {
 
 test("settings save-dir input renders the placeholder through the helper", () => {
   // A pure-helper test cannot see the input: deleting the placeholder wiring
-  // while leaving saveDirPlaceholder() on disk would stay green. Read
-  // SettingsPage so removing the wiring — or reverting it to the
+  // while leaving saveDirPlaceholder() on disk would stay green. Read the
+  // download section so removing the wiring — or reverting it to the
   // notice-blind call — turns this red.
   const settings = readFileSync(
-    join(import.meta.dirname, "..", "pages", "SettingsPage.tsx"),
+    join(
+      import.meta.dirname,
+      "..",
+      "components",
+      "settings",
+      "DownloadSection.tsx",
+    ),
     "utf8",
   );
   assert.match(

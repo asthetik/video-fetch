@@ -32,7 +32,7 @@ interface HomePageProps {
   queueRefresh: number;
   onQueueRefresh: () => void;
   onOpenHistory: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (opener: HTMLElement) => void;
   /** Bumped by the sidebar's 新建下载 and ⌘N: reset the composer in place. */
   newDownloadSignal: number;
   active?: boolean;
@@ -363,7 +363,7 @@ export function HomePage({
               type="button"
               className="workspace"
               title="更改保存目录"
-              onClick={onOpenSettings}
+              onClick={(e) => onOpenSettings(e.currentTarget)}
             >
               <Folder size={16} strokeWidth={1.75} aria-hidden="true" />
               <span>{saveDirLabel}</span>

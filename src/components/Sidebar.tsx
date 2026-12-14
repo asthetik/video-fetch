@@ -10,12 +10,14 @@ import {
 import { BrandMark } from "./BrandMark";
 import { BiliGlyph } from "./BiliGlyph";
 import type { AppPage, GlobalPage, SourceId } from "./PageTransition";
+import type { SettingsSection } from "./settings/types";
 
 interface SidebarProps {
   page: AppPage;
   collapsed: boolean;
   onToggleCollapsed: (collapsed: boolean) => void;
   onNavigate: (page: AppPage) => void;
+  onOpenSettings: (section: SettingsSection, opener: HTMLElement) => void;
   onNewDownload: () => void;
 }
 
@@ -36,10 +38,15 @@ const GLOBAL_NAV: { id: GlobalPage; label: string; icon: ReactNode }[] = [
   { id: "logs", label: "日志", icon: <FileText size={17} strokeWidth={1.6} aria-hidden="true" /> },
 ];
 
-// Settings and about still navigate to pages until the modal slice (PR-5).
-const FOOT_NAV: { id: GlobalPage; label: string; icon: ReactNode }[] = [
-  { id: "settings", label: "设置", icon: <Settings2 size={17} strokeWidth={1.6} aria-hidden="true" /> },
-  { id: "about", label: "关于", icon: <Info size={17} strokeWidth={1.6} aria-hidden="true" /> },
+// Settings and about open the shared settings modal on the matching section.
+const FOOT_NAV: {
+  id: "settings" | "about";
+  section: SettingsSection;
+  label: string;
+  icon: ReactNode;
+}[] = [
+  { id: "settings", section: "look", label: "设置", icon: <Settings2 size={17} strokeWidth={1.6} aria-hidden="true" /> },
+  { id: "about", section: "about", label: "关于", icon: <Info size={17} strokeWidth={1.6} aria-hidden="true" /> },
 ];
 
 const SHORTCUT_LABEL =
@@ -52,6 +59,7 @@ export function Sidebar({
   collapsed,
   onToggleCollapsed,
   onNavigate,
+  onOpenSettings,
   onNewDownload,
 }: SidebarProps) {
   const collapseBtnRef = useRef<HTMLButtonElement>(null);
@@ -86,6 +94,24 @@ export function Sidebar({
         aria-label={entry.label}
         aria-current={active ? "page" : undefined}
         onClick={() => onNavigate(entry.id)}
+      >
+        {entry.icon}
+        <span>{entry.label}</span>
+      </button>
+    );
+  }
+
+  function renderFootItem(entry: (typeof FOOT_NAV)[number]) {
+    return (
+      <button
+        key={entry.id}
+        type="button"
+        className="nav-item"
+        data-nav={entry.id}
+        title={entry.label}
+        aria-label={entry.label}
+        aria-haspopup="dialog"
+        onClick={(e) => onOpenSettings(entry.section, e.currentTarget)}
       >
         {entry.icon}
         <span>{entry.label}</span>
@@ -153,7 +179,7 @@ export function Sidebar({
       </nav>
 
       <nav className="foot-area" aria-label="辅助导航">
-        <div className="nav-group">{FOOT_NAV.map(renderItem)}</div>
+        <div className="nav-group">{FOOT_NAV.map(renderFootItem)}</div>
       </nav>
     </aside>
   );

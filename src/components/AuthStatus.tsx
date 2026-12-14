@@ -31,7 +31,7 @@ export function AuthStatus({ onStatusChange }: AuthStatusProps) {
         {authState.status === "error" ? (
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn btn-outline"
             onClick={() => void retryStatus()}
           >
             重试
@@ -39,7 +39,7 @@ export function AuthStatus({ onStatusChange }: AuthStatusProps) {
         ) : authState.status === "ready" && authState.data === "logged_out" ? (
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn btn-outline"
             onClick={() => void login()}
             disabled={loggingIn}
           >
@@ -52,7 +52,7 @@ export function AuthStatus({ onStatusChange }: AuthStatusProps) {
           <>
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn btn-outline"
               onClick={() => void login()}
               disabled={loggingIn}
             >
@@ -60,7 +60,7 @@ export function AuthStatus({ onStatusChange }: AuthStatusProps) {
             </button>
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn btn-outline"
               onClick={requestLogout}
               disabled={loggingIn || loggingOut}
             >
@@ -70,7 +70,7 @@ export function AuthStatus({ onStatusChange }: AuthStatusProps) {
         ) : authState.status === "ready" ? (
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn btn-outline"
             onClick={requestLogout}
             disabled={loggingOut}
           >
