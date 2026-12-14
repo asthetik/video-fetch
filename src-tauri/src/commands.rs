@@ -836,6 +836,12 @@ pub async fn space_info(state: State<'_, AppState>, mid: u64) -> AppResult<model
     }
 }
 
+/// Multi-P enqueues share one backend-minted batch id; a single-P enqueue
+/// stays a standalone row with no batch.
+fn batch_id_for_pages(page_count: usize) -> Option<String> {
+    (page_count > 1).then(crate::download::new_batch_id)
+}
+
 /// Async so the per-item DB/FS loop of a multi-P selection runs on the async
 /// runtime (the `space_enqueue_batch` precedent) instead of the main thread.
 #[tauri::command]
@@ -845,6 +851,12 @@ pub async fn enqueue_download(
     args: EnqueueArgs,
 ) -> AppResult<DownloadJob> {
     ensure_main_window_label(window.label())?;
+    enqueue_download_impl(&state, args).await
+}
+
+/// [`enqueue_download`] body, split out so tests can drive the batch-key
+/// assignment without a Tauri `State`.
+async fn enqueue_download_impl(state: &AppState, args: EnqueueArgs) -> AppResult<DownloadJob> {
     if args.page_indexes.is_empty() {
         return Err(AppError::Message("请至少选择一个分 P".into()));
     }
@@ -853,6 +865,11 @@ pub async fn enqueue_download(
     // page passes the input box's current text, which outruns its own resolve).
     let base_url =
         platform::require_supported(&args.url).map_err(|e| AppError::Message(e.into()))?;
+    // Derived from the canonical URL the backend validated, never from
+    // frontend input, so the queue can trust the source label.
+    let platform_name = platform::detect_platform(&base_url)
+        .ok_or_else(|| AppError::Message("暂不支持该链接，当前版本仅支持 B 站".into()))?
+        .to_string();
 
     let settings = state
         .settings
@@ -878,6 +895,7 @@ pub async fn enqueue_download(
         return Err(AppError::Message("FLAC 仅支持 Hi-Res 无损档位".into()));
     }
     let multi_page = args.page_indexes.len() > 1;
+    let batch_id = batch_id_for_pages(args.page_indexes.len());
     let template = ensure_playlist_index_template(base_template, multi_page);
     let title = if args.title.is_empty() {
         args.video_id.clone()
@@ -885,7 +903,7 @@ pub async fn enqueue_download(
         args.title.clone()
     };
 
-    let _ = rematerialize_cookies(&state)?;
+    let _ = rematerialize_cookies(state)?;
 
     let save_as_copy = args.save_as_copy;
     let uploader = args.uploader;
@@ -928,6 +946,8 @@ pub async fn enqueue_download(
             duration_secs: args.duration_secs,
             file_size: None,
             created_at: None,
+            batch_id: batch_id.clone(),
+            platform: platform_name.clone(),
         };
         last = Some(
             state
@@ -1025,9 +1045,14 @@ pub(crate) fn batch_item_to_job(
     } else {
         item.title.clone()
     };
+    let url = format!("https://www.bilibili.com/video/{}", item.bvid);
+    // Space batches only ever build Bilibili video URLs.
+    let platform_name = platform::detect_platform(&url)
+        .unwrap_or("bilibili")
+        .to_string();
     DownloadJob {
         id: String::new(),
-        url: format!("https://www.bilibili.com/video/{}", item.bvid),
+        url,
         video_id: item.bvid.clone(),
         page_index: 1,
         format_id: args.format_id.clone(),
@@ -1046,6 +1071,8 @@ pub(crate) fn batch_item_to_job(
         duration_secs: item.duration_secs,
         file_size: None,
         created_at: None,
+        batch_id: None,
+        platform: platform_name,
     }
 }
 
@@ -1058,6 +1085,15 @@ pub async fn space_enqueue_batch(
     args: SpaceBatchArgs,
 ) -> AppResult<models::BatchEnqueueResult> {
     ensure_main_window_label(window.label())?;
+    space_enqueue_batch_impl(&state, args).await
+}
+
+/// [`space_enqueue_batch`] body, split out so tests can drive the shared
+/// batch-key assignment without a Tauri `State`.
+async fn space_enqueue_batch_impl(
+    state: &AppState,
+    args: SpaceBatchArgs,
+) -> AppResult<models::BatchEnqueueResult> {
     let audio_format = normalize_audio_format(args.audio_format.clone())?;
     validate_space_batch_args(&args.items, &args.format_id, audio_format.as_deref())?;
     let settings = state
@@ -1066,7 +1102,10 @@ pub async fn space_enqueue_batch(
         .map_err(|_| AppError::Message("settings lock poisoned".into()))?
         .clone();
     naming::validate_output_template(&settings.filename_template).map_err(AppError::Message)?;
-    let _ = rematerialize_cookies(&state)?;
+    let _ = rematerialize_cookies(state)?;
+    // One batch id per call: skipped and failed items never reach the DB, so
+    // the stored batch holds exactly the jobs this call enqueued.
+    let batch_id = crate::download::new_batch_id();
 
     let mut result = models::BatchEnqueueResult {
         enqueued: 0,
@@ -1083,6 +1122,7 @@ pub async fn space_enqueue_batch(
             continue;
         }
         let mut job = batch_item_to_job(&args, item, &audio_format, &settings.filename_template);
+        job.batch_id = Some(batch_id.clone());
         match state.downloads.enqueue_classified(&mut job, false) {
             Ok(kind) => record_batch_outcome(&mut result, kind),
             Err(e) => result.failed.push(models::BatchEnqueueFailed {
@@ -2834,6 +2874,8 @@ mod tests {
             duration_secs: None,
             file_size: None,
             created_at: None,
+            batch_id: None,
+            platform: "bilibili".into(),
         }
     }
 
@@ -3055,12 +3097,14 @@ mod openable_roots_delete_tests {
             duration_secs: None,
             file_size: None,
             created_at: None,
+            batch_id: None,
+            platform: "bilibili".into(),
         }
     }
 
     /// App state whose history holds the rows `make_jobs` builds from the
     /// temp root. The rows land in the DB before any runner could see them.
-    fn state_with_history(
+    pub(super) fn state_with_history(
         make_jobs: impl FnOnce(&Path) -> Vec<DownloadJob>,
     ) -> (tempfile::TempDir, AppState) {
         let root = tempfile::tempdir().unwrap();
@@ -3324,6 +3368,107 @@ mod space_batch_tests {
             "%(uploader)s/%(title)s [%(id)s].%(ext)s",
         );
         assert_eq!(job.uploader, "up");
+    }
+
+    fn enqueue_args(video_id: &str, pages: Vec<u32>) -> EnqueueArgs {
+        EnqueueArgs {
+            url: format!("https://www.bilibili.com/video/{video_id}"),
+            video_id: video_id.to_string(),
+            title: "合集".into(),
+            page_indexes: pages,
+            format_id: "80".into(),
+            audio_format: None,
+            output_template: None,
+            save_as_copy: false,
+            uploader: "up".into(),
+            thumbnail_url: None,
+            duration_secs: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn enqueue_download_multi_page_rows_share_one_batch_id() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let last = enqueue_download_impl(&state, enqueue_args("BV1xx411c7mD", vec![1, 2, 3]))
+            .await
+            .unwrap();
+        let batch_id = last
+            .batch_id
+            .clone()
+            .expect("multi-P must carry a batch id");
+        let rows = state.downloads.list().unwrap();
+        assert_eq!(rows.len(), 3);
+        for row in &rows {
+            assert_eq!(row.batch_id.as_deref(), Some(batch_id.as_str()));
+            assert_eq!(row.platform, "bilibili");
+        }
+    }
+
+    #[tokio::test]
+    async fn enqueue_download_single_page_has_no_batch_id() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let job = enqueue_download_impl(&state, enqueue_args("BV1xx411c7mD", vec![1]))
+            .await
+            .unwrap();
+        assert!(job.batch_id.is_none(), "a single page stays standalone");
+        assert_eq!(job.platform, "bilibili");
+        let rows = state.downloads.list().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].batch_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn space_enqueue_batch_shares_one_batch_id_across_enqueued_rows_only() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let args: SpaceBatchArgs = serde_json::from_value(serde_json::json!({
+            "format_id": "vh1080",
+            "uploader": "up",
+            "items": [
+                { "bvid": "BV1xx411c7mD", "title": "视频一" },
+                { "bvid": "not-a-bvid", "title": "坏项" },
+                { "bvid": "BV1yy411c7mE", "title": "视频二" }
+            ]
+        }))
+        .unwrap();
+        let result = space_enqueue_batch_impl(&state, args).await.unwrap();
+        assert_eq!(result.enqueued, 2);
+        assert_eq!(result.failed.len(), 1, "invalid bvid is rejected");
+
+        let rows = state.downloads.list().unwrap();
+        assert_eq!(rows.len(), 2, "failed items never reach the DB");
+        let batch = rows[0]
+            .batch_id
+            .clone()
+            .expect("space rows carry a batch id");
+        assert!(batch.starts_with("batch-"));
+        for row in &rows {
+            assert_eq!(row.batch_id.as_deref(), Some(batch.as_str()));
+            assert_eq!(row.platform, "bilibili");
+        }
+    }
+
+    #[test]
+    fn multi_page_enqueues_mint_one_batch_id_and_singles_none() {
+        assert!(batch_id_for_pages(1).is_none());
+        let a = batch_id_for_pages(2).expect("multi-P must mint a batch id");
+        let b = batch_id_for_pages(3).expect("multi-P must mint a batch id");
+        assert!(a.starts_with("batch-"));
+        assert_ne!(a, b, "each enqueue call mints its own batch id");
+    }
+
+    #[test]
+    fn batch_item_job_is_bilibili_and_waits_for_the_batch_id() {
+        let args: SpaceBatchArgs = serde_json::from_value(serde_json::json!({
+            "items": [{ "bvid": "BV1xx", "title": "demo" }],
+            "format_id": "80",
+        }))
+        .unwrap();
+        let job = batch_item_to_job(&args, &args.items[0], &None, "%(title)s [%(id)s].%(ext)s");
+        assert_eq!(job.platform, "bilibili");
+        assert!(
+            job.batch_id.is_none(),
+            "space_enqueue_batch assigns the shared batch id"
+        );
     }
 }
 
@@ -3702,6 +3847,8 @@ mod restart_cookie_tests {
             duration_secs: None,
             file_size: None,
             created_at: None,
+            batch_id: None,
+            platform: "bilibili".into(),
         }
     }
 

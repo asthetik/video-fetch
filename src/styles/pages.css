@@ -384,7 +384,6 @@
 }
 
 .q-list {
-  list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
@@ -392,7 +391,25 @@
   background: var(--surface);
   border: 1px solid var(--border-l3);
   border-radius: var(--r-lg);
-  overflow: hidden;
+  max-height: 440px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  /* Keyboard focus on a row tucked under the sticky footer scrolls it clear. */
+  scroll-padding-bottom: 48px;
+}
+
+.q-list::-webkit-scrollbar {
+  width: 10px;
+}
+
+.q-list::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 8px;
+  border: 3px solid var(--surface);
+}
+
+.q-list::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .q-list > * + * {
@@ -405,6 +422,174 @@
   gap: 16px;
   padding: 14px 16px;
   background: var(--surface);
+}
+
+/* Round status badge used by failed and completed rows. */
+.h-status {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.h-status.done {
+  background: var(--success-soft);
+  color: var(--success-ink);
+}
+
+.h-status.failed {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+
+.q-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  background: var(--surface-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* Grouped batch: parent row + indented unfinished children. */
+.q-group {
+  background: var(--surface);
+}
+
+.q-group-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.q-group-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.q-group .q-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.q-title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.q-expand,
+.done-toggle {
+  flex: none;
+}
+
+.q-expand svg,
+.done-toggle svg {
+  transition: transform 0.15s var(--ease);
+}
+
+.q-expand[aria-expanded="false"] svg {
+  transform: rotate(-90deg);
+}
+
+.done-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.p-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--ink-2);
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 500;
+  vertical-align: middle;
+}
+
+.q-children {
+  background: var(--surface-tint);
+  border-top: 1px solid var(--border-l2);
+}
+
+.q-children .q-row {
+  padding: 11px 16px 11px 56px;
+  background: transparent;
+}
+
+.q-children .q-row + .q-row {
+  border-top: 1px solid var(--border-l2);
+}
+
+.q-row.q-child .q-title {
+  font-weight: 400;
+  font-size: 13px;
+}
+
+.q-row.q-child .progress {
+  margin-top: 8px;
+}
+
+.q-row.q-child .q-meta {
+  margin-top: 6px;
+}
+
+.q-row.q-child .q-nums .speed {
+  font-size: 12px;
+}
+
+/* Completed rows expanded from the footer + the sticky summary bar. */
+.done-children .q-row {
+  padding: 11px 16px;
+  background: transparent;
+}
+
+.done-children .q-row + .q-row {
+  border-top: 1px solid var(--border-l2);
+}
+
+.done-summary {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px 10px 10px;
+  background: var(--surface);
+  box-shadow: var(--sticky-shadow);
+}
+
+.done-label {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.done-bytes {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ink-2);
+  font-family: var(--font-data);
+  font-variant-numeric: tabular-nums;
+}
+
+.done-spacer {
+  flex: 1;
 }
 
 .q-main {
@@ -514,8 +699,9 @@
   margin-top: 2px;
 }
 
-.q-row .q-actions {
+.q-actions {
   display: flex;
+  align-items: center;
   gap: 4px;
   flex: none;
 }
@@ -575,21 +761,18 @@
 
 .queue-section-heading {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  margin: 0.75rem 0 0.35rem;
-}
-
-.queue-section-heading .queue-section-label {
-  margin: 0;
+  padding: 10px 16px 6px;
 }
 
 .queue-section-label {
-  margin: 0.75rem 0 0.35rem;
-  font-size: 0.9rem;
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
   font-weight: 600;
-  color: var(--ink);
+  color: var(--ink-2);
 }
 
 .queue-refresh-error {
@@ -633,6 +816,11 @@
   .sk-block,
   .pending-dot {
     animation: none;
+  }
+
+  .q-expand svg,
+  .done-toggle svg {
+    transition: none;
   }
 }
 

@@ -26,10 +26,10 @@ export function mergeJob(
   if (existing.status === "paused" && patch.status === "running") {
     return existing;
   }
-  if (
-    (existing.status === "done" || existing.status === "failed") &&
-    patch.status === "paused"
-  ) {
+  // A terminal row never regresses: late running/pending/paused events from
+  // an in-flight tick must not flip done/failed back to an active status
+  // (only a fresh mutation — retry/restore — replaces a terminal row).
+  if (existing.status === "done" || existing.status === "failed") {
     return existing;
   }
   const terminal = patch.status === "done" || patch.status === "failed";

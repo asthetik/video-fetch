@@ -85,6 +85,8 @@ impl Harness {
             thumbnail_url: None,
             duration_secs: None,
             file_size: None,
+            batch_id: None,
+            platform: "bilibili".into(),
             created_at: None,
         }
     }

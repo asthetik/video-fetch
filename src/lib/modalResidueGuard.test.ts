@@ -40,6 +40,21 @@ test("every queue dialog is gated on the page's active flag", () => {
     /open=\{pendingDelete !== null && active\}/,
     "delete dialog must hide on a tab switch",
   );
+  assert.match(
+    queue,
+    /open=\{pendingCancelGroupLive !== null && active\}/,
+    "group cancel dialog must hide on a tab switch",
+  );
+  assert.match(
+    queue,
+    /open=\{pendingDeleteGroupLive !== null && active\}/,
+    "group delete dialog must hide on a tab switch",
+  );
+  assert.match(
+    queue,
+    /open=\{confirmClearDone && active\}/,
+    "clear-finished dialog must hide on a tab switch",
+  );
 });
 
 test("deactivating the queue clears pending dialog state", () => {
@@ -48,6 +63,16 @@ test("deactivating the queue clears pending dialog state", () => {
     /if \(!active\) \{[\s\S]*?setPendingDelete\(null\);[\s\S]*?setPendingCancel\(null\);[\s\S]*?setConfirmCancelAll\(false\);/,
     "returning to the page must not silently re-open a dialog left behind",
   );
+  for (const reset of [
+    "setPendingDeleteGroup(null);",
+    "setPendingCancelGroup(null);",
+    "setConfirmClearDone(false);",
+  ]) {
+    assert.ok(
+      queue.includes(reset),
+      `deactivating the queue must also clear ${reset}`,
+    );
+  }
 });
 
 test("the home page passes its active flag down to the queue", () => {
