@@ -124,12 +124,14 @@ html.is-macos .logo-row .sidebar-toggle {
   letter-spacing: 0.04em;
 }
 
-/* New-download bar: 38px, radius 12, 0.5px hairline, glass fill; shortcut
-   hint shows on hover/focus. */
+/* New-download bar: rides the same row geometry as .nav-item (min-height 32,
+   5px 9px padding, r-md radius, left-aligned 17px icon row) so it lines up
+   with the nav rows pixel-for-pixel; the 0.5px hairline + glass fill set it
+   apart as the primary action, and the shortcut hint shows on hover/focus. */
 .new-task-row {
   flex: none;
   display: flex;
-  margin: 0 4px 6px;
+  margin: 0 0 6px;
 }
 
 .new-task {
@@ -137,10 +139,10 @@ html.is-macos .logo-row .sidebar-toggle {
   flex: 1;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 6px;
-  height: 38px;
-  padding: 8px 12px;
+  min-height: 32px;
+  padding: 5px 9px;
   border: none;
   border-radius: var(--r-md);
   background: var(--glass-fill);
@@ -148,9 +150,15 @@ html.is-macos .logo-row .sidebar-toggle {
   color: var(--ink);
   font-size: 14px;
   line-height: 22px;
-  font-weight: 500;
+  font-weight: 400;
+  text-align: left;
+  background-clip: padding-box;
   cursor: pointer;
   transition: background-color var(--micro-ms) var(--ease);
+}
+
+.new-task > svg {
+  flex: none;
 }
 
 .new-task:hover {
@@ -159,7 +167,7 @@ html.is-macos .logo-row .sidebar-toggle {
 
 .new-task-shortcut {
   position: absolute;
-  right: 10px;
+  right: 9px;
   top: 50%;
   transform: translateY(-50%);
   opacity: 0;
