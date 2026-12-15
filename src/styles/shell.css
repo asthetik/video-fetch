@@ -54,7 +54,9 @@ html[data-theme="dark"] .sidebar {
    slides under the lights) and drags the window. Other platforms keep the
    native titlebar: the strip stays display:none and these rules do not
    apply. The settings overlay (z-index 1000) covers the strip while the
-   modal is open, so the window is not draggable then — accepted. */
+   modal is open, so the window is not draggable then — accepted. The
+   hairline sits on .main's top edge, not the strip's bottom, so it never
+   cuts the sidebar wash that continues below the strip. */
 html.is-macos .app {
   padding-top: 32px;
   box-sizing: border-box;
@@ -78,7 +80,6 @@ html.is-macos .titlebar-strip {
     rgb(122 155 240 / 0.1),
     rgb(122 155 240 / 0.1)
   );
-  border-bottom: 0.5px solid var(--border-l3);
   -webkit-app-region: drag;
 }
 
@@ -93,6 +94,10 @@ html[data-theme="dark"].is-macos .titlebar-strip {
 html.is-macos .sidebar,
 html.is-macos .main {
   height: 100%;
+}
+
+html.is-macos .app > .main {
+  border-top: 0.5px solid var(--border-l3);
 }
 
 html.is-macos .logo-row {
@@ -126,9 +131,9 @@ html.is-macos .logo-row .sidebar-toggle {
 
 /* New-download bar: deepseek-harness's newSession look scaled to our 200px
    sidebar — a compact 32px hairline button (r-md radius, glass fill) with a
-   centered circle-plus icon + 13px label; the harness gap (~18px: 6 + 4 + 8
-   between newSessionRow and its first nav row) separates it from the nav, and
-   the shortcut hint shows on hover/focus. */
+   centered circle-plus icon + 13px label; the harness's ~18px gap to the nav
+   (16px bottom margin + 2px nav top padding) separates the two, and the
+   shortcut hint shows on hover/focus. */
 .new-task-row {
   flex: none;
   display: flex;

@@ -54,6 +54,27 @@ function cssBlock(source: string, selector: string): string {
   throw new Error(`no top-level ${selector} rule in the stylesheet`);
 }
 
+function mediaBlocks(source: string): string[] {
+  const blocks: string[] = [];
+  let from = 0;
+  for (;;) {
+    const at = source.indexOf("@media", from);
+    if (at === -1) return blocks;
+    const open = source.indexOf("{", at);
+    assert.notEqual(open, -1, "unterminated @media prelude");
+    let depth = 1;
+    let end = open + 1;
+    while (end < source.length && depth > 0) {
+      if (source[end] === "{") depth++;
+      else if (source[end] === "}") depth--;
+      end++;
+    }
+    assert.equal(depth, 0, "unterminated @media block");
+    blocks.push(source.slice(open + 1, end - 1));
+    from = end;
+  }
+}
+
 test(".nav-item.active paints the same quiet fill as hover", () => {
   assert.match(
     cssBlock(css, ".nav-item:hover"),
@@ -83,6 +104,16 @@ test("sidebar width is 200px expanded and 56px collapsed, with no narrow-width o
     /\.sidebar\s*\{\s*width:\s*236px;/,
     "200px is already compact; the old <=960px 236px override is gone",
   );
+});
+
+test("no media query overrides the sidebar width", () => {
+  for (const block of mediaBlocks(css)) {
+    assert.doesNotMatch(
+      block,
+      /\.sidebar(?:\s*,[^{}]*)?\s*\{[^}]*\bwidth\s*:/,
+      "the sidebar keeps 200px at every viewport width",
+    );
+  }
 });
 
 test("sidebar paints its fill from --sidebar-fill, not a hardcoded layer", () => {

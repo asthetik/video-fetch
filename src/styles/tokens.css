@@ -45,8 +45,11 @@
   --surface-2: #ffffff;
   --surface-3: #f9fafb;
   --modal-bg: #ffffff;
+  /* Over the opaque near-white sidebar a 0.55 white fill can't lighten any
+     further: the harness's 0.3 hover read as ~1 RGB step. Light hover tints
+     with ink like --hover; the dark theme's white veil brightens (0.06→0.11). */
   --glass-fill: rgb(255 255 255 / 0.55);
-  --glass-hover: rgb(255 255 255 / 0.3);
+  --glass-hover: rgb(38 49 72 / 0.06);
   --check-mark: #ffffff;
   --seg-active: #ffffff;
   --on-accent: #ffffff;
@@ -145,7 +148,8 @@ html[data-theme="dark"] {
   --modal-bg: #2c2c2e;
   /* Lower than the harness 0.15/0.20: that pair is calibrated for macOS
      vibrancy; over this opaque #1b1b1c sidebar it reads as a bright slab.
-     0.06/0.11 keeps the 新建下载 control between sidebar-fill and --hover. */
+     The fill (0.06 white) rests just under --hover's 0.08 veil and the hover
+     (0.11) just above it. */
   --glass-fill: rgb(255 255 255 / 0.06);
   --glass-hover: rgb(255 255 255 / 0.11);
   --check-mark: #0f1115;

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isMacUserAgent, markPlatformClass } from "./platform.ts";
 
@@ -25,7 +25,7 @@ const mac = JSON.parse(
 const stripComments = (source: string): string =>
   source
     .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/^\s*\/\/.*$/gm, "");
+    .replace(/(^|\s)\/\/.*$/gm, "$1");
 const shellCss = stripComments(
   readFileSync(join(ROOT, "src", "styles", "shell.css"), "utf8"),
 );
@@ -100,16 +100,29 @@ test("main.tsx marks the platform before the first render", () => {
 });
 
 test("is-macos is added only through platform.ts", () => {
-  const platform = readFileSync(
-    join(ROOT, "src", "lib", "platform.ts"),
-    "utf8",
+  const platform = stripComments(
+    readFileSync(join(ROOT, "src", "lib", "platform.ts"), "utf8"),
   );
   assert.match(platform, /classList\?\.add\("is-macos"\)/);
-  for (const [name, src] of [
-    ["main.tsx", mainTsx],
-    ["App.tsx", appTsx],
-    ["Sidebar.tsx", sidebar],
-  ] as const) {
+  const sources: Array<[string, string]> = [];
+  for (const rel of readdirSync(join(ROOT, "src"), { recursive: true })
+    .map(String)
+    .filter(
+      (file) =>
+        /\.(ts|tsx)$/.test(file) &&
+        !file.endsWith(".test.ts") &&
+        file !== join("lib", "platform.ts"),
+    )) {
+    sources.push([
+      rel,
+      stripComments(readFileSync(join(ROOT, "src", rel), "utf8")),
+    ]);
+  }
+  sources.push([
+    "index.html",
+    stripComments(readFileSync(join(ROOT, "index.html"), "utf8")),
+  ]);
+  for (const [name, src] of sources) {
     assert.doesNotMatch(src, /is-macos/, `${name} must not add the platform class itself`);
   }
 });
@@ -139,7 +152,18 @@ test("overlay CSS: a 32px real title strip element holds the lights and drags th
   assert.match(strip, /z-index:\s*30;/);
   assert.match(strip, /background-color:\s*var\(--sidebar-fill\);/);
   assert.match(strip, /-webkit-app-region:\s*drag;/, "the strip is the window drag region");
-  assert.match(strip, /border-bottom:\s*0\.5px solid var\(--border-l3\);/);
+  assert.doesNotMatch(
+    strip,
+    /border-bottom/,
+    "the strip has no full-width hairline cutting across the sidebar wash",
+  );
+  const mainMac =
+    /^html\.is-macos \.app > \.main \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
+  assert.match(
+    mainMac,
+    /border-top:\s*0\.5px solid var\(--border-l3\);/,
+    "the titlebar hairline spans only the main column",
+  );
   const darkStrip =
     /^html\[data-theme="dark"\]\.is-macos \.titlebar-strip \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
   assert.match(
@@ -166,9 +190,12 @@ test("overlay CSS: a 32px real title strip element holds the lights and drags th
     "the collapsed rail no longer reserves space for the lights; the strip owns them",
   );
   assert.doesNotMatch(sidebar, /sidebar-drag/);
+  const appTag = /<div\b[^>]*\bclassName="app"[^>]*>/.exec(appTsx);
+  assert.ok(appTag, "App.tsx renders a .app root");
+  const appChildren = appTsx.slice(appTag.index + appTag[0].length).trimStart();
   assert.match(
-    appTsx,
-    /className="app"[\s\S]{0,200}?<div className="titlebar-strip" aria-hidden="true" \/>\s*<Sidebar\s*\n\s*page=\{page\}/,
-    "App.tsx renders the decorative strip as the first .app child, above the sidebar",
+    appChildren,
+    /^<div className="titlebar-strip" aria-hidden="true" \/>\s*<Sidebar\s+page=\{page\}/,
+    "App.tsx renders the decorative strip as the first .app child, directly above Sidebar",
   );
 });
