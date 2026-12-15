@@ -90,3 +90,35 @@ test("watchFullscreen reports a failed resize sync instead of rejecting unhandle
   assert.equal(errors.length, 1);
   assert.equal(root.classes.has("is-fullscreen"), false);
 });
+
+test("watchFullscreen still subscribes when the initial read fails", async () => {
+  const root = fakeRoot();
+  let fail = true;
+  let trigger = () => {};
+  const errors: unknown[] = [];
+  const win = {
+    isFullscreen: async () => {
+      if (fail) throw new Error("ipc failed");
+      return true;
+    },
+    onResized: async (handler: () => void) => {
+      trigger = handler;
+      return () => {};
+    },
+  };
+  const unlisten = await watchFullscreen(win, {
+    root,
+    onError: (error) => errors.push(error),
+  });
+  assert.equal(errors.length, 1);
+  assert.equal(root.classes.has("is-fullscreen"), false);
+  fail = false;
+  trigger();
+  await Promise.resolve();
+  assert.equal(
+    root.classes.has("is-fullscreen"),
+    true,
+    "a later resize must still sync after the initial read failed",
+  );
+  unlisten();
+});

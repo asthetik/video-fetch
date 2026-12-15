@@ -18,6 +18,7 @@ import { createListenerBag } from "../lib/listenerBag";
 import { claimSurvivesDiscard } from "../lib/resolveClaim";
 import { AuthChip } from "../components/AuthChip";
 import { DownloadQueue } from "../components/DownloadQueue";
+import { whenSettingsWritesSettled } from "../components/settings/useSettingsDraft";
 import { SpaceListView } from "../components/SpaceListView";
 import { UrlBar } from "../components/UrlBar";
 import { VideoCard } from "../components/VideoCard";
@@ -206,16 +207,20 @@ export function HomePage({
       return;
     }
     let cancelled = false;
-    api
-      .getSettings()
-      .then((settings) => {
-        if (!cancelled) {
-          setSaveDir(settings.save_dir ?? "");
-        }
-      })
-      .catch(() => {
-        // A failed read leaves the chip on "使用默认下载目录"; downloads still run.
-      });
+    void (async () => {
+      // The modal's unmount flush is queued asynchronously; wait for every
+      // queued settings write so the chip never reads the pre-edit directory.
+      await whenSettingsWritesSettled();
+      if (cancelled) {
+        return;
+      }
+      const settings = await api.getSettings();
+      if (!cancelled) {
+        setSaveDir(settings.save_dir ?? "");
+      }
+    })().catch(() => {
+      // A failed read leaves the chip on "使用默认下载目录"; downloads still run.
+    });
     return () => {
       cancelled = true;
     };

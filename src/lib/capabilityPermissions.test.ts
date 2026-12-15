@@ -169,3 +169,21 @@ test("the capability grants a permission for every window method the frontend ca
     );
   }
 });
+
+test("the injected data-tauri-drag-region script is granted start-dragging", () => {
+  const usesDragRegion = sourceFilesUnder(FRONTEND).some((file) =>
+    readFileSync(file, "utf8").includes("data-tauri-drag-region"),
+  );
+  assert.ok(
+    usesDragRegion,
+    "expected the macOS titlebar strip / brand row to use Tauri's data-tauri-drag-region",
+  );
+  const granted = new Set(
+    loadCapabilities().flatMap((capability) => capability.permissions),
+  );
+  assert.ok(
+    granted.has("core:window:allow-start-dragging"),
+    "Tauri's injected drag script invokes plugin:window|start_dragging; grant " +
+      "core:window:allow-start-dragging in capabilities/default.json",
+  );
+});

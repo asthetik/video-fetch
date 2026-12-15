@@ -94,6 +94,11 @@ test("main.tsx marks the platform before the first render", () => {
     mainTsx,
     /import \{[^}]*\bmarkPlatformClass\b[^}]*\} from "\.\/lib\/platform";/,
   );
+  assert.match(
+    mainTsx,
+    /if \("__TAURI_INTERNALS__" in window\) \{\s*markPlatformClass\(\);\s*\}/,
+    "browser previews must not paint the overlay-only titlebar chrome",
+  );
   const callAt = mainTsx.indexOf("markPlatformClass();");
   assert.ok(callAt > 0, "main.tsx must call markPlatformClass()");
   assert.ok(
@@ -130,11 +135,11 @@ test("is-macos is added only through platform.ts", () => {
   }
 });
 
-test("overlay CSS: a 32px real title strip element holds the lights and drags the window", () => {
+test("overlay layout: a 32px real title strip holds the lights and Tauri drag regions cover strip and brand row", () => {
   assert.doesNotMatch(
     shellCss,
     /\.app::before/,
-    "the strip must be a real DOM element (WKWebView app-region hit testing), not an ::before pseudo-element",
+    "the strip must be a real DOM element so Tauri's drag script and the theme CSS can hit it, not an ::before pseudo-element",
   );
   const app = /^html\.is-macos \.app \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
   assert.match(app, /padding-top:\s*32px;/, "sidebar and main start below the strip");
@@ -154,7 +159,11 @@ test("overlay CSS: a 32px real title strip element holds the lights and drags th
   assert.match(strip, /height:\s*32px;/);
   assert.match(strip, /z-index:\s*30;/);
   assert.match(strip, /background-color:\s*var\(--sidebar-fill\);/);
-  assert.match(strip, /-webkit-app-region:\s*drag;/, "the strip is the window drag region");
+  assert.doesNotMatch(
+    shellCss,
+    /-webkit-app-region/,
+    "WKWebView ignores -webkit-app-region; window dragging uses Tauri's data-tauri-drag-region script",
+  );
   assert.doesNotMatch(
     strip,
     /border-bottom/,
@@ -179,13 +188,10 @@ test("overlay CSS: a 32px real title strip element holds the lights and drags th
     /html\.is-macos \.sidebar,\s*html\.is-macos \.main \{\s*height:\s*100%;/,
     "sidebar and main fill the space below the strip",
   );
-  const row = /^html\.is-macos \.logo-row \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
-  assert.match(row, /-webkit-app-region:\s*drag;/);
-  assert.doesNotMatch(row, /padding-left/, "the brand row no longer clears the traffic lights");
-  assert.match(
+  assert.doesNotMatch(
     shellCss,
-    /^html\.is-macos \.logo-row \.sidebar-toggle \{\s*-webkit-app-region:\s*no-drag;/m,
-    "the collapse button must stay clickable inside the drag region",
+    /^html\.is-macos \.logo-row \{/m,
+    "the brand row no longer needs macOS-only CSS drag overrides",
   );
   assert.doesNotMatch(
     shellCss,
@@ -193,29 +199,39 @@ test("overlay CSS: a 32px real title strip element holds the lights and drags th
     "the collapsed rail no longer reserves space for the lights; the strip owns them",
   );
   assert.doesNotMatch(sidebar, /sidebar-drag/);
+  assert.match(
+    sidebar,
+    /import \{ isMacUserAgent \} from "\.\.\/lib\/platform";/,
+    "Sidebar.tsx must share the platform heuristic",
+  );
+  assert.match(
+    sidebar,
+    /<div\s+className="logo-row"\s+data-tauri-drag-region=\{IS_MAC \? "deep" : undefined\}\s*>/,
+    "macOS marks the brand row deep so non-button clicks drag while buttons stay clickable; other platforms get no drag attribute",
+  );
   const appTag = /<div\b[^>]*\bclassName="app"[^>]*>/.exec(appTsx);
   assert.ok(appTag, "App.tsx renders a .app root");
   const appChildren = appTsx.slice(appTag.index + appTag[0].length).trimStart();
   assert.match(
     appChildren,
-    /^<div className="titlebar-strip" aria-hidden="true" \/>\s*<Sidebar\s+page=\{page\}/,
-    "App.tsx renders the decorative strip as the first .app child, directly above Sidebar",
+    /^<div className="titlebar-strip" aria-hidden="true" data-tauri-drag-region="true" \/>\s*<Sidebar\s+page=\{page\}/,
+    "App.tsx renders the decorative strip as the first .app child, directly above Sidebar, as a Tauri drag region",
   );
 });
 
-test("native fullscreen drops the macOS title strip and its offsets", () => {
+test("native fullscreen drops the macOS title strip, its offsets and the main hairline", () => {
   const app =
     /^html\.is-macos\.is-fullscreen \.app \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
   assert.match(app, /padding-top:\s*0;/, "fullscreen reclaims the 32px top band");
   const strip =
     /^html\.is-macos\.is-fullscreen \.titlebar-strip \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
   assert.match(strip, /display:\s*none;/, "open fullscreen hides the empty strip");
-  const logo =
-    /^html\.is-macos\.is-fullscreen \.logo-row \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
+  const main =
+    /^html\.is-macos\.is-fullscreen \.app > \.main \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
   assert.match(
-    logo,
-    /-webkit-app-region:\s*no-drag;/,
-    "there is no window to drag in native fullscreen",
+    main,
+    /border-top:\s*0;/,
+    "the strip's framing hairline disappears with the strip in fullscreen",
   );
 });
 

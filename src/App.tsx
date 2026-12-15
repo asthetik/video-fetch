@@ -166,7 +166,7 @@ function App() {
         inert={settingsModal.open}
         aria-hidden={settingsModal.open || undefined}
       >
-        <div className="titlebar-strip" aria-hidden="true" />
+        <div className="titlebar-strip" aria-hidden="true" data-tauri-drag-region="true" />
         <Sidebar
           page={page}
           collapsed={sidebarCollapsed}

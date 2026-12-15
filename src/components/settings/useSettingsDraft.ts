@@ -18,6 +18,12 @@ const AUTOSAVE_DEBOUNCE_MS = 400;
 // order with the older snapshot winning.
 let settingsWriteTail: Promise<void> = Promise.resolve();
 
+/** Resolves once every queued settings write — including the unmount flush —
+ * has settled. Surfaces mirroring settings read after this. */
+export function whenSettingsWritesSettled(): Promise<void> {
+  return settingsWriteTail;
+}
+
 export interface SettingsDraftController {
   state: LoadState<AppSettings>;
   saveDirNotice: string | null;

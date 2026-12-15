@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   CirclePlus,
   FileText,
@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { BrandMark } from "./BrandMark";
 import { BiliGlyph } from "./BiliGlyph";
+import { isMacUserAgent } from "../lib/platform";
 import type { AppPage, GlobalPage, SourceId } from "./PageTransition";
 import type { SettingsSection } from "./settings/types";
 
@@ -49,10 +50,9 @@ const FOOT_NAV: {
   { id: "about", section: "about", label: "关于", icon: <Info size={17} strokeWidth={1.6} aria-hidden="true" /> },
 ];
 
-const SHORTCUT_LABEL =
-  typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent)
-    ? "⌘N"
-    : "Ctrl+N";
+const IS_MAC =
+  typeof navigator !== "undefined" && isMacUserAgent(navigator.userAgent);
+const SHORTCUT_LABEL = IS_MAC ? "⌘N" : "Ctrl+N";
 
 /** Wide-content fade-out length; the rail layout swaps in at settle, halfway
  * through the 300ms sidebar slide. */
@@ -73,7 +73,7 @@ export function Sidebar({
   // Keep the expanded content mounted and frozen at its expanded width while
   // it fades out; only a settled collapse swaps to the rail layout.
   const [settled, setSettled] = useState(collapsed);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!collapsed) {
       setSettled(false);
       return;
@@ -105,7 +105,8 @@ export function Sidebar({
 
   // Collapsing hides the button that was just pressed: hand focus to the
   // counterpart so keyboard users stay inside the sidebar. The rail toggle
-  // only exists once the collapse settles.
+  // only exists once the collapse settles, and the delayed handoff must not
+  // steal focus the user moved elsewhere during the fade.
   useEffect(() => {
     if (!moveFocusRef.current) {
       return;
@@ -114,8 +115,19 @@ export function Sidebar({
       return;
     }
     moveFocusRef.current = false;
+    const active = document.activeElement;
+    const pressed = collapsed ? collapseBtnRef.current : expandBtnRef.current;
+    const counterpart = collapsed ? expandBtnRef.current : collapseBtnRef.current;
+    if (
+      active &&
+      active !== document.body &&
+      active !== pressed &&
+      active !== counterpart
+    ) {
+      return;
+    }
     const target = collapsed ? expandBtnRef.current : collapseBtnRef.current;
-    target?.focus();
+    target?.focus({ preventScroll: true });
   }, [collapsed, settled]);
 
   function toggle(next: boolean) {
@@ -166,7 +178,10 @@ export function Sidebar({
       className={`sidebar${collapsed ? " collapsed" : ""}`}
     >
       <div className={innerClass}>
-        <div className="logo-row">
+        <div
+          className="logo-row"
+          data-tauri-drag-region={IS_MAC ? "deep" : undefined}
+        >
           <span className="brand">
             <BrandMark className="brand-mark" />
             <span className="brand-name">影取</span>

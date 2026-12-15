@@ -111,6 +111,10 @@ export function useJobFeed(): JobFeed {
         // the live event payload does not carry. Force: a reload started
         // before the terminal write must not overwrite the settled row. One
         // trailing reload covers every child finishing in the same burst.
+        // Invalidate any in-flight reload now: the timer defers reload()'s own
+        // seq bump, so an older response could otherwise land mid-window and
+        // overwrite this patch with a pre-terminal snapshot.
+        requestSeqRef.current += 1;
         if (terminalTimerRef.current === null) {
           terminalTimerRef.current = setTimeout(() => {
             terminalTimerRef.current = null;

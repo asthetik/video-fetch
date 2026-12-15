@@ -10,7 +10,9 @@ import { watchFullscreen } from "./lib/fullscreen";
 import { isMacUserAgent, markPlatformClass } from "./lib/platform";
 import { initThemeSystem, nativeThemeSynced } from "./lib/theme";
 
-markPlatformClass();
+if ("__TAURI_INTERNALS__" in window) {
+  markPlatformClass();
+}
 initActivityLog();
 initThemeSystem();
 void watchOverlayFullscreen();

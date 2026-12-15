@@ -132,7 +132,7 @@ test("sidebar collapse phases the fade, rail swap and 300ms slide", () => {
     /animation:\s*wide-in 200ms/,
     "expanding brings the wide content back with a 200ms fade-in",
   );
-  const fading = cssBlock(css, ".sidebar-inner.fading > *");
+  const fading = cssBlock(css, ".sidebar-inner.fading");
   assert.match(fading, /opacity:\s*0;/);
   assert.match(fading, /transition:\s*opacity 150ms/);
   const rail = cssBlock(css, ".sidebar-inner.rail");
@@ -169,6 +169,17 @@ test("Sidebar swaps to the rail layout at the 150ms fade settle", () => {
   assert.match(sidebar, /"rail-in"/);
   assert.match(sidebar, /"fading"/);
   assert.match(sidebar, /prefers-reduced-motion: reduce/);
+  assert.match(
+    sidebar,
+    /useLayoutEffect\(\(\) => \{[\s\S]{0,120}?if \(!collapsed\) \{[\s\S]{0,120}?setSettled\(false\);/,
+    "the settle timer must run before paint so reduced motion swaps without a clipped expanded frame",
+  );
+  assert.match(
+    sidebar,
+    /window\.setTimeout\(\(\) => setSettled\(true\), COLLAPSE_SETTLE_MS\);/,
+  );
+  assert.match(sidebar, /return \(\) => window\.clearTimeout\(timer\);/);
+  assert.match(sidebar, /const animateRail = useRef\(!collapsed\);/);
 });
 
 test("sidebar paints its fill from --sidebar-fill, not a hardcoded layer", () => {

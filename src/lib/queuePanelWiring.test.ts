@@ -130,7 +130,27 @@ test("done footer is sticky, folded by default, and guarded against zero-byte co
   assert.match(footer, /size != null && Number\.isFinite\(size\) && size > 0/);
   assert.match(footer, /const DONE_RENDER_LIMIT = 100;/, "expanded done rows must be windowed");
   assert.match(footer, /const visible = doneJobs\.slice\(0, limit\);/, "render only the visible window of done rows");
-  assert.match(footer, /\{hidden > 0 && \([\s\S]{0,400}?显示更多（还有 \{hidden\} 条）/, "long done lists must offer a show-more control");
+  assert.match(footer, /\{hidden > 0 && \([\s\S]{0,700}?显示更多（还有 \{hidden\} 条）/, "long done lists must offer a show-more control");
+  assert.match(
+    footer,
+    /if \(limit \+ DONE_RENDER_LIMIT >= doneJobs\.length\) \{\s*focusGroupRef\.current = true;\s*\}\s*setLimit\(\(n\) => n \+ DONE_RENDER_LIMIT\);/,
+    "show-more must widen the window by one render batch and arm the final-batch focus handoff",
+  );
+  assert.match(
+    footer,
+    /if \(doneJobs\.length === 0\) \{\s*setLimit\(DONE_RENDER_LIMIT\);\s*\}/,
+    "clearing the completed rows must reset the render window",
+  );
+  assert.match(
+    footer,
+    /tabIndex=\{-1\}[\s\S]{0,80}?ref=\{groupRef\}/,
+    "the completed-list container must be programmatically focusable",
+  );
+  assert.match(
+    footer,
+    /groupRef\.current\?\.focus\(\{ preventScroll: true \}\)/,
+    "the final show-more batch must hand focus to the list instead of dropping it to body",
+  );
 });
 
 test("group row shows the PBadge, degrades missing bytes, and folds children", () => {

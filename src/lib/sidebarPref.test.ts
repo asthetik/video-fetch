@@ -116,7 +116,22 @@ test("Sidebar exposes aria-expanded and a focus target for both states", () => {
   );
   assert.match(
     sidebar,
-    /const target = collapsed \? expandBtnRef\.current : collapseBtnRef\.current;\s*target\?\.focus\(\);/,
-    "after the state flips focus must move to the now-visible toggle",
+    /if \(collapsed && !settled\) \{\s*return;\s*\}/,
+    "collapse must defer the focus handoff until the rail toggle is mounted",
+  );
+  assert.match(
+    sidebar,
+    /const active = document\.activeElement;[\s\S]{0,420}?active !== pressed[\s\S]{0,200}?active !== counterpart[\s\S]{0,120}?return;/,
+    "a focus move during the 150ms fade must cancel the delayed handoff",
+  );
+  assert.match(
+    sidebar,
+    /const target = collapsed \? expandBtnRef\.current : collapseBtnRef\.current;\s*target\?\.focus\(\{ preventScroll: true \}\);/,
+    "after the state flips focus must move to the now-visible toggle without scrolling the clipped column",
+  );
+  assert.match(
+    sidebar,
+    /\}, \[collapsed, settled\]\);/,
+    "the handoff effect must react to the settle flip as well as the state toggle",
   );
 });

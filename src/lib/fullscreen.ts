@@ -39,7 +39,14 @@ export async function watchFullscreen(
       root.classList?.remove("is-fullscreen");
     }
   };
-  await sync();
+  try {
+    await sync();
+  } catch (error) {
+    if (!onError) {
+      throw error;
+    }
+    onError(error);
+  }
   return win.onResized(() => {
     void sync().catch((error) => onError?.(error));
   });

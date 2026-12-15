@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { formatBytes } from "../../lib/format";
 import type { DownloadJob } from "../../types";
@@ -29,8 +29,24 @@ export function QueueDoneFooter({
   actions,
 }: QueueDoneFooterProps) {
   const [limit, setLimit] = useState(DONE_RENDER_LIMIT);
+  const groupRef = useRef<HTMLDivElement>(null);
+  const focusGroupRef = useRef(false);
   const visible = doneJobs.slice(0, limit);
   const hidden = doneJobs.length - visible.length;
+  useEffect(() => {
+    if (doneJobs.length === 0) {
+      setLimit(DONE_RENDER_LIMIT);
+    }
+  }, [doneJobs.length]);
+  useLayoutEffect(() => {
+    if (!focusGroupRef.current) {
+      return;
+    }
+    focusGroupRef.current = false;
+    if (hidden === 0) {
+      groupRef.current?.focus({ preventScroll: true });
+    }
+  }, [hidden]);
   const totalBytes = doneJobs.reduce((sum, job) => {
     const size = job.file_size;
     return size != null && Number.isFinite(size) && size > 0
@@ -45,6 +61,8 @@ export function QueueDoneFooter({
           id="queue-done-children"
           role="group"
           aria-label="已完成任务"
+          tabIndex={-1}
+          ref={groupRef}
         >
           {visible.map((job) => (
             <QueueItemRow
@@ -59,7 +77,12 @@ export function QueueDoneFooter({
               <button
                 type="button"
                 className="btn btn-outline"
-                onClick={() => setLimit((n) => n + DONE_RENDER_LIMIT)}
+                onClick={() => {
+                  if (limit + DONE_RENDER_LIMIT >= doneJobs.length) {
+                    focusGroupRef.current = true;
+                  }
+                  setLimit((n) => n + DONE_RENDER_LIMIT);
+                }}
               >
                 显示更多（还有 {hidden} 条）
               </button>

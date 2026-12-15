@@ -252,6 +252,10 @@ test("the Home save-dir chip refreshes when the settings modal closes", () => {
     join(import.meta.dirname, "..", "pages", "HomePage.tsx"),
     "utf8",
   );
+  const hook = readFileSync(
+    join(import.meta.dirname, "..", "components", "settings", "useSettingsDraft.ts"),
+    "utf8",
+  );
   assert.match(
     app,
     /setSettingsVersion\(\(n\) => n \+ 1\);/,
@@ -266,5 +270,20 @@ test("the Home save-dir chip refreshes when the settings modal closes", () => {
     home,
     /\}, \[active, settingsVersion\]\);/,
     "the save-dir chip effect must re-read when the modal closes",
+  );
+  assert.match(
+    hook,
+    /export function whenSettingsWritesSettled\(\): Promise<void> \{\s*return settingsWriteTail;\s*\}/,
+    "the write queue must expose a settle promise for setting mirrors",
+  );
+  assert.match(
+    home,
+    /import \{ whenSettingsWritesSettled \} from "\.\.\/components\/settings\/useSettingsDraft";/,
+    "HomePage must import the settings write settle promise",
+  );
+  assert.match(
+    home,
+    /await whenSettingsWritesSettled\(\);[\s\S]{0,160}?api\.getSettings\(\)/,
+    "the chip must wait for the modal's queued flush before reading settings",
   );
 });
