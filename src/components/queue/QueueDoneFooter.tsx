@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { formatBytes } from "../../lib/format";
 import type { DownloadJob } from "../../types";
@@ -33,11 +33,6 @@ export function QueueDoneFooter({
   const focusGroupRef = useRef(false);
   const visible = doneJobs.slice(0, limit);
   const hidden = doneJobs.length - visible.length;
-  useEffect(() => {
-    if (doneJobs.length === 0) {
-      setLimit(DONE_RENDER_LIMIT);
-    }
-  }, [doneJobs.length]);
   useLayoutEffect(() => {
     if (!focusGroupRef.current) {
       return;

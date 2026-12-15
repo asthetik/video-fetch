@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../lib/tauri";
-import { loadJobsFromStore } from "../lib/jobListLoader";
+import { loadJobsFromStore, invalidateJobListLoader } from "../lib/jobListLoader";
 import { toErrorMessage } from "../lib/asyncAction";
 import { createListenerBag } from "../lib/listenerBag";
 import { applyProgressPatch, replaceJob } from "../lib/jobFeedReducer";
@@ -113,8 +113,11 @@ export function useJobFeed(): JobFeed {
         // trailing reload covers every child finishing in the same burst.
         // Invalidate any in-flight reload now: the timer defers reload()'s own
         // seq bump, so an older response could otherwise land mid-window and
-        // overwrite this patch with a pre-terminal snapshot.
+        // overwrite this patch with a pre-terminal snapshot. Also drop the
+        // loader's coalescing slot so a non-forced reload started during the
+        // window cannot attach to that pre-terminal request with a newer seq.
         requestSeqRef.current += 1;
+        invalidateJobListLoader();
         if (terminalTimerRef.current === null) {
           terminalTimerRef.current = setTimeout(() => {
             terminalTimerRef.current = null;

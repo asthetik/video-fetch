@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { loadJobsFromStore, resetJobListLoaderForTests } from "./jobListLoader.ts";
+import {
+  invalidateJobListLoader,
+  loadJobsFromStore,
+  resetJobListLoaderForTests,
+} from "./jobListLoader.ts";
 
 // The queue's listJobs path moved into the shared feed hook.
 const QUEUE = join(import.meta.dirname, "..", "hooks", "useJobFeed.ts");
@@ -65,6 +69,34 @@ test("a forced load bypasses the in-flight slot", async () => {
   assert.equal(counting.calls, 2, "a forced load must issue its own request, not attach to the in-flight snapshot");
   const settled = await coalesced;
   assert.equal(settled.length, 1);
+});
+
+test("invalidating the slot makes new callers bypass the pre-write request", async () => {
+  resetJobListLoaderForTests();
+  const counting = { calls: 0 };
+  let release: () => void = () => {};
+  const slow = loadJobsFromStore(async () => {
+    counting.calls += 1;
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return [{ id: "old" }];
+  });
+  invalidateJobListLoader();
+  const freshPromise = loadJobsFromStore(async () => {
+    counting.calls += 1;
+    return [{ id: "fresh" }];
+  });
+  assert.equal(
+    counting.calls,
+    2,
+    "a non-forced call after invalidation must not attach to the pre-invalidation request",
+  );
+  const fresh = await freshPromise;
+  assert.equal(fresh[0].id, "fresh");
+  release();
+  const old = await slow;
+  assert.equal(old[0].id, "old");
 });
 
 test("a failed load rejects every waiter and frees the slot", async () => {

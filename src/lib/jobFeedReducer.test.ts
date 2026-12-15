@@ -194,8 +194,8 @@ describe("useJobFeed wiring", () => {
     assert.match(hook, /if \(result\.kind === "unknown"\) \{[\s\S]{0,200}?void reload\(\);/);
     assert.match(
       hook,
-      /if \(result\.terminal\) \{[\s\S]{0,700}?requestSeqRef\.current \+= 1;[\s\S]{0,400}?if \(terminalTimerRef\.current === null\) \{[\s\S]{0,120}?terminalTimerRef\.current = setTimeout\(\(\) => \{[\s\S]{0,200}?void reload\(\{ force: true \}\);/,
-      "a terminal patch must invalidate older in-flight reloads and force-reload through one guarded coalescing timer",
+      /if \(result\.terminal\) \{[\s\S]{0,1000}?requestSeqRef\.current \+= 1;[\s\S]{0,160}?invalidateJobListLoader\(\);[\s\S]{0,400}?if \(terminalTimerRef\.current === null\) \{[\s\S]{0,120}?terminalTimerRef\.current = setTimeout\(\(\) => \{[\s\S]{0,200}?void reload\(\{ force: true \}\);/,
+      "a terminal patch must invalidate older in-flight reloads and the loader slot, then force-reload through one guarded coalescing timer",
     );
     assert.match(
       hook,

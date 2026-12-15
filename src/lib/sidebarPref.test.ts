@@ -121,8 +121,8 @@ test("Sidebar exposes aria-expanded and a focus target for both states", () => {
   );
   assert.match(
     sidebar,
-    /const active = document\.activeElement;[\s\S]{0,420}?active !== pressed[\s\S]{0,200}?active !== counterpart[\s\S]{0,120}?return;/,
-    "a focus move during the 150ms fade must cancel the delayed handoff",
+    /if \(\s*active &&\s*active !== document\.body &&\s*active !== pressed &&\s*active !== counterpart\s*\) \{\s*return;\s*\}/,
+    "a focus move during the 150ms fade must cancel the delayed handoff while body/pressed/counterpart still hand off",
   );
   assert.match(
     sidebar,

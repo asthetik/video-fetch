@@ -137,9 +137,9 @@ test("done footer is sticky, folded by default, and guarded against zero-byte co
     "show-more must widen the window by one render batch and arm the final-batch focus handoff",
   );
   assert.match(
-    footer,
-    /if \(doneJobs\.length === 0\) \{\s*setLimit\(DONE_RENDER_LIMIT\);\s*\}/,
-    "clearing the completed rows must reset the render window",
+    panel,
+    /\{doneJobs\.length > 0 && \(\s*<QueueDoneFooter/,
+    "the footer unmounts when the last done job is cleared so its render window resets on remount",
   );
   assert.match(
     footer,
@@ -148,8 +148,8 @@ test("done footer is sticky, folded by default, and guarded against zero-byte co
   );
   assert.match(
     footer,
-    /groupRef\.current\?\.focus\(\{ preventScroll: true \}\)/,
-    "the final show-more batch must hand focus to the list instead of dropping it to body",
+    /useLayoutEffect\(\(\) => \{[\s\S]{0,120}?if \(!focusGroupRef\.current\) \{\s*return;\s*\}[\s\S]{0,80}?focusGroupRef\.current = false;[\s\S]{0,80}?if \(hidden === 0\) \{\s*groupRef\.current\?\.focus\(\{ preventScroll: true \}\);/,
+    "the final show-more batch must hand focus to the list in a layout effect, guarded and one-shot",
   );
 });
 
