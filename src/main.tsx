@@ -6,8 +6,10 @@ import "@fontsource/jetbrains-mono/500.css";
 import App from "./App";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { initActivityLog, logUi } from "./lib/activityLog";
+import { markPlatformClass } from "./lib/platform";
 import { initThemeSystem, nativeThemeSynced } from "./lib/theme";
 
+markPlatformClass();
 initActivityLog();
 initThemeSystem();
 void revealMainWindow();

@@ -124,6 +124,9 @@ export function Sidebar({
       id="app-sidebar"
       className={`sidebar${collapsed ? " collapsed" : ""}`}
     >
+      {/* macOS overlay titlebar: in the collapsed rail the brand row is gone,
+          so this strip under the traffic lights still drags the window. */}
+      <div className="sidebar-drag" aria-hidden="true" />
       <button
         ref={expandBtnRef}
         type="button"

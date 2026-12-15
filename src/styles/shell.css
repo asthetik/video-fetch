@@ -9,6 +9,7 @@
 
 /* ─── sidebar ─── */
 .sidebar {
+  position: relative;
   width: 280px;
   flex: none;
   height: 100vh;
@@ -44,6 +45,23 @@ html[data-theme="dark"] .sidebar {
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+
+/* macOS runs with an overlay titlebar (tauri.macos.conf.json): the webview
+   covers the top of the window, so the traffic lights float over the sidebar
+   header and the header itself drags the window. Other platforms keep the
+   native titlebar and ignore these rules. */
+html.is-macos .logo-row {
+  padding-left: 84px;
+  -webkit-app-region: drag;
+}
+
+html.is-macos .logo-row .sidebar-toggle {
+  -webkit-app-region: no-drag;
+}
+
+.sidebar-drag {
+  display: none;
 }
 
 .brand {
@@ -212,6 +230,23 @@ html[data-theme="dark"] .sidebar {
 
 .sidebar.collapsed .rail-expand {
   display: flex;
+}
+
+/* Overlay titlebar, collapsed rail: the brand row is hidden, so a top strip
+   under the traffic lights stays as the drag handle and the rail's controls
+   start below the lights. */
+html.is-macos .sidebar.collapsed {
+  padding-top: 46px;
+}
+
+html.is-macos .sidebar.collapsed .sidebar-drag {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 46px;
+  -webkit-app-region: drag;
 }
 
 .sidebar.collapsed .new-task-row {
