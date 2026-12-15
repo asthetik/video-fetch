@@ -126,7 +126,7 @@ test("sidebar collapse phases the fade, rail swap and 300ms slide", () => {
     /width:\s*180px;/,
     "expanded content holds its expanded width while it fades inside the sliding column",
   );
-  assert.match(inner, /padding:\s*6px 8px;/);
+  assert.match(inner, /padding:\s*0 8px 6px;/);
   assert.match(
     cssBlock(css, ".sidebar-inner:not(.rail) > *"),
     /animation:\s*wide-in 200ms/,
@@ -137,7 +137,7 @@ test("sidebar collapse phases the fade, rail swap and 300ms slide", () => {
   assert.match(fading, /transition:\s*opacity 150ms/);
   const rail = cssBlock(css, ".sidebar-inner.rail");
   assert.match(rail, /width:\s*56px;/);
-  assert.match(rail, /padding:\s*6px 10px 6px;/);
+  assert.match(rail, /padding:\s*0 10px 6px;/);
   assert.match(
     cssBlock(css, ".sidebar-inner.rail-in > *"),
     /animation:\s*rail-in 150ms/,
@@ -149,8 +149,8 @@ test("sidebar collapse phases the fade, rail swap and 300ms slide", () => {
   for (const key of ["wide-in", "rail-in", "rail-fade-in"]) {
     assert.ok(css.includes(`@keyframes ${key}`), `missing @keyframes ${key}`);
   }
-  // Vertical anchors mirror the expanded layout: new-task centre 78, first nav
-  // centre 128, footer bottom-pinned with the same 6px foot.
+  // Vertical anchors mirror the expanded layout: new-task centre 72, first nav
+  // centre 122, footer bottom-pinned with the same 6px foot.
   assert.match(
     cssBlock(css, ".sidebar-inner.rail .new-task-row"),
     /margin:\s*-2px 0 14px;/,
