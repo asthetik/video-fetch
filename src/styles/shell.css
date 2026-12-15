@@ -56,7 +56,9 @@ html[data-theme="dark"] .sidebar {
    apply. The settings overlay (z-index 1000) covers the strip while the
    modal is open, so the window is not draggable then — accepted. The
    hairline sits on .main's top edge, not the strip's bottom, so it never
-   cuts the sidebar wash that continues below the strip. */
+   cuts the sidebar wash that continues below the strip. Native fullscreen
+   hides the traffic lights, so html.is-macos.is-fullscreen removes the top
+   offset, hides the strip and stops the brand row from dragging. */
 html.is-macos .app {
   padding-top: 32px;
   box-sizing: border-box;
@@ -105,6 +107,18 @@ html.is-macos .logo-row {
 }
 
 html.is-macos .logo-row .sidebar-toggle {
+  -webkit-app-region: no-drag;
+}
+
+html.is-macos.is-fullscreen .app {
+  padding-top: 0;
+}
+
+html.is-macos.is-fullscreen .titlebar-strip {
+  display: none;
+}
+
+html.is-macos.is-fullscreen .logo-row {
   -webkit-app-region: no-drag;
 }
 

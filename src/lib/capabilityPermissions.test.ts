@@ -57,6 +57,11 @@ function loadCapabilities(): CapabilityFile[] {
     );
 }
 
+/** Window event subscription helpers forward to core:event listen/unlisten and
+ * are not ACL-gated window commands, so no allow-* permission exists for them.
+ * `onResized` mirrors TauriEvent.WINDOW_RESIZED, granted by core:default. */
+const UNGATED_WINDOW_METHODS = new Set(["onResized"]);
+
 /** `getCurrentWindow().method(` on one line, called directly on the literal. */
 const DIRECT_CALL = /getCurrentWindow\(\)\s*\.\s*([A-Za-z]+)\s*\(/g;
 
@@ -151,6 +156,7 @@ test("the capability grants a permission for every window method the frontend ca
   );
 
   for (const [method, where] of calls) {
+    if (UNGATED_WINDOW_METHODS.has(method)) continue;
     const permission = permissionFor(method);
     assert.ok(
       granted.has(permission),

@@ -90,7 +90,10 @@ test("the platform class is only added for macOS webviews", () => {
 });
 
 test("main.tsx marks the platform before the first render", () => {
-  assert.match(mainTsx, /import \{ markPlatformClass \} from "\.\/lib\/platform";/);
+  assert.match(
+    mainTsx,
+    /import \{[^}]*\bmarkPlatformClass\b[^}]*\} from "\.\/lib\/platform";/,
+  );
   const callAt = mainTsx.indexOf("markPlatformClass();");
   assert.ok(callAt > 0, "main.tsx must call markPlatformClass()");
   assert.ok(
@@ -197,5 +200,45 @@ test("overlay CSS: a 32px real title strip element holds the lights and drags th
     appChildren,
     /^<div className="titlebar-strip" aria-hidden="true" \/>\s*<Sidebar\s+page=\{page\}/,
     "App.tsx renders the decorative strip as the first .app child, directly above Sidebar",
+  );
+});
+
+test("native fullscreen drops the macOS title strip and its offsets", () => {
+  const app =
+    /^html\.is-macos\.is-fullscreen \.app \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
+  assert.match(app, /padding-top:\s*0;/, "fullscreen reclaims the 32px top band");
+  const strip =
+    /^html\.is-macos\.is-fullscreen \.titlebar-strip \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
+  assert.match(strip, /display:\s*none;/, "open fullscreen hides the empty strip");
+  const logo =
+    /^html\.is-macos\.is-fullscreen \.logo-row \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
+  assert.match(
+    logo,
+    /-webkit-app-region:\s*no-drag;/,
+    "there is no window to drag in native fullscreen",
+  );
+});
+
+test("main.tsx starts the fullscreen watcher only on macOS Tauri windows", () => {
+  assert.match(mainTsx, /import \{ watchFullscreen \} from "\.\/lib\/fullscreen";/);
+  const watcher =
+    /async function watchOverlayFullscreen\(\): Promise<void> \{([\s\S]*?)\n\}/.exec(
+      mainTsx,
+    )?.[1] ?? "";
+  assert.ok(watcher, "main.tsx must keep watchOverlayFullscreen");
+  assert.match(watcher, /"__TAURI_INTERNALS__" in window/);
+  assert.match(watcher, /!isMacUserAgent\(navigator\.userAgent\)/);
+  assert.match(
+    watcher,
+    /isFullscreen: \(\) => getCurrentWindow\(\)\.isFullscreen\(\)/,
+    "isFullscreen must stay a direct getCurrentWindow call so the capability scan sees it",
+  );
+  assert.match(
+    watcher,
+    /onResized: \(handler\) => getCurrentWindow\(\)\.onResized\(handler\)/,
+  );
+  assert.ok(
+    mainTsx.indexOf("watchOverlayFullscreen();") > 0,
+    "the watcher must be started at module load",
   );
 });
