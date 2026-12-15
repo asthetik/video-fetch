@@ -124,14 +124,15 @@ html.is-macos .logo-row .sidebar-toggle {
   letter-spacing: 0.04em;
 }
 
-/* New-download bar: deepseek-harness's newSession look — 38px elevated
-   hairline button (r-md radius, glass fill) spanning the sidebar content with
-   a centered circle-plus icon + label; the shortcut hint shows on
-   hover/focus. */
+/* New-download bar: deepseek-harness's newSession look scaled to our 200px
+   sidebar — a compact 32px hairline button (r-md radius, glass fill) with a
+   centered circle-plus icon + 13px label; the harness gap (~18px: 6 + 4 + 8
+   between newSessionRow and its first nav row) separates it from the nav, and
+   the shortcut hint shows on hover/focus. */
 .new-task-row {
   flex: none;
   display: flex;
-  margin: 0 4px 6px;
+  margin: 0 4px 16px;
 }
 
 .new-task {
@@ -141,15 +142,15 @@ html.is-macos .logo-row .sidebar-toggle {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 38px;
-  padding: 8px 12px;
+  height: 32px;
+  padding: 0 10px;
   border: none;
   border-radius: var(--r-md);
   background: var(--glass-fill);
   box-shadow: inset 0 0 0 0.5px var(--border-l3);
   color: var(--ink);
-  font-size: 14px;
-  line-height: 22px;
+  font-size: 13px;
+  line-height: 20px;
   font-weight: 500;
   cursor: pointer;
   transition: background-color var(--micro-ms) var(--ease);

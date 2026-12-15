@@ -165,7 +165,7 @@ export function Sidebar({
           title="新建下载"
           onClick={onNewDownload}
         >
-          <CirclePlus size={18} strokeWidth={1.6} aria-hidden="true" />
+          <CirclePlus size={14} strokeWidth={1.6} aria-hidden="true" />
           <span>新建下载</span>
           <span className="new-task-shortcut" aria-hidden="true">
             {SHORTCUT_LABEL}
