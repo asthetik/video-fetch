@@ -1,10 +1,10 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import {
+  CirclePlus,
   FileText,
   History,
   Info,
   PanelLeft,
-  Plus,
   Settings2,
 } from "lucide-react";
 import { BrandMark } from "./BrandMark";
@@ -165,7 +165,7 @@ export function Sidebar({
           title="新建下载"
           onClick={onNewDownload}
         >
-          <Plus size={17} strokeWidth={1.6} aria-hidden="true" />
+          <CirclePlus size={18} strokeWidth={1.6} aria-hidden="true" />
           <span>新建下载</span>
           <span className="new-task-shortcut" aria-hidden="true">
             {SHORTCUT_LABEL}

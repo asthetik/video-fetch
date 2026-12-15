@@ -124,14 +124,14 @@ html.is-macos .logo-row .sidebar-toggle {
   letter-spacing: 0.04em;
 }
 
-/* New-download bar: rides the same row geometry as .nav-item (min-height 32,
-   5px 9px padding, r-md radius, left-aligned 17px icon row) so it lines up
-   with the nav rows pixel-for-pixel; the 0.5px hairline + glass fill set it
-   apart as the primary action, and the shortcut hint shows on hover/focus. */
+/* New-download bar: deepseek-harness's newSession look — 38px elevated
+   hairline button (r-md radius, glass fill) spanning the sidebar content with
+   a centered circle-plus icon + label; the shortcut hint shows on
+   hover/focus. */
 .new-task-row {
   flex: none;
   display: flex;
-  margin: 0 0 6px;
+  margin: 0 4px 6px;
 }
 
 .new-task {
@@ -139,10 +139,10 @@ html.is-macos .logo-row .sidebar-toggle {
   flex: 1;
   display: flex;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: center;
   gap: 6px;
-  min-height: 32px;
-  padding: 5px 9px;
+  height: 38px;
+  padding: 8px 12px;
   border: none;
   border-radius: var(--r-md);
   background: var(--glass-fill);
@@ -150,9 +150,7 @@ html.is-macos .logo-row .sidebar-toggle {
   color: var(--ink);
   font-size: 14px;
   line-height: 22px;
-  font-weight: 400;
-  text-align: left;
-  background-clip: padding-box;
+  font-weight: 500;
   cursor: pointer;
   transition: background-color var(--micro-ms) var(--ease);
 }
@@ -167,7 +165,7 @@ html.is-macos .logo-row .sidebar-toggle {
 
 .new-task-shortcut {
   position: absolute;
-  right: 9px;
+  right: 10px;
   top: 50%;
   transform: translateY(-50%);
   opacity: 0;
