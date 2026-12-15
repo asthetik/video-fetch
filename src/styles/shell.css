@@ -586,15 +586,14 @@ html.is-macos.is-fullscreen .logo-row {
   color: var(--ink-3);
 }
 
-/* Composer card: 28px radius, soft elevation stroke + shadow. */
+/* Composer card: 16px radius, soft elevation stroke + shadow. */
 .composer {
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 12px;
   padding-top: 8px;
   background: var(--surface);
-  border-radius: var(--r-panel);
+  border-radius: var(--r-lg);
   box-shadow: var(--elev-soft);
   transition: box-shadow var(--micro-ms) var(--ease);
 }
@@ -604,10 +603,10 @@ html.is-macos.is-fullscreen .logo-row {
 }
 
 .composer-input {
-  min-height: 52px;
-  padding: 4px 12px 0 14px;
+  min-height: 32px;
+  padding: 0 12px 0 14px;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
 }
 
 .composer-input input {
@@ -633,7 +632,7 @@ html.is-macos.is-fullscreen .logo-row {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 4px 8px 8px;
+  padding: 0 8px 6px;
   min-width: 0;
 }
 
