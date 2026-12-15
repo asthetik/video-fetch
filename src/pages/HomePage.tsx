@@ -17,7 +17,6 @@ import {
 import { createListenerBag } from "../lib/listenerBag";
 import { claimSurvivesDiscard } from "../lib/resolveClaim";
 import { AuthChip } from "../components/AuthChip";
-import { BiliGlyph } from "../components/BiliGlyph";
 import { DownloadQueue } from "../components/DownloadQueue";
 import { SpaceListView } from "../components/SpaceListView";
 import { UrlBar } from "../components/UrlBar";
@@ -357,10 +356,6 @@ export function HomePage({
       <AuthChip />
       <div className="stack">
         <div className="hero-group">
-          <h1 className="headline">
-            <BiliGlyph className="headline-glyph" />
-            <span>下载哔哩哔哩视频</span>
-          </h1>
           <div className="workspace-row">
             <button
               type="button"

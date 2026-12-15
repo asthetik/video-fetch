@@ -507,7 +507,7 @@ html.is-macos.is-fullscreen .logo-row {
   opacity: 1;
 }
 
-/* ─── source page hero + composer ─── */
+/* ─── source page stack + composer ─── */
 .stack {
   margin: auto 0;
   width: 100%;
@@ -520,25 +520,6 @@ html.is-macos.is-fullscreen .logo-row {
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-
-.headline {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  margin: 0;
-  font-size: 26px;
-  line-height: 32px;
-  font-weight: 500;
-  color: var(--ink);
-  letter-spacing: 0;
-}
-
-.headline-glyph {
-  width: 30px;
-  height: 30px;
-  flex: none;
 }
 
 .workspace-row {
@@ -607,6 +588,13 @@ html.is-macos.is-fullscreen .logo-row {
   padding: 0 12px 0 14px;
   display: flex;
   align-items: center;
+  gap: 8px;
+}
+
+.composer-glyph {
+  width: 18px;
+  height: 18px;
+  flex: none;
 }
 
 .composer-input input {
