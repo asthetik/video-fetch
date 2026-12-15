@@ -136,13 +136,13 @@ test("a non-debounced patch flushes immediately and clears pending work", () => 
 test("closing the modal flushes a pending debounced save with an error toast", () => {
   assert.match(
     hook,
-    /return \(\) => \{[\s\S]*?pendingSettingsRef\.current[\s\S]*?api\.saveSettings\(pending\)/,
-    "unmount must flush the pending settings write",
+    /return \(\) => \{[\s\S]*?pendingSettingsRef\.current[\s\S]*?settingsWriteTail\.then\(\(\) => api\.saveSettings\(pending\)\)/,
+    "unmount must flush the pending settings write behind queued persists",
   );
   assert.match(
     hook,
-    /api\.saveSettings\(pending\)\s*\.catch\(\s*\(err\)\s*=>\s*\{[\s\S]*?toast\.error\(/,
-    "the flush's failure must surface in a toast",
+    /const flush = settingsWriteTail\.then\(\(\) => api\.saveSettings\(pending\)\);\s*settingsWriteTail = flush\.catch\(\(err\) => \{[\s\S]*?toast\.error\(/,
+    "the flush must queue behind the tail (never race an earlier persist) and surface its failure in a toast",
   );
 });
 
@@ -159,7 +159,7 @@ test("settings writes are chained and a stale load cannot overwrite a newer draf
   );
   assert.match(
     hook,
-    /settingsWriteTail = settingsWriteTail\.then\(\(\) => flush\);/,
+    /settingsWriteTail = flush\.catch\(\(err\) => \{/,
     "the unmount flush must join the same tail the next load awaits",
   );
   assert.match(
@@ -240,5 +240,31 @@ test("changing section resets the options scroll position", () => {
     modal,
     /onSectionChange\(entry\.id\);\s*if \(optionsRef\.current\) \{\s*optionsRef\.current\.scrollTop = 0;\s*\}/,
     "switching tabs must return the shared scroll container to the top",
+  );
+});
+
+test("the Home save-dir chip refreshes when the settings modal closes", () => {
+  const app = readFileSync(
+    join(import.meta.dirname, "..", "App.tsx"),
+    "utf8",
+  );
+  const home = readFileSync(
+    join(import.meta.dirname, "..", "pages", "HomePage.tsx"),
+    "utf8",
+  );
+  assert.match(
+    app,
+    /setSettingsVersion\(\(n\) => n \+ 1\);/,
+    "closing the modal must bump the settings version surfaces mirror",
+  );
+  assert.match(
+    app,
+    /settingsVersion=\{settingsVersion\}/,
+    "HomePage must receive the settings version",
+  );
+  assert.match(
+    home,
+    /\}, \[active, settingsVersion\]\);/,
+    "the save-dir chip effect must re-read when the modal closes",
   );
 });

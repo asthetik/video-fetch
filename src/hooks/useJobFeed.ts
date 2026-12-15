@@ -8,6 +8,9 @@ import { applyProgressPatch, replaceJob } from "../lib/jobFeedReducer";
 import type { DownloadProgressPayload } from "../lib/downloadProgress";
 import type { DownloadJob } from "../types";
 
+/** Trailing wait before a terminal patch triggers its forced reload. */
+const TERMINAL_RELOAD_MS = 200;
+
 export interface JobFeed {
   /** Backend-order snapshot; sorting and grouping are derived by the consumer. */
   jobs: DownloadJob[];
@@ -39,6 +42,8 @@ export function useJobFeed(): JobFeed {
   // Generation of the newest reload: a slow non-forced response that settles
   // after a forced reload must not overwrite the fresher snapshot or error.
   const requestSeqRef = useRef(0);
+  // Trailing timer that coalesces a finishing batch's terminal reloads.
+  const terminalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const reload = useCallback(async (options: { force?: boolean } = {}) => {
     const seq = ++requestSeqRef.current;
@@ -104,8 +109,14 @@ export function useJobFeed(): JobFeed {
       if (result.terminal) {
         // Terminal rows pick up persisted metadata (output_path, file_size)
         // the live event payload does not carry. Force: a reload started
-        // before the terminal write must not overwrite the settled row.
-        void reload({ force: true });
+        // before the terminal write must not overwrite the settled row. One
+        // trailing reload covers every child finishing in the same burst.
+        if (terminalTimerRef.current === null) {
+          terminalTimerRef.current = setTimeout(() => {
+            terminalTimerRef.current = null;
+            void reload({ force: true });
+          }, TERMINAL_RELOAD_MS);
+        }
       }
     }).then(listeners.track);
 
@@ -117,6 +128,10 @@ export function useJobFeed(): JobFeed {
     }).then(listeners.track);
 
     return () => {
+      if (terminalTimerRef.current !== null) {
+        clearTimeout(terminalTimerRef.current);
+        terminalTimerRef.current = null;
+      }
       listeners.dispose();
     };
   }, [reload]);

@@ -87,6 +87,22 @@ test("sidebar width switches 280 ↔ 56 and narrows to 236 under 960px", () => {
   );
 });
 
+test("sidebar paints its fill from --sidebar-fill, not a hardcoded layer", () => {
+  const block = cssBlock(css, ".sidebar");
+  assert.match(block, /background-color:\s*var\(--sidebar-fill\);/);
+  assert.doesNotMatch(
+    block,
+    /#f9fafb|#1b1b1c/i,
+    "the sidebar fill must come from the token the contrast guard checks",
+  );
+  const dark = cssBlock(css, 'html[data-theme="dark"] .sidebar');
+  assert.doesNotMatch(
+    dark,
+    /background-color\s*:/,
+    "the dark override may only adjust the tint gradient, not the fill token",
+  );
+});
+
 test("the global logs page fills the viewport without collapsing the scrolling pages", () => {
   const block = cssBlock(css, ".page.global > .logs-page");
   assert.match(block, /flex:\s*1;/);

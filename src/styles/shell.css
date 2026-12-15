@@ -17,23 +17,17 @@
   padding: 6px 8px;
   transition: width 0.18s var(--ease), padding 0.18s var(--ease);
   background-color: var(--sidebar-fill);
-  background-image:
-    linear-gradient(
-      to bottom,
-      rgb(122 155 240 / 0.1),
-      rgb(122 155 240 / 0) 35%,
-      rgb(143 137 184 / 0) 68%,
-      rgb(143 137 184 / 0.09)
-    ),
-    linear-gradient(
-      color-mix(in srgb, color-mix(in srgb, #f9fafb 97%, rgb(122 155 240)) 40%, #ffffff),
-      color-mix(in srgb, color-mix(in srgb, #f9fafb 97%, rgb(122 155 240)) 40%, #ffffff)
-    );
+  background-image: linear-gradient(
+    to bottom,
+    rgb(122 155 240 / 0.1),
+    rgb(122 155 240 / 0) 35%,
+    rgb(143 137 184 / 0) 68%,
+    rgb(143 137 184 / 0.09)
+  );
   border-right: 0.5px solid var(--border-l3);
 }
 
 html[data-theme="dark"] .sidebar {
-  background-color: #1b1b1c;
   background-image: linear-gradient(
     to bottom,
     rgb(122 155 240 / 0.08),
@@ -384,7 +378,7 @@ html[data-theme="dark"] .sidebar {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--ink-caption);
+  background: var(--ink-3);
   flex: none;
 }
 

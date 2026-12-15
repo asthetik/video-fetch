@@ -46,7 +46,7 @@ test("the progress listener registers through the bag", () => {
 test("the effect cleanup disposes the bag", () => {
   assert.match(
     src,
-    /return \(\) => \{\s*listeners\.dispose\(\);\s*\};/,
+    /return \(\) => \{[\s\S]{0,200}?listeners\.dispose\(\);\s*\};/,
     "cleanup must dispose the bag so late unlistens are called immediately",
   );
 });

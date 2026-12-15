@@ -192,7 +192,16 @@ describe("useJobFeed wiring", () => {
 
   it("reloads on an unknown id and force-reloads on a terminal patch", () => {
     assert.match(hook, /if \(result\.kind === "unknown"\) \{[\s\S]{0,200}?void reload\(\);/);
-    assert.match(hook, /if \(result\.terminal\) \{[\s\S]{0,360}?void reload\(\{ force: true \}\);/);
+    assert.match(
+      hook,
+      /if \(result\.terminal\) \{[\s\S]{0,520}?terminalTimerRef\.current = setTimeout\(\(\) => \{[\s\S]{0,200}?void reload\(\{ force: true \}\);/,
+      "a terminal patch must force-reload through the coalescing timer",
+    );
+    assert.match(
+      hook,
+      /clearTimeout\(terminalTimerRef\.current\);/,
+      "the coalescing timer must be cleared when the feed unmounts",
+    );
   });
 
   it("drops a stale reload response once a newer reload started", () => {

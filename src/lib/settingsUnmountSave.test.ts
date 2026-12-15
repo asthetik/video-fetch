@@ -21,8 +21,8 @@ const src = readFileSync(SETTINGS, "utf8");
 test("the unmount flush reports a failed save instead of swallowing it", () => {
   assert.match(
     src,
-    /api\.saveSettings\(pending\)\s*\.catch\(\s*\(err\)\s*=>\s*\{[\s\S]*?toast\.error\(/,
-    "the unmount flush's catch must toast the failure (it cannot setState)",
+    /settingsWriteTail\.then\(\(\) => api\.saveSettings\(pending\)\);\s*settingsWriteTail = flush\.catch\(\(err\) => \{[\s\S]*?toast\.error\(/,
+    "the unmount flush must queue behind the write tail and toast a failure (it cannot setState)",
   );
 });
 

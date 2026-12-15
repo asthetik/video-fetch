@@ -1,7 +1,11 @@
+import { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { formatBytes } from "../../lib/format";
 import type { DownloadJob } from "../../types";
 import { QueueItemRow, type QueueRowActions } from "./QueueItemRow";
+
+/** Done rows rendered per batch before the "显示更多" button. */
+const DONE_RENDER_LIMIT = 100;
 
 interface QueueDoneFooterProps {
   doneJobs: DownloadJob[];
@@ -14,7 +18,7 @@ interface QueueDoneFooterProps {
 
 /**
  * Sticky bottom of the queue panel: completed count and known total size,
- * a toggle that expands the completed rows, and "清空已完成".
+ * a toggle that expands the completed rows (windowed), and "清空已完成".
  */
 export function QueueDoneFooter({
   doneJobs,
@@ -24,6 +28,9 @@ export function QueueDoneFooter({
   busy,
   actions,
 }: QueueDoneFooterProps) {
+  const [limit, setLimit] = useState(DONE_RENDER_LIMIT);
+  const visible = doneJobs.slice(0, limit);
+  const hidden = doneJobs.length - visible.length;
   const totalBytes = doneJobs.reduce((sum, job) => {
     const size = job.file_size;
     return size != null && Number.isFinite(size) && size > 0
@@ -39,7 +46,7 @@ export function QueueDoneFooter({
           role="group"
           aria-label="已完成任务"
         >
-          {doneJobs.map((job) => (
+          {visible.map((job) => (
             <QueueItemRow
               key={job.id}
               job={job}
@@ -47,6 +54,17 @@ export function QueueDoneFooter({
               busy={busy}
             />
           ))}
+          {hidden > 0 && (
+            <div className="done-more">
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => setLimit((n) => n + DONE_RENDER_LIMIT)}
+              >
+                显示更多（还有 {hidden} 条）
+              </button>
+            </div>
+          )}
         </div>
       )}
       <div className="done-summary">

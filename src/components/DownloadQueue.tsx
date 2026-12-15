@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, History as HistoryIcon } from "lucide-react";
 import { toast } from "sonner";
+import { logUi } from "../lib/activityLog";
 import { toErrorMessage, withToast } from "../lib/asyncAction";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
@@ -298,8 +299,13 @@ export function DownloadQueue({
           } else {
             failed += 1;
           }
-        } catch {
+        } catch (err) {
           failed += 1;
+          logUi(
+            "queue",
+            `分组操作失败（${op}）：${job.title}：${toErrorMessage(err)}`,
+            "warn",
+          );
         }
       }
       const summary = `成功 ${ok} 项，失败 ${failed} 项`;

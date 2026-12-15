@@ -35,6 +35,8 @@ interface HomePageProps {
   onOpenSettings: (opener: HTMLElement) => void;
   /** Bumped by the sidebar's 新建下载 and ⌘N: reset the composer in place. */
   newDownloadSignal: number;
+  /** Bumped when the settings modal closes: re-read settings the modal saved. */
+  settingsVersion: number;
   active?: boolean;
 }
 
@@ -44,6 +46,7 @@ export function HomePage({
   onOpenHistory,
   onOpenSettings,
   newDownloadSignal,
+  settingsVersion,
   active = true,
 }: HomePageProps) {
   const [url, setUrl] = useState("");
@@ -197,8 +200,8 @@ export function HomePage({
   }, []);
 
   // The workspace chip mirrors the configured save directory; refresh each
-  // time the source page becomes active so a change made in settings shows
-  // up on return.
+  // time the source page becomes active or the settings modal closes, so a
+  // change made in settings shows up on return.
   useEffect(() => {
     if (!active) {
       return;
@@ -217,7 +220,7 @@ export function HomePage({
     return () => {
       cancelled = true;
     };
-  }, [active]);
+  }, [active, settingsVersion]);
 
   // 新建下载 / ⌘N: drop the composer contents and result without touching
   // the queue. The URL bar's gate resets too, so re-pasting the same link

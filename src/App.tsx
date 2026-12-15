@@ -39,8 +39,12 @@ function App() {
     },
     [],
   );
+  const [settingsVersion, setSettingsVersion] = useState(0);
   const closeSettings = useCallback(() => {
     setSettingsModal((prev) => ({ ...prev, open: false }));
+    // Surfaces mirror settings outside the draft (the Home save-dir chip):
+    // bump a version on close so they re-read what the modal saved.
+    setSettingsVersion((n) => n + 1);
   }, []);
   const handleSettingsSection = useCallback((section: SettingsSection) => {
     setSettingsModal((prev) => (prev.open ? { ...prev, section } : prev));
@@ -182,6 +186,7 @@ function App() {
                   onOpenHistory={() => setPage("history")}
                   onOpenSettings={(opener) => openSettings("download", opener)}
                   newDownloadSignal={newDownloadSignal}
+                  settingsVersion={settingsVersion}
                   active={active}
                 />
               ),

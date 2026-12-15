@@ -178,6 +178,7 @@ const CHECKS: Array<[string, string, string, number]> = [
   ["switch thumb on switch-off", "--switch-thumb", "--switch-off", INDICATOR_MIN],
   ["danger icon on surface", "--danger", "--surface", INDICATOR_MIN],
   ["ink-3 icon on surface", "--ink-3", "--surface", INDICATOR_MIN],
+  ["ink-3 auth dot on surface-2", "--ink-3", "--surface-2", INDICATOR_MIN],
 ];
 
 /**
@@ -257,6 +258,8 @@ const CONSUMER_RULES: Array<[string, string, string[]]> = [
   [componentsCss, ".auth-label.error", ["color: var(--danger-ink)"]],
   // Loading is its own chip state, not the logged-out "muted": the chip
   // trades the filled dot for a hollow dashed ring plus a dashed border.
+  // The logged-out dot sits on the chip's own surface-2 fill (ink-3 clears 3:1).
+  [shellCss, ".auth-chip-dot", ["background: var(--ink-3)"]],
   [shellCss, ".auth-chip.loading", ["border: 1px dashed var(--ink-3)"]],
   [shellCss, ".auth-chip.loading .auth-chip-dot", ["background: transparent", "border: 1px dashed var(--ink-3)"]],
   // The ring's CHECKS row above is only honest while the disabled fade is off.

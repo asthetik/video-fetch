@@ -116,12 +116,14 @@ export function useSettingsDraft(): SettingsDraftController {
       const pending = pendingSettingsRef.current;
       if (pending) {
         pendingSettingsRef.current = null;
-        const flush = api.saveSettings(pending).catch((err) => {
+        // Queue the flush behind any persist still in the tail: firing it
+        // eagerly could let an older write land after it and win.
+        const flush = settingsWriteTail.then(() => api.saveSettings(pending));
+        settingsWriteTail = flush.catch((err) => {
           // Unmount: cannot setState, but the toast is app-global and the
           // user must know the last change did not persist.
           toast.error(`无法保存设置：${toErrorMessage(err)}`);
         });
-        settingsWriteTail = settingsWriteTail.then(() => flush);
       }
     };
   }, []);
