@@ -7,10 +7,11 @@ import { isMacUserAgent, markPlatformClass } from "./platform.ts";
 // macOS 26+ defers the native title bar recomposite after an NSWindow
 // appearance change, so a theme switch left the native title bar stale until
 // the next full content commit. macOS therefore runs with the overlay title
-// bar (cc-switch's pattern): the webview paints the whole window, including
-// the strip under the traffic lights, so light/dark switching is pure CSS.
-// These pins keep the macOS window config, the html.is-macos rules and the
-// drag region aligned.
+// bar and a real 32px strip element at the top holding the native traffic
+// lights — deepseek-harness's topStrip pattern, spanning the window instead
+// of the sidebar column so the collapsed rail never slides under the lights
+// and the strip stays pure CSS on every theme switch. These pins keep the
+// macOS window config, the html.is-macos rules and the drag region aligned.
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const base = JSON.parse(
@@ -19,31 +20,57 @@ const base = JSON.parse(
 const mac = JSON.parse(
   readFileSync(join(ROOT, "src-tauri", "tauri.macos.conf.json"), "utf8"),
 );
-const shellCss = readFileSync(
-  join(ROOT, "src", "styles", "shell.css"),
-  "utf8",
+// Comments stripped so a commented-out duplicate (CSS or JSX) can never
+// satisfy a source pin.
+const stripComments = (source: string): string =>
+  source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^\s*\/\/.*$/gm, "");
+const shellCss = stripComments(
+  readFileSync(join(ROOT, "src", "styles", "shell.css"), "utf8"),
 );
-const sidebar = readFileSync(
-  join(ROOT, "src", "components", "Sidebar.tsx"),
-  "utf8",
+const sidebar = stripComments(
+  readFileSync(join(ROOT, "src", "components", "Sidebar.tsx"), "utf8"),
 );
-const mainTsx = readFileSync(join(ROOT, "src", "main.tsx"), "utf8");
+const mainTsx = stripComments(
+  readFileSync(join(ROOT, "src", "main.tsx"), "utf8"),
+);
+const appTsx = stripComments(
+  readFileSync(join(ROOT, "src", "App.tsx"), "utf8"),
+);
 
-test("macOS window uses the overlay titlebar and mirrors the shared window fields", () => {
-  const baseWin = base.app.windows[0];
-  const macWin = mac.app.windows[0];
+test("macOS window uses the overlay titlebar and mirrors every shared window field", () => {
+  const baseWin: Record<string, unknown> = {
+    label: "main",
+    ...base.app.windows[0],
+  };
+  const macWin: Record<string, unknown> = {
+    label: "main",
+    ...mac.app.windows[0],
+  };
   assert.equal(mac.app.windows.length, 1, "the macos config replaces the whole windows array");
   assert.equal(macWin.titleBarStyle, "Overlay");
   assert.equal(macWin.hiddenTitle, true, "the window title text must not draw over the webview");
-  assert.deepEqual(macWin.trafficLightPosition, { x: 18, y: 36 });
-  assert.equal(macWin.label ?? "main", baseWin.label ?? "main", "the capability matches the main label");
-  for (const key of ["title", "width", "height", "resizable", "visible"]) {
-    assert.deepEqual(
-      macWin[key],
-      baseWin[key],
-      `tauri.macos.conf.json drifts from tauri.conf.json on ${key}: a JSON merge patch replaces the windows array, so both must carry the same ${key}`,
-    );
+  assert.deepEqual(
+    macWin.trafficLightPosition,
+    { x: 16, y: 18 },
+    "harness's macOS traffic-light position (centred in the 32px strip)",
+  );
+  assert.equal(macWin.label, baseWin.label, "the capability matches the main label");
+  const macOnly = ["titleBarStyle", "hiddenTitle", "trafficLightPosition"];
+  assert.deepEqual(
+    Object.keys(macWin).sort(),
+    [...new Set([...Object.keys(baseWin), ...macOnly])].sort(),
+    "the macOS window must declare the base fields plus exactly its titlebar keys",
+  );
+  for (const key of macOnly) {
+    delete macWin[key];
   }
+  assert.deepEqual(
+    macWin,
+    baseWin,
+    "a JSON merge patch replaces the windows array wholesale: tauri.macos.conf.json must mirror every tauri.conf.json window field (a new base field would otherwise silently vanish on macOS)",
+  );
   assert.equal(baseWin.titleBarStyle, undefined, "the native titlebar stays on Windows and Linux");
 });
 
@@ -72,25 +99,76 @@ test("main.tsx marks the platform before the first render", () => {
   );
 });
 
-test("overlay CSS clears the traffic lights and marks the drag region", () => {
-  const row = /html\.is-macos \.logo-row \{([^}]*)\}/.exec(shellCss)?.[1] ?? "";
-  assert.match(row, /padding-left:\s*84px;/, "the expanded brand row clears the traffic lights");
-  assert.match(row, /-webkit-app-region:\s*drag;/);
+test("is-macos is added only through platform.ts", () => {
+  const platform = readFileSync(
+    join(ROOT, "src", "lib", "platform.ts"),
+    "utf8",
+  );
+  assert.match(platform, /classList\?\.add\("is-macos"\)/);
+  for (const [name, src] of [
+    ["main.tsx", mainTsx],
+    ["App.tsx", appTsx],
+    ["Sidebar.tsx", sidebar],
+  ] as const) {
+    assert.doesNotMatch(src, /is-macos/, `${name} must not add the platform class itself`);
+  }
+});
+
+test("overlay CSS: a 32px real title strip element holds the lights and drags the window", () => {
+  assert.doesNotMatch(
+    shellCss,
+    /\.app::before/,
+    "the strip must be a real DOM element (WKWebView app-region hit testing), not an ::before pseudo-element",
+  );
+  const app = /^html\.is-macos \.app \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
+  assert.match(app, /padding-top:\s*32px;/, "sidebar and main start below the strip");
+  assert.match(app, /box-sizing:\s*border-box;/);
+  const hidden = /^\.titlebar-strip \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
+  assert.match(
+    hidden,
+    /display:\s*none;/,
+    "Windows and Linux keep the native titlebar and hide the strip",
+  );
+  const strip = /^html\.is-macos \.titlebar-strip \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
+  assert.match(strip, /display:\s*block;/);
+  assert.match(strip, /position:\s*absolute;/);
+  assert.match(strip, /top:\s*0;/);
+  assert.match(strip, /left:\s*0;/);
+  assert.match(strip, /right:\s*0;/);
+  assert.match(strip, /height:\s*32px;/);
+  assert.match(strip, /z-index:\s*30;/);
+  assert.match(strip, /background-color:\s*var\(--sidebar-fill\);/);
+  assert.match(strip, /-webkit-app-region:\s*drag;/, "the strip is the window drag region");
+  assert.match(strip, /border-bottom:\s*0\.5px solid var\(--border-l3\);/);
+  const darkStrip =
+    /^html\[data-theme="dark"\]\.is-macos \.titlebar-strip \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
+  assert.match(
+    darkStrip,
+    /rgb\(122 155 240 \/ 0\.08\)/,
+    "the dark strip matches the dark sidebar wash",
+  );
   assert.match(
     shellCss,
-    /html\.is-macos \.logo-row \.sidebar-toggle \{\s*-webkit-app-region:\s*no-drag;/,
+    /html\.is-macos \.sidebar,\s*html\.is-macos \.main \{\s*height:\s*100%;/,
+    "sidebar and main fill the space below the strip",
+  );
+  const row = /^html\.is-macos \.logo-row \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
+  assert.match(row, /-webkit-app-region:\s*drag;/);
+  assert.doesNotMatch(row, /padding-left/, "the brand row no longer clears the traffic lights");
+  assert.match(
+    shellCss,
+    /^html\.is-macos \.logo-row \.sidebar-toggle \{\s*-webkit-app-region:\s*no-drag;/m,
     "the collapse button must stay clickable inside the drag region",
   );
-  assert.match(shellCss, /\.sidebar-drag \{\s*display:\s*none;/);
-  assert.match(
+  assert.doesNotMatch(
     shellCss,
-    /html\.is-macos \.sidebar\.collapsed \{\s*padding-top:\s*46px;/,
-    "the collapsed rail starts below the traffic lights",
+    /\.sidebar-drag\b|^html\.is-macos \.sidebar\.collapsed \{\s*padding-top/m,
+    "the collapsed rail no longer reserves space for the lights; the strip owns them",
   );
+  assert.doesNotMatch(sidebar, /sidebar-drag/);
   assert.match(
-    shellCss,
-    /html\.is-macos \.sidebar\.collapsed \.sidebar-drag \{\s*display:\s*block;[\s\S]*?-webkit-app-region:\s*drag;/,
-    "the collapsed rail keeps a drag strip under the traffic lights",
+    appTsx,
+    /className="app"[\s\S]{0,200}?<div className="titlebar-strip" aria-hidden="true" \/>\s*<Sidebar\s*\n\s*page=\{page\}/,
+    "App.tsx renders the decorative strip as the first .app child, above the sidebar",
   );
-  assert.match(sidebar, /<div className="sidebar-drag" aria-hidden="true" \/>/);
 });

@@ -143,8 +143,11 @@ html[data-theme="dark"] {
   --surface-2: #353638;
   --surface-3: #353638;
   --modal-bg: #2c2c2e;
-  --glass-fill: rgb(255 255 255 / 0.15);
-  --glass-hover: rgb(255 255 255 / 0.2);
+  /* Lower than the harness 0.15/0.20: that pair is calibrated for macOS
+     vibrancy; over this opaque #1b1b1c sidebar it reads as a bright slab.
+     0.06/0.11 keeps the 新建下载 control between sidebar-fill and --hover. */
+  --glass-fill: rgb(255 255 255 / 0.06);
+  --glass-hover: rgb(255 255 255 / 0.11);
   --check-mark: #0f1115;
   --seg-active: #43454a;
   --on-accent: #0f1115;

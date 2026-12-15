@@ -1,7 +1,8 @@
-/* Shell: sidebar (280px / 56px rail) + main scroll area + source page chrome.
+/* Shell: sidebar (200px / 56px rail) + main scroll area + source page chrome.
    Geometry follows the scheme C prototype (DeepSeek Harness sidebar/main). */
 
 .app {
+  position: relative;
   display: flex;
   height: 100vh;
   overflow: hidden;
@@ -9,8 +10,7 @@
 
 /* ─── sidebar ─── */
 .sidebar {
-  position: relative;
-  width: 280px;
+  width: 200px;
   flex: none;
   height: 100vh;
   display: flex;
@@ -48,20 +48,59 @@ html[data-theme="dark"] .sidebar {
 }
 
 /* macOS runs with an overlay titlebar (tauri.macos.conf.json): the webview
-   covers the top of the window, so the traffic lights float over the sidebar
-   header and the header itself drags the window. Other platforms keep the
-   native titlebar and ignore these rules. */
+   covers the top of the window, so a real 32px strip element at the top holds
+   the native traffic lights (deepseek-harness's topStrip pattern, spanning
+   the window rather than the sidebar column so the collapsed rail never
+   slides under the lights) and drags the window. Other platforms keep the
+   native titlebar: the strip stays display:none and these rules do not
+   apply. The settings overlay (z-index 1000) covers the strip while the
+   modal is open, so the window is not draggable then — accepted. */
+html.is-macos .app {
+  padding-top: 32px;
+  box-sizing: border-box;
+}
+
+.titlebar-strip {
+  display: none;
+}
+
+html.is-macos .titlebar-strip {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 32px;
+  z-index: 30;
+  background-color: var(--sidebar-fill);
+  background-image: linear-gradient(
+    to bottom,
+    rgb(122 155 240 / 0.1),
+    rgb(122 155 240 / 0.1)
+  );
+  border-bottom: 0.5px solid var(--border-l3);
+  -webkit-app-region: drag;
+}
+
+html[data-theme="dark"].is-macos .titlebar-strip {
+  background-image: linear-gradient(
+    to bottom,
+    rgb(122 155 240 / 0.08),
+    rgb(122 155 240 / 0.08)
+  );
+}
+
+html.is-macos .sidebar,
+html.is-macos .main {
+  height: 100%;
+}
+
 html.is-macos .logo-row {
-  padding-left: 84px;
   -webkit-app-region: drag;
 }
 
 html.is-macos .logo-row .sidebar-toggle {
   -webkit-app-region: no-drag;
-}
-
-.sidebar-drag {
-  display: none;
 }
 
 .brand {
@@ -230,23 +269,6 @@ html.is-macos .logo-row .sidebar-toggle {
 
 .sidebar.collapsed .rail-expand {
   display: flex;
-}
-
-/* Overlay titlebar, collapsed rail: the brand row is hidden, so a top strip
-   under the traffic lights stays as the drag handle and the rail's controls
-   start below the lights. */
-html.is-macos .sidebar.collapsed {
-  padding-top: 46px;
-}
-
-html.is-macos .sidebar.collapsed .sidebar-drag {
-  display: block;
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 46px;
-  -webkit-app-region: drag;
 }
 
 .sidebar.collapsed .new-task-row {
@@ -663,12 +685,6 @@ html.is-macos .sidebar.collapsed .sidebar-drag {
 .workspace:focus-visible,
 .sidebar-toggle:focus-visible {
   outline-offset: -2px;
-}
-
-@media (max-width: 960px) {
-  .sidebar {
-    width: 236px;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

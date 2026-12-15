@@ -166,6 +166,7 @@ function App() {
         inert={settingsModal.open}
         aria-hidden={settingsModal.open || undefined}
       >
+        <div className="titlebar-strip" aria-hidden="true" />
         <Sidebar
           page={page}
           collapsed={sidebarCollapsed}

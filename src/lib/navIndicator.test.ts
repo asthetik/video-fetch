@@ -11,7 +11,7 @@ import { join } from "node:path";
 //    accent that would make selection shout.
 // 2. Reduced motion must cover `.nav-item.active` too: it sets its own
 //    transition, so listing only `.nav-item` leaves the active row fading.
-// 3. Collapsing changes the sidebar width (280 ↔ 56) and nothing else: the
+// 3. Collapsing changes the sidebar width (200 ↔ 56) and nothing else: the
 //    pages stay mounted (App wires every source unconditionally).
 const SHELL_CSS = join(import.meta.dirname, "..", "styles", "shell.css");
 const css = readFileSync(SHELL_CSS, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
@@ -75,15 +75,13 @@ test("the old travelling top-bar indicator is gone", () => {
   assert.equal(app.includes("app-header"), false, "App.tsx still renders the removed top bar");
 });
 
-test("sidebar width switches 280 ↔ 56 and narrows to 236 under 960px", () => {
-  assert.match(cssBlock(css, ".sidebar"), /width:\s*280px;/);
+test("sidebar width is 200px expanded and 56px collapsed, with no narrow-width override", () => {
+  assert.match(cssBlock(css, ".sidebar"), /width:\s*200px;/);
   assert.match(cssBlock(css, ".sidebar.collapsed"), /width:\s*56px;/);
-  const mediaAt = css.indexOf("@media (max-width: 960px)");
-  assert.notEqual(mediaAt, -1, "shell.css lost its narrow-window breakpoint");
-  assert.match(
-    css.slice(mediaAt),
+  assert.doesNotMatch(
+    css,
     /\.sidebar\s*\{\s*width:\s*236px;/,
-    "narrow windows keep the 236px sidebar from the prototype",
+    "200px is already compact; the old <=960px 236px override is gone",
   );
 });
 
