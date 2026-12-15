@@ -11,7 +11,7 @@ import { join } from "node:path";
 //    accent that would make selection shout.
 // 2. Reduced motion must cover `.nav-item.active` too: it sets its own
 //    transition, so listing only `.nav-item` leaves the active row fading.
-// 3. Collapsing changes the sidebar width (200 ↔ 56) and nothing else: the
+// 3. Collapsing changes the sidebar width (180 ↔ 56) and nothing else: the
 //    pages stay mounted (App wires every source unconditionally).
 const SHELL_CSS = join(import.meta.dirname, "..", "styles", "shell.css");
 const css = readFileSync(SHELL_CSS, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
@@ -96,13 +96,13 @@ test("the old travelling top-bar indicator is gone", () => {
   assert.equal(app.includes("app-header"), false, "App.tsx still renders the removed top bar");
 });
 
-test("sidebar width is 200px expanded and 56px collapsed, with no narrow-width override", () => {
-  assert.match(cssBlock(css, ".sidebar"), /width:\s*200px;/);
+test("sidebar width is 180px expanded and 56px collapsed, with no narrow-width override", () => {
+  assert.match(cssBlock(css, ".sidebar"), /width:\s*180px;/);
   assert.match(cssBlock(css, ".sidebar.collapsed"), /width:\s*56px;/);
   assert.doesNotMatch(
     css,
     /\.sidebar\s*\{\s*width:\s*236px;/,
-    "200px is already compact; the old <=960px 236px override is gone",
+    "180px is already compact; the old <=960px 236px override is gone",
   );
 });
 
@@ -111,9 +111,64 @@ test("no media query overrides the sidebar width", () => {
     assert.doesNotMatch(
       block,
       /\.sidebar(?:\s*,[^{}]*)?\s*\{[^}]*\bwidth\s*:/,
-      "the sidebar keeps 200px at every viewport width",
+      "the sidebar keeps 180px at every viewport width",
     );
   }
+});
+
+test("sidebar collapse phases the fade, rail swap and 300ms slide", () => {
+  const sidebar = cssBlock(css, ".sidebar");
+  assert.match(sidebar, /overflow:\s*hidden;/);
+  assert.match(sidebar, /transition:\s*width 0\.3s var\(--ease\);/);
+  const inner = cssBlock(css, ".sidebar-inner");
+  assert.match(
+    inner,
+    /width:\s*180px;/,
+    "expanded content holds its expanded width while it fades inside the sliding column",
+  );
+  assert.match(inner, /padding:\s*6px 8px;/);
+  assert.match(
+    cssBlock(css, ".sidebar-inner:not(.rail) > *"),
+    /animation:\s*wide-in 200ms/,
+    "expanding brings the wide content back with a 200ms fade-in",
+  );
+  const fading = cssBlock(css, ".sidebar-inner.fading > *");
+  assert.match(fading, /opacity:\s*0;/);
+  assert.match(fading, /transition:\s*opacity 150ms/);
+  const rail = cssBlock(css, ".sidebar-inner.rail");
+  assert.match(rail, /width:\s*56px;/);
+  assert.match(rail, /padding:\s*6px 10px 6px;/);
+  assert.match(
+    cssBlock(css, ".sidebar-inner.rail-in > *"),
+    /animation:\s*rail-in 150ms/,
+  );
+  assert.match(
+    cssBlock(css, ".sidebar-inner.rail-in > .foot-area"),
+    /animation-name:\s*rail-fade-in;/,
+  );
+  for (const key of ["wide-in", "rail-in", "rail-fade-in"]) {
+    assert.ok(css.includes(`@keyframes ${key}`), `missing @keyframes ${key}`);
+  }
+  // Vertical anchors mirror the expanded layout: new-task centre 78, first nav
+  // centre 128, footer bottom-pinned with the same 6px foot.
+  assert.match(
+    cssBlock(css, ".sidebar-inner.rail .new-task-row"),
+    /margin:\s*-2px 0 14px;/,
+  );
+  assert.match(cssBlock(css, ".sidebar-inner.rail .nav"), /padding:\s*0 0 8px;/);
+  assert.match(cssBlock(css, ".sidebar-inner.rail .logo-row"), /padding:\s*0;/);
+});
+
+test("Sidebar swaps to the rail layout at the 150ms fade settle", () => {
+  const sidebar = readFileSync(
+    join(import.meta.dirname, "..", "components", "Sidebar.tsx"),
+    "utf8",
+  );
+  assert.match(sidebar, /const COLLAPSE_SETTLE_MS = 150;/);
+  assert.match(sidebar, /const wide = !collapsed \|\| !settled;/);
+  assert.match(sidebar, /"rail-in"/);
+  assert.match(sidebar, /"fading"/);
+  assert.match(sidebar, /prefers-reduced-motion: reduce/);
 });
 
 test("sidebar paints its fill from --sidebar-fill, not a hardcoded layer", () => {

@@ -1,4 +1,4 @@
-/* Shell: sidebar (200px / 56px rail) + main scroll area + source page chrome.
+/* Shell: sidebar (180px / 56px rail) + main scroll area + source page chrome.
    Geometry follows the scheme C prototype (DeepSeek Harness sidebar/main). */
 
 .app {
@@ -10,13 +10,11 @@
 
 /* ─── sidebar ─── */
 .sidebar {
-  width: 200px;
+  width: 180px;
   flex: none;
   height: 100vh;
-  display: flex;
-  flex-direction: column;
-  padding: 6px 8px;
-  transition: width 0.18s var(--ease), padding 0.18s var(--ease);
+  overflow: hidden;
+  transition: width 0.3s var(--ease);
   background-color: var(--sidebar-fill);
   background-image: linear-gradient(
     to bottom,
@@ -36,6 +34,60 @@ html[data-theme="dark"] .sidebar {
     rgb(143 137 184 / 0) 68%,
     rgb(143 137 184 / 0.07)
   );
+}
+
+/* The sliding column clips this frozen-width inner layer: during a collapse
+   the expanded layout holds its 180px width and fades out in place, then the
+   rail layout swaps in at settle (DeepSeek Harness's slide + crossfade). */
+.sidebar-inner {
+  width: 180px;
+  height: 100%;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding: 6px 8px;
+  box-sizing: border-box;
+}
+
+.sidebar-inner:not(.rail) > * {
+  animation: wide-in 200ms var(--ease);
+}
+
+.sidebar-inner.fading > * {
+  opacity: 0;
+  transition: opacity 150ms var(--ease);
+}
+
+.sidebar-inner.rail {
+  width: 56px;
+  padding: 6px 10px 6px;
+}
+
+.sidebar-inner.rail-in > * {
+  animation: rail-in 150ms var(--ease) backwards;
+}
+
+.sidebar-inner.rail-in > .foot-area {
+  animation-name: rail-fade-in;
+}
+
+@keyframes wide-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes rail-in {
+  from {
+    opacity: 0;
+    transform: translateX(46px);
+  }
+}
+
+@keyframes rail-fade-in {
+  from {
+    opacity: 0;
+  }
 }
 
 .logo-row {
@@ -127,6 +179,7 @@ html.is-macos.is-fullscreen .logo-row {
   align-items: center;
   gap: 5px;
   height: 24px;
+  flex: none;
   color: var(--ink);
 }
 
@@ -141,9 +194,10 @@ html.is-macos.is-fullscreen .logo-row {
   line-height: 24px;
   font-weight: 600;
   letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 
-/* New-download bar: deepseek-harness's newSession look scaled to our 200px
+/* New-download bar: deepseek-harness's newSession look scaled to our 180px
    sidebar — a compact 32px hairline button (r-md radius, glass fill) with a
    centered circle-plus icon + 13px label; the harness's ~18px gap to the nav
    (16px bottom margin + 2px nav top padding) separates the two, and the
@@ -176,6 +230,8 @@ html.is-macos.is-fullscreen .logo-row {
 }
 
 .new-task > svg {
+  width: 14px;
+  height: 14px;
   flex: none;
 }
 
@@ -185,13 +241,13 @@ html.is-macos.is-fullscreen .logo-row {
 
 .new-task-shortcut {
   position: absolute;
-  right: 10px;
+  right: 8px;
   top: 50%;
   transform: translateY(-50%);
   opacity: 0;
   font-weight: 400;
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: 11px;
   transition: opacity var(--micro-ms) var(--ease);
 }
 
@@ -264,13 +320,17 @@ html.is-macos.is-fullscreen .logo-row {
   padding-top: 8px;
 }
 
-/* Collapsed sidebar: 56px icon rail (36×36 controls, 10px side padding). */
+/* Collapsed sidebar: 56px icon rail (36×36 controls, 10px side padding).
+   Vertical anchors mirror the expanded layout: the rail toggle shares the
+   sidebar toggle's centre (y 34), New download shares its centre (y 78), the
+   first nav row shares its centre (y 128), and the footer stays bottom-pinned
+   with the same 6px foot. The inner layer swaps to this rail layout only
+   after the expanded content fades, then the rail items slide in. */
 .rail-expand {
   display: none;
   flex: none;
   width: 36px;
   height: 36px;
-  margin: 0 auto 12px;
   align-items: center;
   justify-content: center;
   border: none;
@@ -286,82 +346,67 @@ html.is-macos.is-fullscreen .logo-row {
 
 .sidebar.collapsed {
   width: 56px;
-  padding: 18px 10px 10px;
 }
 
-.sidebar.collapsed .logo-row {
-  display: none;
+.sidebar-inner.rail .logo-row {
+  padding: 0;
+  justify-content: center;
 }
 
-.sidebar.collapsed .rail-expand {
+.sidebar-inner.rail .rail-expand {
   display: flex;
 }
 
-.sidebar.collapsed .new-task-row {
-  margin: 0 0 12px;
+.sidebar-inner.rail .brand,
+.sidebar-inner.rail .sidebar-toggle,
+.sidebar-inner.rail .new-task-label,
+.sidebar-inner.rail .new-task-shortcut,
+.sidebar-inner.rail .nav-item > span {
+  display: none;
 }
 
-.sidebar.collapsed .new-task {
-  width: 36px;
+.sidebar-inner.rail .new-task-row {
+  margin: -2px 0 14px;
+}
+
+.sidebar-inner.rail .new-task {
   height: 36px;
   padding: 0;
   gap: 0;
   background: transparent;
   box-shadow: none;
-  justify-content: center;
-  flex: none;
 }
 
-.sidebar.collapsed .new-task:hover {
+.sidebar-inner.rail .new-task:hover {
   background: var(--hover);
 }
 
-.sidebar.collapsed .new-task span {
-  display: none;
-}
-
-.sidebar.collapsed .new-task svg {
+.sidebar-inner.rail .new-task > svg {
   width: 18px;
   height: 18px;
 }
 
-.sidebar.collapsed .nav {
+.sidebar-inner.rail .nav {
   gap: 12px;
-  align-items: center;
   padding: 0 0 8px;
 }
 
-.sidebar.collapsed .nav-group {
-  align-items: center;
+.sidebar-inner.rail .nav-group {
   gap: 4px;
 }
 
-.sidebar.collapsed .nav-item {
-  width: 36px;
+.sidebar-inner.rail .nav-item {
   height: 36px;
   min-height: 36px;
-  padding: 0;
-  justify-content: center;
-  border-radius: var(--r-md);
 }
 
-.sidebar.collapsed .nav-item span {
-  display: none;
-}
-
-.sidebar.collapsed .nav-item > svg,
-.sidebar.collapsed .nav-glyph {
+.sidebar-inner.rail .nav-item > svg {
   width: 18px;
   height: 18px;
 }
 
-.sidebar.collapsed .foot-area {
+.sidebar-inner.rail .foot-area {
   padding-top: 8px;
-}
-
-.sidebar.collapsed .foot-area .nav-group {
-  align-items: center;
-  gap: 4px;
 }
 
 /* ─── main scroll area ─── */
@@ -702,6 +747,8 @@ html.is-macos.is-fullscreen .logo-row {
 
 @media (prefers-reduced-motion: reduce) {
   .sidebar,
+  .sidebar-inner,
+  .sidebar-inner > *,
   .nav-item,
   .nav-item.active,
   .new-task,
@@ -711,8 +758,12 @@ html.is-macos.is-fullscreen .logo-row {
   .auth-chip,
   .space-row,
   .send-btn.loading::after {
-    transition: none;
-    animation: none;
+    transition: none !important;
+    animation: none !important;
+  }
+
+  .sidebar-inner.fading > * {
+    opacity: 1;
   }
 
   .page-shell {
