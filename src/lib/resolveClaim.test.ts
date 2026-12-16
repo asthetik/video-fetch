@@ -68,7 +68,7 @@ test("discard zeroes the request id instead of outrunning the backend allocator"
 test("a failed claim does not become an unhandled rejection", () => {
   assert.match(
     homeSrc,
-    /try\s*\{\s*requestId = await api\.nextResolveId\(\);/,
+    /try\s*\{\s*requestId = await runtime\.nextResolveId\(\);/,
     "the claim must be caught; UrlBar runs this with void/no catch",
   );
 });

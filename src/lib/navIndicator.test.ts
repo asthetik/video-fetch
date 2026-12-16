@@ -244,7 +244,7 @@ test("source pages stay mounted across navigation", () => {
   // Collapsing or navigating must not unmount the source page: its
   // listeners and in-flight resolve live in HomePage. App always passes the
   // sources map; hiding is the render function's active flag.
-  assert.match(app, /sources=\{\{/);
-  assert.match(app, /bilibili:\s*\(active\)\s*=>/);
+  assert.match(app, /sources=\{Object\.fromEntries\(/);
+  assert.match(app, /SOURCE_IDS\.map\(\(id\) =>/);
   assert.match(app, /<HomePage[\s\S]*?active=\{active\}/);
 });

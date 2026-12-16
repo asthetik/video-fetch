@@ -616,6 +616,17 @@ html.is-macos.is-fullscreen .app > .main {
   flex-direction: column;
 }
 
+/* Mounted source panels share one .stack (and one queue footer); only the
+   active source contributes flex items so hidden sources keep their state
+   without affecting layout. */
+.source-panel {
+  display: contents;
+}
+
+.source-panel:not(.active) {
+  display: none;
+}
+
 .hero-group {
   display: flex;
   flex-direction: column;

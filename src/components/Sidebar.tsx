@@ -10,7 +10,8 @@ import {
 import { BrandMark } from "./BrandMark";
 import { BiliGlyph } from "./BiliGlyph";
 import { isMacUserAgent } from "../lib/platform";
-import type { AppPage, GlobalPage, SourceId } from "./PageTransition";
+import { SOURCE_NAV, type SourceNavEntry } from "../lib/sources";
+import type { AppPage, GlobalPage } from "./PageTransition";
 import type { SettingsSection } from "./settings/types";
 
 interface SidebarProps {
@@ -28,11 +29,16 @@ interface NavEntry {
   icon: ReactNode;
 }
 
-// Minimal source registry for v1: Bilibili only. YouTube joins when its
-// backend lands (PR-6).
-const SOURCE_NAV: { id: SourceId; label: string; icon: ReactNode }[] = [
-  { id: "bilibili", label: "哔哩哔哩", icon: <BiliGlyph className="nav-glyph" /> },
-];
+function sourceNavIcon(entry: SourceNavEntry): ReactNode {
+  return entry.icon === "bilibili" ? (
+    <BiliGlyph className="nav-glyph" />
+  ) : null;
+}
+
+const SOURCE_ENTRIES: NavEntry[] = SOURCE_NAV.map((entry) => ({
+  ...entry,
+  icon: sourceNavIcon(entry),
+}));
 
 const GLOBAL_NAV: { id: GlobalPage; label: string; icon: ReactNode }[] = [
   { id: "history", label: "历史记录", icon: <History size={17} strokeWidth={1.6} aria-hidden="true" /> },
@@ -232,7 +238,7 @@ export function Sidebar({
         </div>
 
         <nav className="nav" aria-label="主导航">
-          <div className="nav-group">{SOURCE_NAV.map(renderItem)}</div>
+          <div className="nav-group">{SOURCE_ENTRIES.map(renderItem)}</div>
           <div className="nav-group">{GLOBAL_NAV.map(renderItem)}</div>
         </nav>
 

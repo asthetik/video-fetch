@@ -18,37 +18,38 @@ import { createListenerBag } from "../lib/listenerBag";
 import { claimSurvivesDiscard } from "../lib/resolveClaim";
 import { workspaceSaveDirLabel } from "../lib/saveDirNotice";
 import { AuthChip } from "../components/AuthChip";
-import { DownloadQueue } from "../components/DownloadQueue";
 import { whenSettingsWritesSettled } from "../components/settings/useSettingsDraft";
 import { SpaceListView } from "../components/SpaceListView";
 import { UrlBar } from "../components/UrlBar";
 import { VideoCard } from "../components/VideoCard";
 import type { AuthStatus as AuthStatusType, VideoMeta } from "../types";
+import type { SourceRuntime } from "../lib/sources";
 
 function hasUsableCookies(status: AuthStatusType): boolean {
   return status === "logged_in";
 }
 
 interface HomePageProps {
-  queueRefresh: number;
+  runtime: SourceRuntime;
   onQueueRefresh: () => void;
-  onOpenHistory: () => void;
   onOpenSettings: (opener: HTMLElement) => void;
   /** Bumped by the sidebar's 新建下载 and ⌘N: reset the composer in place. */
   newDownloadSignal: number;
   /** Bumped when the settings modal closes: re-read settings the modal saved. */
   settingsVersion: number;
   active?: boolean;
+  /** True while a different source page is displayed: retire this source's in-flight resolve. */
+  otherSourceActive?: boolean;
 }
 
 export function HomePage({
-  queueRefresh,
+  runtime,
   onQueueRefresh,
-  onOpenHistory,
   onOpenSettings,
   newDownloadSignal,
   settingsVersion,
   active = true,
+  otherSourceActive = false,
 }: HomePageProps) {
   const [url, setUrl] = useState("");
   const [meta, setMeta] = useState<VideoMeta | null>(null);
@@ -89,7 +90,7 @@ export function HomePage({
       const epochAtClaim = discardEpochRef.current;
       let requestId: number;
       try {
-        requestId = await api.nextResolveId();
+        requestId = await runtime.nextResolveId();
       } catch {
         // The IPC channel is down; nothing was started and later invokes
         // surface the failure. This resolve simply does not start.
@@ -112,7 +113,7 @@ export function HomePage({
         setMeta(null);
       }
       try {
-        const kind = await api.detectUrl(nextUrl);
+        const kind = await runtime.detectUrl(nextUrl);
         if (requestIdRef.current !== requestId) {
           return false;
         }
@@ -136,7 +137,7 @@ export function HomePage({
           return false;
         }
         setSpace(null);
-        const result = await api.resolveUrl(nextUrl, force, requestId);
+        const result = await runtime.resolveUrl(nextUrl, force, requestId);
         if (requestIdRef.current !== requestId) {
           return false;
         }
@@ -176,7 +177,7 @@ export function HomePage({
         }
       }
     },
-    [],
+    [runtime],
   );
 
   /**
@@ -194,12 +195,26 @@ export function HomePage({
     setResolveStatus((s) => reduceResolveStatus(s, { type: "settled_idle" }));
   }, []);
 
+  const prevOtherSourceActiveRef = useRef(otherSourceActive);
   useEffect(() => {
+    const prev = prevOtherSourceActiveRef.current;
+    prevOtherSourceActiveRef.current = otherSourceActive;
+    if (otherSourceActive && !prev) {
+      // Switching to another source retires this source's in-flight resolve
+      // silently (no error shown when the hidden page returns).
+      discardResolve();
+    }
+  }, [otherSourceActive, discardResolve]);
+
+  useEffect(() => {
+    if (!runtime.hasAuth) {
+      return;
+    }
     void api.getAuthStatus().then((status) => {
       setAuthStatus(status);
       authRef.current = status;
     });
-  }, []);
+  }, [runtime.hasAuth]);
 
   // The workspace chip mirrors the configured save directory; refresh each
   // time the source page becomes active or the settings modal closes, so a
@@ -328,26 +343,28 @@ export function HomePage({
       setLoading(false);
     }).then(listeners.track);
 
-    void listen<AuthStatusType>("auth://status", (event) => {
-      const next = event.payload;
-      const prev = authRef.current;
-      setAuthStatus(next);
-      authRef.current = next;
-      // Resolve cache is keyed by cookie scope (logged_in vs guest); re-resolve when usability flips.
-      if (
-        hasUsableCookies(prev) !== hasUsableCookies(next) &&
-        metaRef.current &&
-        urlRef.current.trim()
-      ) {
-        // Prefer new-scope cache; do not clear card while loading.
-        void handleResolve(urlRef.current.trim(), false, false);
-      }
-    }).then(listeners.track);
+    if (runtime.hasAuth) {
+      void listen<AuthStatusType>("auth://status", (event) => {
+        const next = event.payload;
+        const prev = authRef.current;
+        setAuthStatus(next);
+        authRef.current = next;
+        // Resolve cache is keyed by cookie scope (logged_in vs guest); re-resolve when usability flips.
+        if (
+          hasUsableCookies(prev) !== hasUsableCookies(next) &&
+          metaRef.current &&
+          urlRef.current.trim()
+        ) {
+          // Prefer new-scope cache; do not clear card while loading.
+          void handleResolve(urlRef.current.trim(), false, false);
+        }
+      }).then(listeners.track);
+    }
 
     return () => {
       listeners.dispose();
     };
-  }, [handleResolve]);
+  }, [handleResolve, runtime.hasAuth]);
 
   function handleEnqueued(count: number) {
     onQueueRefresh();
@@ -360,15 +377,9 @@ export function HomePage({
   const saveDirLabel = workspaceSaveDirLabel(saveDir, saveDirNotice);
 
   return (
-    <section
-      id="page-bilibili"
-      className={active ? "page active" : "page"}
-      aria-hidden={active ? undefined : true}
-      {...(active ? {} : { inert: true })}
-    >
-      <AuthChip />
-      <div className="stack">
-        <div className="hero-group">
+    <>
+      {runtime.hasAuth && <AuthChip />}
+      <div className="hero-group">
           <div className="workspace-row">
             <button
               type="button"
@@ -386,63 +397,57 @@ export function HomePage({
               />
             </button>
           </div>
-          <UrlBar
-            url={url}
-            loading={loading}
-            error={resolveStatus.error}
-            onUrlChange={setUrl}
-            onResolve={(next) => handleResolve(next)}
-            onDiscard={discardResolve}
-            resetSignal={newDownloadSignal}
-            focusToken={focusToken}
-          />
-        </div>
-
-        {loading && !meta && !space && (
-          <article className="video-card" role="status">
-            <div className="sk-note">
-              <span className="pending-dot" aria-hidden="true" />
-              正在获取视频信息…
-            </div>
-            <div className="video-top" aria-hidden="true">
-              <div className="sk-thumb" />
-              <div className="video-info">
-                <div className="sk-line w70" />
-                <div className="sk-line w40" />
-                <div className="sk-line w24" />
-              </div>
-            </div>
-            <div className="sk-block" aria-hidden="true" />
-          </article>
-        )}
-
-        {space ? (
-          <SpaceListView
-            key={space.mid}
-            mid={space.mid}
-            active={active}
-            onEnqueued={handleEnqueued}
-          />
-        ) : (
-          meta && (
-            <VideoCard
-              meta={meta}
-              active={active}
-              refreshing={loading}
-              formatsLoading={resolveStatus.formatsLoading}
-              formatsError={resolveStatus.formatsError}
-              onEnqueued={handleEnqueued}
-              onRefresh={() => void handleResolve(meta.webpage_url, true)}
-            />
-          )
-        )}
-
-        <DownloadQueue
-          refreshToken={queueRefresh}
-          onOpenHistory={onOpenHistory}
-          active={active}
+        <UrlBar
+          url={url}
+          loading={loading}
+          error={resolveStatus.error}
+          onUrlChange={setUrl}
+          onResolve={(next) => handleResolve(next)}
+          onDiscard={discardResolve}
+          resetSignal={newDownloadSignal}
+          focusToken={focusToken}
         />
       </div>
-    </section>
+
+      {loading && !meta && !space && (
+        <article className="video-card" role="status">
+          <div className="sk-note">
+            <span className="pending-dot" aria-hidden="true" />
+            正在获取视频信息…
+          </div>
+          <div className="video-top" aria-hidden="true">
+            <div className="sk-thumb" />
+            <div className="video-info">
+              <div className="sk-line w70" />
+              <div className="sk-line w40" />
+              <div className="sk-line w24" />
+            </div>
+          </div>
+          <div className="sk-block" aria-hidden="true" />
+        </article>
+      )}
+
+      {space ? (
+        <SpaceListView
+          key={space.mid}
+          mid={space.mid}
+          active={active}
+          onEnqueued={handleEnqueued}
+        />
+      ) : (
+        meta && (
+          <VideoCard
+            runtime={runtime}
+            meta={meta}
+            active={active}
+            refreshing={loading}
+            formatsLoading={resolveStatus.formatsLoading}
+            formatsError={resolveStatus.formatsError}
+            onEnqueued={handleEnqueued}
+            onRefresh={() => void handleResolve(meta.webpage_url, true)}
+          />
+        )
+      )}
+    </>
   );
 }

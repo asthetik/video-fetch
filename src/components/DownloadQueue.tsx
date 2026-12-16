@@ -54,12 +54,15 @@ interface DownloadQueueProps {
   refreshToken: number;
   onOpenHistory: () => void;
   active: boolean;
+  /** Changes when the displayed source changes; clears portaled dialogs. */
+  sourceKey?: string;
 }
 
 export function DownloadQueue({
   refreshToken,
   onOpenHistory,
   active,
+  sourceKey = "default",
 }: DownloadQueueProps) {
   const {
     jobs,
@@ -98,6 +101,22 @@ export function DownloadQueue({
           (task): task is QueueGroupTask =>
             task.kind === "group" && task.id === pendingDeleteGroup.id,
         ) ?? null);
+
+  const lastSourceKeyRef = useRef(sourceKey);
+  useEffect(() => {
+    if (lastSourceKeyRef.current === sourceKey) {
+      return;
+    }
+    lastSourceKeyRef.current = sourceKey;
+    // The queue dialogs portal to document.body, outside the source page's
+    // inert/hidden wrapper: a source switch must retire every open dialog.
+    setPendingDelete(null);
+    setPendingCancel(null);
+    setPendingDeleteGroup(null);
+    setPendingCancelGroup(null);
+    setConfirmCancelAll(false);
+    setConfirmClearDone(false);
+  }, [sourceKey]);
 
   // The refresh token bumps only after a mutation elsewhere (history
   // deletes, restores): the reload must not attach to a stale snapshot.

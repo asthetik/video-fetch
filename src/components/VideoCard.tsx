@@ -5,6 +5,7 @@ import { logUi } from "../lib/activityLog";
 import { videoFormatsHint } from "../lib/videoFormatsHint";
 import { api } from "../lib/tauri";
 import type { FormatOption, VideoMeta } from "../types";
+import type { SourceRuntime } from "../lib/sources";
 import { IconButton } from "./IconButton";
 
 /** Highest resolution first, then highest bitrate within the same resolution. */
@@ -24,6 +25,7 @@ function pickDefaultFormat(formats: FormatOption[]): FormatOption | null {
 }
 
 interface VideoCardProps {
+  runtime: SourceRuntime;
   meta: VideoMeta;
   onEnqueued: (count: number) => void;
   onRefresh: () => void;
@@ -34,6 +36,7 @@ interface VideoCardProps {
 }
 
 export function VideoCard({
+  runtime,
   meta,
   onEnqueued,
   onRefresh,
@@ -161,13 +164,14 @@ export function VideoCard({
           : null;
       const mediaLabel = mode === "audio" ? "音频" : "视频";
       const settings = await api.getSettings();
-      const conflict = await api.checkDownloadConflict({
+      const conflict = await runtime.checkDownloadConflict({
         video_id: meta.id,
         page_indexes: pageIndexes,
         format_id: selectedId,
         title: meta.title,
         uploader: meta.uploader ?? "",
         audio_format: container,
+        url: meta.webpage_url,
       });
 
       if (conflict.downloading) {
@@ -195,7 +199,7 @@ export function VideoCard({
         saveAsCopy = true;
       }
 
-      await api.enqueue({
+      await runtime.enqueue({
         // The card is the meta's; the URL bar may already hold something else.
         // Downloading through the live input would pair that URL with this
         // meta's video id and title.
