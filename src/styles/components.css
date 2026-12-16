@@ -254,7 +254,7 @@
   transition: background-color var(--micro-ms) ease, color var(--micro-ms) ease;
 }
 
-.segment-item:hover:not(:disabled) {
+.segment-item:hover:not(:disabled):not(.on) {
   color: var(--ink);
 }
 

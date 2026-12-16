@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import type { DownloadJob, JobStatus } from "../types";
 import {
   applyProgressPatch,
+  newlyFailedIds,
   orderFailedByRecency,
   replaceJob,
 } from "./jobFeedReducer.ts";
@@ -245,6 +246,42 @@ describe("orderFailedByRecency", () => {
   });
 });
 
+describe("newlyFailedIds", () => {
+  it("returns only rows that were non-failed before and failed now", () => {
+    const previous = [
+      job("was-running", "running"),
+      job("already-failed", "failed"),
+      job("still-running", "running"),
+    ];
+    const fresh = [
+      job("was-running", "failed"),
+      job("already-failed", "failed"),
+      job("still-running", "running"),
+    ];
+    assert.deepEqual(newlyFailedIds(previous, fresh), ["was-running"]);
+  });
+
+  it("excludes rows missing from the previous snapshot (initial load / new rows)", () => {
+    const previous = [job("known-running", "running")];
+    const fresh = [
+      job("legacy-failed", "failed"),
+      job("known-running", "failed"),
+    ];
+    assert.deepEqual(
+      newlyFailedIds(previous, fresh),
+      ["known-running"],
+      "an initial page of old failures must not be marked as freshly failed",
+    );
+    assert.deepEqual(newlyFailedIds([], fresh), []);
+  });
+
+  it("keeps the fresh backend order so reversed marking preserves it", () => {
+    const previous = [job("a", "running"), job("b", "running")];
+    const fresh = [job("a", "failed"), job("b", "failed")];
+    assert.deepEqual(newlyFailedIds(previous, fresh), ["a", "b"]);
+  });
+});
+
 // Wiring guard: the feed hook is the only queue listener surface and must
 // listen to the two download events, reload on unknown/terminal patches, and
 // force a reload on restore so a coalesced stale snapshot cannot resurrect a
@@ -266,18 +303,20 @@ describe("useJobFeed wiring", () => {
   it("reloads on an unknown id and force-reloads on a terminal patch", () => {
     assert.match(
       hook,
-      /if \(result\.kind === "unknown"\) \{[\s\S]{0,240}?void reload\(\{ force: true \}\);/,
-      "an unknown id must fetch fresh instead of attaching to a possibly pre-event in-flight snapshot",
+      /if \(result\.kind === "unknown"\) \{[\s\S]{0,900}?if \(patch\.status === "failed"\) \{\s*markFailed\(patch\.id\);\s*\}[\s\S]{0,120}?invalidateInFlightReload\(\);[\s\S]{0,80}?scheduleForcedReload\(\);\s*return;/,
+      "an unseen row's event must record failed recency, drop the in-flight snapshot and let the coalesced forced reload fetch fresh",
     );
     assert.match(
       hook,
       /const invalidateInFlightReload = useCallback\(\(\) => \{[\s\S]{0,120}?requestSeqRef\.current \+= 1;[\s\S]{0,80}?invalidateJobListLoader\(\);/,
       "one helper must bump the generation and drop the loader's coalescing slot",
     );
+    assert.match(hook, /const TERMINAL_RELOAD_MS = 200;/);
+    assert.match(hook, /const FORCED_RELOAD_MAX_WAIT_MS = 1000;/);
     assert.match(
       hook,
-      /const scheduleForcedReload = useCallback\(\(\) => \{[\s\S]{0,200}?if \(terminalTimerRef\.current === null\) \{[\s\S]{0,160}?terminalTimerRef\.current = setTimeout\(\(\) => \{[\s\S]{0,120}?terminalTimerRef\.current = null;[\s\S]{0,120}?void reload\(\{ force: true \}\);/,
-      "the coalescing timer must reset its ref before firing the forced reload, or it wedges after the first terminal event",
+      /const scheduleForcedReload = useCallback\(\(\) => \{[\s\S]{0,900}?if \(now - firstAt < FORCED_RELOAD_MAX_WAIT_MS\) \{\s*clearTimeout\(terminalTimerRef\.current\);\s*\} else \{\s*return;\s*\}[\s\S]{0,500}?terminalTimerRef\.current = setTimeout\(\(\) => \{[\s\S]{0,160}?terminalTimerRef\.current = null;[\s\S]{0,80}?forcedReloadFirstAtRef\.current = null;[\s\S]{0,80}?void reload\(\{ force: true \}\);/,
+      "the coalescer must debounce bursts with a max-wait cap, and reset both timer refs before firing the forced reload",
     );
     assert.match(
       hook,
@@ -340,10 +379,11 @@ describe("useJobFeed wiring", () => {
     assert.match(hook, /const next = replaceJob\(jobsRef\.current, job\);/);
   });
 
-  it("forces a reload on restore", () => {
+  it("forces a reload on restore and restores a deleted failure's recency", () => {
     assert.match(
       hook,
-      /"download:\/\/restored", \(\) => \{[\s\S]{0,160}?void reload\(\{ force: true \}\);/,
+      /"download:\/\/restored", \(event\) => \{[\s\S]{0,300}?const stashed = removedRecencyRef\.current\.get\(event\.payload\);[\s\S]{0,160}?if \(stashed !== undefined\) \{\s*removedRecencyRef\.current\.delete\(event\.payload\);\s*failureRecencyRef\.current\.set\(event\.payload, stashed\);\s*\}[\s\S]{0,120}?void reload\(\{ force: true \}\);/,
+      "an undone delete must put the failed row's recency back before the forced reload",
     );
   });
 
@@ -375,6 +415,16 @@ describe("useJobFeed wiring", () => {
       hook,
       /if \(job\.status === "failed" && previous\?\.status !== "failed"\) \{\s*markFailed\(job\.id\);/,
       "a mutation result that lands a row in failed must record its failure recency too",
+    );
+    assert.match(
+      hook,
+      /for \(const id of newlyFailedIds\(jobsRef\.current, list\)\.reverse\(\)\) \{\s*if \(!recency\.has\(id\)\) \{\s*markFailed\(id\);\s*\}\s*\}/,
+      "a reload that first observes a failure transition must record its recency too",
+    );
+    assert.match(
+      hook,
+      /const recency = failureRecencyRef\.current\.get\(id\);\s*if \(recency !== undefined\) \{\s*removedRecencyRef\.current\.set\(id, recency\);\s*failureRecencyRef\.current\.delete\(id\);\s*\}/,
+      "removeJob must stash a deleted failure's recency for the undo window",
     );
   });
 });

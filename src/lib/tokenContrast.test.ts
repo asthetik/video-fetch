@@ -310,6 +310,7 @@ const CONSUMER_RULES: Array<[string, string, string[]]> = [
   [componentsCss, ".btn.btn-ghost.danger:hover:not(:disabled)", ["background: var(--danger-hover)", "color: var(--danger-ink)"]],
   [componentsCss, ".btn.btn-outline", ["background: var(--surface-2)", "color: var(--ink)"]],
   [componentsCss, ".segment-item.on", ["background: var(--seg-active)", "color: var(--seg-active-ink)"]],
+  [componentsCss, ".segment-item:hover:not(:disabled):not(.on)", ["color: var(--ink)"]],
   [pagesCss, ".mcard .segment-item.on", ["color: var(--seg-active-ink)"]],
   [pagesCss, ".history-toolbar .segment-item.on", ["color: var(--seg-active-ink)"]],
   [pagesCss, ".preset-chip.active:focus-visible", ["outline-offset: 2px"]],
@@ -354,6 +355,13 @@ test("the dark selected segment fill separates from its track", () => {
   assert.ok(
     value >= INDICATOR_MIN,
     `dark --seg-active on --neutral-60 is ${value.toFixed(2)}:1 (needs ${INDICATOR_MIN}:1)`,
+  );
+  // Hovering a selected segment must not repaint its label with --ink: in
+  // dark theme that puts near-white text on the light selected pill.
+  assert.doesNotMatch(
+    componentsCss,
+    /\.segment-item:hover:not\(:disabled\)\s*\{/,
+    "the hover rule must exclude the selected segment (.on) or its dark label turns invisible",
   );
 });
 

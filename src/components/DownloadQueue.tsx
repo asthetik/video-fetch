@@ -277,7 +277,8 @@ export function DownloadQueue({
               applyPatch(updated);
               // A job that finished before the pause landed comes back
               // unchanged: there is nothing to pause, and nothing failed.
-              if (updated.status === "done" || updated.status === "failed") {
+              // A failed row is a real failure and stays in the failure bucket.
+              if (updated.status === "done") {
                 outcome = "ended";
               } else if (updated.status !== "paused") {
                 outcome = "failed";

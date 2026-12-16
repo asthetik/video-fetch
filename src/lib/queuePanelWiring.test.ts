@@ -61,8 +61,8 @@ test("group actions walk children in order through the single-job APIs", () => {
   );
   assert.match(
     queue,
-    /if \(updated\.status === "done" \|\| updated\.status === "failed"\) \{\s*outcome = "ended";\s*\} else if \(updated\.status !== "paused"\) \{\s*outcome = "failed";/,
-    "a pause that landed on an already-finished row counts as ended, neither success nor failure",
+    /if \(updated\.status === "done"\) \{\s*outcome = "ended";\s*\} else if \(updated\.status !== "paused"\) \{\s*outcome = "failed";/,
+    "a pause that landed on a naturally finished row counts as ended; a failed row stays in the failure bucket",
   );
   assert.match(
     queue,

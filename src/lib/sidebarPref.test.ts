@@ -150,7 +150,7 @@ test("the shortcut hint, aria-keyshortcuts and handler agree per platform", () =
   );
   assert.match(
     app,
-    /if \(event\.code !== "KeyN" && event\.key\.toLowerCase\(\) !== "n"\) \{\s*return;\s*\}/,
-    "the shortcut must match the physical KeyN as well as the layout's n so non-Latin layouts keep working",
+    /const matchesShortcut = \/\^\[a-z\]\$\/i\.test\(event\.key\)\s*\?\s*event\.key\.toLowerCase\(\) === "n"\s*:\s*event\.code === "KeyN";\s*if \(!matchesShortcut\) \{\s*return;\s*\}/,
+    "Latin layouts must match the character n (Dvorak's labelled N; no misfire on physical KeyN), while non-Latin layouts fall back to event.code KeyN",
   );
 });

@@ -105,3 +105,28 @@ export function orderFailedByRecency(
     job.status === "failed" ? ordered[index++] : job,
   );
 }
+
+/**
+ * Ids that were non-failed in the previous snapshot and are failed in the
+ * fresh one (backend list order). A reload can be the first place a failure
+ * becomes visible when the progress event lands after it, so the hook records
+ * failure recency for these transitions too. Rows absent from the previous
+ * snapshot (initial load, newly enqueued) are excluded so a first page of
+ * legacy failures never gets marked as freshly failed in reverse order.
+ */
+export function newlyFailedIds(
+  previous: DownloadJob[],
+  fresh: DownloadJob[],
+): string[] {
+  const previousStatus = new Map(
+    previous.map((job) => [job.id, job.status]),
+  );
+  return fresh
+    .filter(
+      (job) =>
+        job.status === "failed" &&
+        previousStatus.has(job.id) &&
+        previousStatus.get(job.id) !== "failed",
+    )
+    .map((job) => job.id);
+}

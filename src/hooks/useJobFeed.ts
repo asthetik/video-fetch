@@ -4,12 +4,14 @@ import { api } from "../lib/tauri";
 import { loadJobsFromStore, invalidateJobListLoader } from "../lib/jobListLoader";
 import { toErrorMessage } from "../lib/asyncAction";
 import { createListenerBag } from "../lib/listenerBag";
-import { applyProgressPatch, orderFailedByRecency, replaceJob } from "../lib/jobFeedReducer";
+import { applyProgressPatch, newlyFailedIds, orderFailedByRecency, replaceJob } from "../lib/jobFeedReducer";
 import type { DownloadProgressPayload } from "../lib/downloadProgress";
 import type { DownloadJob } from "../types";
 
 /** Trailing wait before a terminal patch triggers its forced reload. */
 const TERMINAL_RELOAD_MS = 200;
+/** Upper bound on how long a resettable burst may postpone the forced reload. */
+const FORCED_RELOAD_MAX_WAIT_MS = 1000;
 
 export interface JobFeed {
   /** Backend-order snapshot; sorting and grouping are derived by the consumer. */
@@ -47,11 +49,17 @@ export function useJobFeed(): JobFeed {
   // Trailing timer that coalesces forced reloads (terminal patches and
   // mutation patches) behind one fresh list_jobs call.
   const terminalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // When the current debounce window started, so a continuous stream of
+  // invalidations cannot postpone the forced reload forever.
+  const forcedReloadFirstAtRef = useRef<number | null>(null);
   // Session failure recency (job id -> monotonic failure order). A forced
   // reload returns created_at order, which would otherwise undo the
   // newest-failed-first placement the live patch gave the failed section.
   const failureRecencyRef = useRef(new Map<string, number>());
   const failureCounterRef = useRef(0);
+  // Recency of rows deleted this session, kept for the verify-undo window: an
+  // undo puts a failed row back and it must keep its place in 最近失败.
+  const removedRecencyRef = useRef(new Map<string, number>());
 
   const markFailed = useCallback((id: string) => {
     failureCounterRef.current += 1;
@@ -80,10 +88,18 @@ export function useJobFeed(): JobFeed {
       if (seq !== requestSeqRef.current) {
         return;
       }
+      // A reload can be the first place a failure becomes visible when the
+      // progress event lands after it: record those transitions now (reverse
+      // order so the fresh list's first row receives the highest counter).
+      const recency = failureRecencyRef.current;
+      for (const id of newlyFailedIds(jobsRef.current, list).reverse()) {
+        if (!recency.has(id)) {
+          markFailed(id);
+        }
+      }
       // Prune recency entries that left the failed set (deleted, retried,
       // restored), then re-assert the surviving failure order on the fresh
       // snapshot.
-      const recency = failureRecencyRef.current;
       const failedIds = new Set(
         list.filter((job) => job.status === "failed").map((job) => job.id),
       );
@@ -109,22 +125,33 @@ export function useJobFeed(): JobFeed {
         setLoading(false);
       }
     }
-  }, []);
+  }, [markFailed]);
 
   useEffect(() => {
     void reload();
   }, [reload]);
 
-  // One trailing forced reload coalesces every invalidation in a burst
-  // (terminal patches and mutation patches): it starts after the writes, so it
-  // can never join a pre-write snapshot.
+  // Debounce a burst of invalidations into one trailing forced reload. A
+  // continuous stream (e.g. unknown-id progress ticks for several unseen
+  // rows) may reset the debounce only until the max wait, after which the
+  // armed timer fires anyway so the reload is never starved.
   const scheduleForcedReload = useCallback(() => {
-    if (terminalTimerRef.current === null) {
-      terminalTimerRef.current = setTimeout(() => {
-        terminalTimerRef.current = null;
-        void reload({ force: true });
-      }, TERMINAL_RELOAD_MS);
+    const now = Date.now();
+    if (terminalTimerRef.current !== null) {
+      const firstAt = forcedReloadFirstAtRef.current ?? now;
+      if (now - firstAt < FORCED_RELOAD_MAX_WAIT_MS) {
+        clearTimeout(terminalTimerRef.current);
+      } else {
+        return;
+      }
+    } else {
+      forcedReloadFirstAtRef.current = now;
     }
+    terminalTimerRef.current = setTimeout(() => {
+      terminalTimerRef.current = null;
+      forcedReloadFirstAtRef.current = null;
+      void reload({ force: true });
+    }, TERMINAL_RELOAD_MS);
   }, [reload]);
 
   const applyPatch = useCallback((job: DownloadJob) => {
@@ -147,7 +174,11 @@ export function useJobFeed(): JobFeed {
     // An in-flight reload started before the delete carries the row: drop it
     // so the deleted row cannot be resurrected when it lands.
     invalidateInFlightReload();
-    failureRecencyRef.current.delete(id);
+    const recency = failureRecencyRef.current.get(id);
+    if (recency !== undefined) {
+      removedRecencyRef.current.set(id, recency);
+      failureRecencyRef.current.delete(id);
+    }
     const next = jobsRef.current.filter((job) => job.id !== id);
     jobsRef.current = next;
     setJobs(next);
@@ -167,9 +198,16 @@ export function useJobFeed(): JobFeed {
       const result = applyProgressPatch(jobsRef.current, patch);
       if (result.kind === "unknown") {
         // A row the snapshot has never seen (or a terminal event whose
-        // snapshot lacks it): fetch fresh instead of coalescing into an
-        // in-flight pre-event snapshot.
-        void reload({ force: true });
+        // snapshot lacks it): drop any in-flight pre-event snapshot and let
+        // the debounced forced reload fetch fresh (bursts of unknown ticks
+        // collapse into one request). A failed row still needs its failure
+        // recency recorded so the fresh snapshot cannot drop it down the
+        // failed slice; the reload's prune step drops it if the row is gone.
+        if (patch.status === "failed") {
+          markFailed(patch.id);
+        }
+        invalidateInFlightReload();
+        scheduleForcedReload();
         return;
       }
       jobsRef.current = result.jobs;
@@ -198,7 +236,14 @@ export function useJobFeed(): JobFeed {
 
     // An undo on one surface must refresh the other: restore emits this
     // event instead of relying on the deleting page still being mounted.
-    void listen<string>("download://restored", () => {
+    void listen<string>("download://restored", (event) => {
+      // An undone delete puts a failed row back: restore the recency it had
+      // when deleted so it keeps its place in the recent-failed slice.
+      const stashed = removedRecencyRef.current.get(event.payload);
+      if (stashed !== undefined) {
+        removedRecencyRef.current.delete(event.payload);
+        failureRecencyRef.current.set(event.payload, stashed);
+      }
       // A restore is a mutation (a row came back): force a fresh fetch.
       void reload({ force: true });
     }).then(listeners.track);
