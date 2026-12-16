@@ -32,7 +32,11 @@
 }
 
 .video-thumb-empty {
-  background: linear-gradient(135deg, #ffe8f0 0%, #ffd1df 50%, #f8b6cb 100%);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--thumb-rose) 14%, var(--surface-2)) 0%,
+    color-mix(in srgb, var(--thumb-rose) 34%, var(--surface-3)) 100%
+  );
 }
 
 .thumb-badge {
@@ -477,7 +481,7 @@
   min-width: 0;
 }
 
-.q-group .q-title {
+.q-group-head .q-title {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -563,6 +567,13 @@
 }
 
 .done-children .q-row + .q-row {
+  border-top: 1px solid var(--border-l2);
+}
+
+.done-more {
+  display: flex;
+  justify-content: center;
+  padding: 10px 16px;
   border-top: 1px solid var(--border-l2);
 }
 

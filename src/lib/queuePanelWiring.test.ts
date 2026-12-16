@@ -12,11 +12,27 @@ const PANEL = join(import.meta.dirname, "..", "components", "queue", "QueuePanel
 const GROUP = join(import.meta.dirname, "..", "components", "queue", "QueueGroupRow.tsx");
 const ITEM = join(import.meta.dirname, "..", "components", "queue", "QueueItemRow.tsx");
 const FOOTER = join(import.meta.dirname, "..", "components", "queue", "QueueDoneFooter.tsx");
+const STYLES = join(import.meta.dirname, "..", "styles", "pages.css");
 const queue = readFileSync(QUEUE, "utf8");
 const panel = readFileSync(PANEL, "utf8");
 const group = readFileSync(GROUP, "utf8");
 const item = readFileSync(ITEM, "utf8");
 const footer = readFileSync(FOOTER, "utf8");
+const styles = readFileSync(STYLES, "utf8");
+
+test("group op failures log their cause and only group header titles are flex-row titles", () => {
+  assert.match(
+    queue,
+    /catch \(err\) \{\s*failed \+= 1;\s*logUi\(/,
+    "a failed child call must log its cause instead of being swallowed",
+  );
+  assert.match(styles, /\.q-group-head \.q-title \{/);
+  assert.doesNotMatch(
+    styles,
+    /\.q-group \.q-title \{/,
+    "the header-only flex title rule must not match child rows (it breaks ellipsis)",
+  );
+});
 
 test("group actions walk children in order through the single-job APIs", () => {
   assert.match(queue, /for \(const job of groupTargets\(group, op\)\)/);
@@ -112,6 +128,29 @@ test("done footer is sticky, folded by default, and guarded against zero-byte co
   assert.match(footer, /已完成 \{doneJobs\.length\} 项/);
   assert.match(footer, /totalBytes > 0 && \([\s\S]{0,120}?共 \{formatBytes\(totalBytes\)\}/, "only shown when a positive total is known");
   assert.match(footer, /size != null && Number\.isFinite\(size\) && size > 0/);
+  assert.match(footer, /const DONE_RENDER_LIMIT = 100;/, "expanded done rows must be windowed");
+  assert.match(footer, /const visible = doneJobs\.slice\(0, limit\);/, "render only the visible window of done rows");
+  assert.match(footer, /\{hidden > 0 && \([\s\S]{0,700}?显示更多（还有 \{hidden\} 条）/, "long done lists must offer a show-more control");
+  assert.match(
+    footer,
+    /if \(limit \+ DONE_RENDER_LIMIT >= doneJobs\.length\) \{\s*focusGroupRef\.current = true;\s*\}\s*setLimit\(\(n\) => n \+ DONE_RENDER_LIMIT\);/,
+    "show-more must widen the window by one render batch and arm the final-batch focus handoff",
+  );
+  assert.match(
+    panel,
+    /\{doneJobs\.length > 0 && \(\s*<QueueDoneFooter/,
+    "the footer unmounts when the last done job is cleared so its render window resets on remount",
+  );
+  assert.match(
+    footer,
+    /tabIndex=\{-1\}[\s\S]{0,80}?ref=\{groupRef\}/,
+    "the completed-list container must be programmatically focusable",
+  );
+  assert.match(
+    footer,
+    /useLayoutEffect\(\(\) => \{[\s\S]{0,120}?if \(!focusGroupRef\.current\) \{\s*return;\s*\}[\s\S]{0,80}?focusGroupRef\.current = false;[\s\S]{0,80}?if \(hidden === 0\) \{\s*groupRef\.current\?\.focus\(\{ preventScroll: true \}\);/,
+    "the final show-more batch must hand focus to the list in a layout effect, guarded and one-shot",
+  );
 });
 
 test("group row shows the PBadge, degrades missing bytes, and folds children", () => {

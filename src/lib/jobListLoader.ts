@@ -48,6 +48,14 @@ export function loadJobsFromStore(
   return request;
 }
 
+/** Drop the coalesced in-flight slot without cancelling existing waiters.
+ * Callers that start after an invalidation (e.g. a terminal progress patch
+ * that bumps the feed sequence) issue a fresh request instead of attaching
+ * to a snapshot taken before the write. */
+export function invalidateJobListLoader(): void {
+  inFlight = null;
+}
+
 /** Test seam: clear the in-flight slot between tests. */
 export function resetJobListLoaderForTests(): void {
   inFlight = null;

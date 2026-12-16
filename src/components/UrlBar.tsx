@@ -1,5 +1,6 @@
 import { ArrowDown } from "lucide-react";
 import { useCallback, useEffect, useRef } from "react";
+import { BiliGlyph } from "./BiliGlyph";
 import {
   EMPTY_RESOLVE_GATE,
   gateInputChange,
@@ -175,6 +176,7 @@ export function UrlBar({
     <>
       <div className="composer">
         <div className="composer-input">
+          <BiliGlyph className="composer-glyph" />
           <input
             ref={inputRef}
             id="video-url"

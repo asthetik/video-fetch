@@ -17,8 +17,8 @@ import {
 import { createListenerBag } from "../lib/listenerBag";
 import { claimSurvivesDiscard } from "../lib/resolveClaim";
 import { AuthChip } from "../components/AuthChip";
-import { BiliGlyph } from "../components/BiliGlyph";
 import { DownloadQueue } from "../components/DownloadQueue";
+import { whenSettingsWritesSettled } from "../components/settings/useSettingsDraft";
 import { SpaceListView } from "../components/SpaceListView";
 import { UrlBar } from "../components/UrlBar";
 import { VideoCard } from "../components/VideoCard";
@@ -35,6 +35,8 @@ interface HomePageProps {
   onOpenSettings: (opener: HTMLElement) => void;
   /** Bumped by the sidebar's 新建下载 and ⌘N: reset the composer in place. */
   newDownloadSignal: number;
+  /** Bumped when the settings modal closes: re-read settings the modal saved. */
+  settingsVersion: number;
   active?: boolean;
 }
 
@@ -44,6 +46,7 @@ export function HomePage({
   onOpenHistory,
   onOpenSettings,
   newDownloadSignal,
+  settingsVersion,
   active = true,
 }: HomePageProps) {
   const [url, setUrl] = useState("");
@@ -197,27 +200,31 @@ export function HomePage({
   }, []);
 
   // The workspace chip mirrors the configured save directory; refresh each
-  // time the source page becomes active so a change made in settings shows
-  // up on return.
+  // time the source page becomes active or the settings modal closes, so a
+  // change made in settings shows up on return.
   useEffect(() => {
     if (!active) {
       return;
     }
     let cancelled = false;
-    api
-      .getSettings()
-      .then((settings) => {
-        if (!cancelled) {
-          setSaveDir(settings.save_dir ?? "");
-        }
-      })
-      .catch(() => {
-        // A failed read leaves the chip on "使用默认下载目录"; downloads still run.
-      });
+    void (async () => {
+      // The modal's unmount flush is queued asynchronously; wait for every
+      // queued settings write so the chip never reads the pre-edit directory.
+      await whenSettingsWritesSettled();
+      if (cancelled) {
+        return;
+      }
+      const settings = await api.getSettings();
+      if (!cancelled) {
+        setSaveDir(settings.save_dir ?? "");
+      }
+    })().catch(() => {
+      // A failed read leaves the chip on "使用默认下载目录"; downloads still run.
+    });
     return () => {
       cancelled = true;
     };
-  }, [active]);
+  }, [active, settingsVersion]);
 
   // 新建下载 / ⌘N: drop the composer contents and result without touching
   // the queue. The URL bar's gate resets too, so re-pasting the same link
@@ -354,10 +361,6 @@ export function HomePage({
       <AuthChip />
       <div className="stack">
         <div className="hero-group">
-          <h1 className="headline">
-            <BiliGlyph className="headline-glyph" />
-            <span>下载哔哩哔哩视频</span>
-          </h1>
           <div className="workspace-row">
             <button
               type="button"

@@ -1,14 +1,15 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
+  CirclePlus,
   FileText,
   History,
   Info,
   PanelLeft,
-  Plus,
   Settings2,
 } from "lucide-react";
 import { BrandMark } from "./BrandMark";
 import { BiliGlyph } from "./BiliGlyph";
+import { isMacUserAgent } from "../lib/platform";
 import type { AppPage, GlobalPage, SourceId } from "./PageTransition";
 import type { SettingsSection } from "./settings/types";
 
@@ -49,10 +50,13 @@ const FOOT_NAV: {
   { id: "about", section: "about", label: "关于", icon: <Info size={17} strokeWidth={1.6} aria-hidden="true" /> },
 ];
 
-const SHORTCUT_LABEL =
-  typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent)
-    ? "⌘N"
-    : "Ctrl+N";
+const IS_MAC =
+  typeof navigator !== "undefined" && isMacUserAgent(navigator.userAgent);
+const SHORTCUT_LABEL = IS_MAC ? "⌘N" : "Ctrl+N";
+
+/** Wide-content fade-out length; the rail layout swaps in at settle, halfway
+ * through the 300ms sidebar slide. */
+const COLLAPSE_SETTLE_MS = 150;
 
 export function Sidebar({
   page,
@@ -66,16 +70,65 @@ export function Sidebar({
   const expandBtnRef = useRef<HTMLButtonElement>(null);
   const moveFocusRef = useRef(false);
 
+  // Keep the expanded content mounted and frozen at its expanded width while
+  // it fades out; only a settled collapse swaps to the rail layout.
+  const [settled, setSettled] = useState(collapsed);
+  useLayoutEffect(() => {
+    if (!collapsed) {
+      setSettled(false);
+      return;
+    }
+    const calm =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (calm) {
+      setSettled(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setSettled(true), COLLAPSE_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [collapsed]);
+  const wide = !collapsed || !settled;
+  // Only a live collapse fades the rail in; a cold collapsed start stays still.
+  const animateRail = useRef(!collapsed);
+  if (!collapsed) {
+    animateRail.current = true;
+  }
+  const innerClass = [
+    "sidebar-inner",
+    !wide ? "rail" : "",
+    !wide && animateRail.current ? "rail-in" : "",
+    collapsed && wide ? "fading" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   // Collapsing hides the button that was just pressed: hand focus to the
-  // counterpart so keyboard users stay inside the sidebar.
+  // counterpart so keyboard users stay inside the sidebar. The rail toggle
+  // only exists once the collapse settles, and the delayed handoff must not
+  // steal focus the user moved elsewhere during the fade.
   useEffect(() => {
     if (!moveFocusRef.current) {
       return;
     }
+    if (collapsed && !settled) {
+      return;
+    }
     moveFocusRef.current = false;
+    const active = document.activeElement;
+    const pressed = collapsed ? collapseBtnRef.current : expandBtnRef.current;
+    const counterpart = collapsed ? expandBtnRef.current : collapseBtnRef.current;
+    if (
+      active &&
+      active !== document.body &&
+      active !== pressed &&
+      active !== counterpart
+    ) {
+      return;
+    }
     const target = collapsed ? expandBtnRef.current : collapseBtnRef.current;
-    target?.focus();
-  }, [collapsed]);
+    target?.focus({ preventScroll: true });
+  }, [collapsed, settled]);
 
   function toggle(next: boolean) {
     moveFocusRef.current = true;
@@ -124,63 +177,67 @@ export function Sidebar({
       id="app-sidebar"
       className={`sidebar${collapsed ? " collapsed" : ""}`}
     >
-      <button
-        ref={expandBtnRef}
-        type="button"
-        className="rail-expand"
-        aria-label="展开侧栏"
-        title="展开侧栏"
-        aria-controls="app-sidebar"
-        aria-expanded={!collapsed}
-        onClick={() => toggle(false)}
-      >
-        <PanelLeft size={18} strokeWidth={1.75} aria-hidden="true" />
-      </button>
-
-      <div className="logo-row">
-        <span className="brand">
-          <BrandMark className="brand-mark" />
-          <span className="brand-name">影取</span>
-        </span>
-        <button
-          ref={collapseBtnRef}
-          type="button"
-          className="icon-btn sidebar-toggle"
-          aria-label="收起侧栏"
-          title="收起侧栏"
-          aria-controls="app-sidebar"
-          aria-expanded={!collapsed}
-          onClick={() => toggle(true)}
+      <div className={innerClass}>
+        <div
+          className="logo-row"
+          data-tauri-drag-region={IS_MAC ? "deep" : undefined}
         >
-          <PanelLeft size={16} strokeWidth={1.75} aria-hidden="true" />
-        </button>
-      </div>
-
-      <div className="new-task-row">
-        <button
-          type="button"
-          className="new-task"
-          aria-label="新建下载"
-          aria-keyshortcuts="Meta+N Control+N"
-          title="新建下载"
-          onClick={onNewDownload}
-        >
-          <Plus size={14} strokeWidth={2} aria-hidden="true" />
-          <span>新建下载</span>
-          <span className="new-task-shortcut" aria-hidden="true">
-            {SHORTCUT_LABEL}
+          <span className="brand">
+            <BrandMark className="brand-mark" />
+            <span className="brand-name">影取</span>
           </span>
-        </button>
+          <button
+            ref={collapseBtnRef}
+            type="button"
+            className="icon-btn sidebar-toggle"
+            aria-label="收起侧栏"
+            title="收起侧栏"
+            aria-controls="app-sidebar"
+            aria-expanded={!collapsed}
+            onClick={() => toggle(true)}
+          >
+            <PanelLeft size={16} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+          <button
+            ref={expandBtnRef}
+            type="button"
+            className="rail-expand"
+            aria-label="展开侧栏"
+            title="展开侧栏"
+            aria-controls="app-sidebar"
+            aria-expanded={!collapsed}
+            onClick={() => toggle(false)}
+          >
+            <PanelLeft size={18} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="new-task-row">
+          <button
+            type="button"
+            className="new-task"
+            aria-label="新建下载"
+            aria-keyshortcuts="Meta+N Control+N"
+            title="新建下载"
+            onClick={onNewDownload}
+          >
+            <CirclePlus size={14} strokeWidth={1.6} aria-hidden="true" />
+            <span className="new-task-label">新建下载</span>
+            <span className="new-task-shortcut" aria-hidden="true">
+              {SHORTCUT_LABEL}
+            </span>
+          </button>
+        </div>
+
+        <nav className="nav" aria-label="主导航">
+          <div className="nav-group">{SOURCE_NAV.map(renderItem)}</div>
+          <div className="nav-group">{GLOBAL_NAV.map(renderItem)}</div>
+        </nav>
+
+        <nav className="foot-area" aria-label="辅助导航">
+          <div className="nav-group">{FOOT_NAV.map(renderFootItem)}</div>
+        </nav>
       </div>
-
-      <nav className="nav" aria-label="主导航">
-        <div className="nav-group">{SOURCE_NAV.map(renderItem)}</div>
-        <div className="nav-group">{GLOBAL_NAV.map(renderItem)}</div>
-      </nav>
-
-      <nav className="foot-area" aria-label="辅助导航">
-        <div className="nav-group">{FOOT_NAV.map(renderFootItem)}</div>
-      </nav>
     </aside>
   );
 }

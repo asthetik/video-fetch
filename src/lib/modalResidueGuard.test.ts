@@ -58,19 +58,22 @@ test("every queue dialog is gated on the page's active flag", () => {
 });
 
 test("deactivating the queue clears pending dialog state", () => {
-  assert.match(
-    queue,
-    /if \(!active\) \{[\s\S]*?setPendingDelete\(null\);[\s\S]*?setPendingCancel\(null\);[\s\S]*?setConfirmCancelAll\(false\);/,
-    "returning to the page must not silently re-open a dialog left behind",
+  const block = /if \(!active\) \{\n([\s\S]*?)\n    \}/.exec(queue)?.[1];
+  assert.ok(
+    block,
+    "the queue must clear its dialogs inside the `if (!active)` effect",
   );
   for (const reset of [
+    "setPendingDelete(null);",
+    "setPendingCancel(null);",
     "setPendingDeleteGroup(null);",
     "setPendingCancelGroup(null);",
+    "setConfirmCancelAll(false);",
     "setConfirmClearDone(false);",
   ]) {
     assert.ok(
-      queue.includes(reset),
-      `deactivating the queue must also clear ${reset}`,
+      block.includes(reset),
+      `deactivating the queue must clear ${reset} inside the !active block`,
     );
   }
 });

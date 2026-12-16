@@ -1,7 +1,8 @@
-/* Shell: sidebar (280px / 56px rail) + main scroll area + source page chrome.
+/* Shell: sidebar (180px / 56px rail) + main scroll area + source page chrome.
    Geometry follows the scheme C prototype (DeepSeek Harness sidebar/main). */
 
 .app {
+  position: relative;
   display: flex;
   height: 100vh;
   overflow: hidden;
@@ -9,31 +10,23 @@
 
 /* ─── sidebar ─── */
 .sidebar {
-  width: 280px;
+  width: 180px;
   flex: none;
   height: 100vh;
-  display: flex;
-  flex-direction: column;
-  padding: 6px 8px;
-  transition: width 0.18s var(--ease), padding 0.18s var(--ease);
+  overflow: hidden;
+  transition: width 0.3s var(--ease);
   background-color: var(--sidebar-fill);
-  background-image:
-    linear-gradient(
-      to bottom,
-      rgb(122 155 240 / 0.1),
-      rgb(122 155 240 / 0) 35%,
-      rgb(143 137 184 / 0) 68%,
-      rgb(143 137 184 / 0.09)
-    ),
-    linear-gradient(
-      color-mix(in srgb, color-mix(in srgb, #f9fafb 97%, rgb(122 155 240)) 40%, #ffffff),
-      color-mix(in srgb, color-mix(in srgb, #f9fafb 97%, rgb(122 155 240)) 40%, #ffffff)
-    );
+  background-image: linear-gradient(
+    to bottom,
+    rgb(122 155 240 / 0.1),
+    rgb(122 155 240 / 0) 35%,
+    rgb(143 137 184 / 0) 68%,
+    rgb(143 137 184 / 0.09)
+  );
   border-right: 0.5px solid var(--border-l3);
 }
 
 html[data-theme="dark"] .sidebar {
-  background-color: #1b1b1c;
   background-image: linear-gradient(
     to bottom,
     rgb(122 155 240 / 0.08),
@@ -41,6 +34,60 @@ html[data-theme="dark"] .sidebar {
     rgb(143 137 184 / 0) 68%,
     rgb(143 137 184 / 0.07)
   );
+}
+
+/* The sliding column clips this frozen-width inner layer: during a collapse
+   the expanded layout holds its 180px width and fades out in place, then the
+   rail layout swaps in at settle (DeepSeek Harness's slide + crossfade). */
+.sidebar-inner {
+  width: 180px;
+  height: 100%;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding: 0 8px 6px;
+  box-sizing: border-box;
+}
+
+.sidebar-inner:not(.rail) > * {
+  animation: wide-in 200ms var(--ease);
+}
+
+.sidebar-inner.fading {
+  opacity: 0;
+  transition: opacity 150ms var(--ease);
+}
+
+.sidebar-inner.rail {
+  width: 56px;
+  padding: 0 10px 6px;
+}
+
+.sidebar-inner.rail-in > * {
+  animation: rail-in 150ms var(--ease) backwards;
+}
+
+.sidebar-inner.rail-in > .foot-area {
+  animation-name: rail-fade-in;
+}
+
+@keyframes wide-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes rail-in {
+  from {
+    opacity: 0;
+    transform: translateX(46px);
+  }
+}
+
+@keyframes rail-fade-in {
+  from {
+    opacity: 0;
+  }
 }
 
 .logo-row {
@@ -52,11 +99,81 @@ html[data-theme="dark"] .sidebar {
   justify-content: space-between;
 }
 
+/* macOS runs with an overlay titlebar (tauri.macos.conf.json): the webview
+   covers the top of the window, so a real 32px strip element at the top holds
+   the native traffic lights (deepseek-harness's topStrip pattern, spanning
+   the window rather than the sidebar column so the collapsed rail never
+   slides under the lights). WKWebView ignores -webkit-app-region, so window
+   dragging uses Tauri's injected data-tauri-drag-region script: App.tsx marks
+   the strip and Sidebar.tsx marks the macOS brand row deep (clickable buttons
+   inside stay clickable; the script skips them). Other platforms keep the
+   native titlebar: the strip stays display:none and these rules do not
+   apply. The settings overlay (z-index 1000) covers the strip while the
+   modal is open, so the window is not draggable then — accepted. The
+   hairline sits on .main's top edge, not the strip's bottom, so it never
+   cuts the sidebar wash that continues below the strip. Native fullscreen
+   hides the traffic lights, so html.is-macos.is-fullscreen removes the top
+   offset, hides the strip and drops the main hairline. */
+html.is-macos .app {
+  padding-top: 32px;
+  box-sizing: border-box;
+}
+
+.titlebar-strip {
+  display: none;
+}
+
+html.is-macos .titlebar-strip {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 32px;
+  z-index: 30;
+  background-color: var(--sidebar-fill);
+  background-image: linear-gradient(
+    to bottom,
+    rgb(122 155 240 / 0.1),
+    rgb(122 155 240 / 0.1)
+  );
+}
+
+html[data-theme="dark"].is-macos .titlebar-strip {
+  background-image: linear-gradient(
+    to bottom,
+    rgb(122 155 240 / 0.08),
+    rgb(122 155 240 / 0.08)
+  );
+}
+
+html.is-macos .sidebar,
+html.is-macos .main {
+  height: 100%;
+}
+
+html.is-macos .app > .main {
+  border-top: 0.5px solid var(--border-l3);
+}
+
+html.is-macos.is-fullscreen .app {
+  padding-top: 0;
+}
+
+html.is-macos.is-fullscreen .titlebar-strip {
+  display: none;
+}
+
+html.is-macos.is-fullscreen .app > .main {
+  border-top: 0;
+}
+
 .brand {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 24px;
+  flex: none;
   color: var(--ink);
 }
 
@@ -71,14 +188,18 @@ html[data-theme="dark"] .sidebar {
   line-height: 24px;
   font-weight: 600;
   letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 
-/* New-download bar: 38px, radius 12, 0.5px hairline, glass fill; shortcut
-   hint shows on hover/focus. */
+/* New-download bar: deepseek-harness's newSession look scaled to our 180px
+   sidebar — a compact 32px hairline button (r-md radius, glass fill) with a
+   centered circle-plus icon + 13px label; the harness's ~18px gap to the nav
+   (16px bottom margin + 2px nav top padding) separates the two, and the
+   shortcut hint shows on hover/focus. */
 .new-task-row {
   flex: none;
   display: flex;
-  margin: 0 4px 6px;
+  margin: 0 4px 16px;
 }
 
 .new-task {
@@ -88,18 +209,24 @@ html[data-theme="dark"] .sidebar {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 38px;
-  padding: 8px 12px;
+  height: 32px;
+  padding: 0 10px;
   border: none;
   border-radius: var(--r-md);
   background: var(--glass-fill);
   box-shadow: inset 0 0 0 0.5px var(--border-l3);
   color: var(--ink);
-  font-size: 14px;
-  line-height: 22px;
+  font-size: 13px;
+  line-height: 20px;
   font-weight: 500;
   cursor: pointer;
   transition: background-color var(--micro-ms) var(--ease);
+}
+
+.new-task > svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
 }
 
 .new-task:hover {
@@ -108,13 +235,13 @@ html[data-theme="dark"] .sidebar {
 
 .new-task-shortcut {
   position: absolute;
-  right: 10px;
+  right: 8px;
   top: 50%;
   transform: translateY(-50%);
   opacity: 0;
   font-weight: 400;
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: 11px;
   transition: opacity var(--micro-ms) var(--ease);
 }
 
@@ -187,13 +314,18 @@ html[data-theme="dark"] .sidebar {
   padding-top: 8px;
 }
 
-/* Collapsed sidebar: 56px icon rail (36×36 controls, 10px side padding). */
+/* Collapsed sidebar: 56px icon rail (36×36 controls, 10px side padding).
+   Vertical anchors mirror the expanded layout: the rail toggle shares the
+   sidebar toggle's centre (y 28), New download shares its centre (y 72), the
+   first nav row shares its centre (y 122), and the footer stays bottom-pinned
+   with the same 6px foot. With no top padding the brand row sits 8px under
+   the 32px title strip. The inner layer swaps to this rail layout only after
+   the expanded content fades, then the rail items slide in. */
 .rail-expand {
   display: none;
   flex: none;
   width: 36px;
   height: 36px;
-  margin: 0 auto 12px;
   align-items: center;
   justify-content: center;
   border: none;
@@ -209,82 +341,67 @@ html[data-theme="dark"] .sidebar {
 
 .sidebar.collapsed {
   width: 56px;
-  padding: 18px 10px 10px;
 }
 
-.sidebar.collapsed .logo-row {
-  display: none;
+.sidebar-inner.rail .logo-row {
+  padding: 0;
+  justify-content: center;
 }
 
-.sidebar.collapsed .rail-expand {
+.sidebar-inner.rail .rail-expand {
   display: flex;
 }
 
-.sidebar.collapsed .new-task-row {
-  margin: 0 0 12px;
+.sidebar-inner.rail .brand,
+.sidebar-inner.rail .sidebar-toggle,
+.sidebar-inner.rail .new-task-label,
+.sidebar-inner.rail .new-task-shortcut,
+.sidebar-inner.rail .nav-item > span {
+  display: none;
 }
 
-.sidebar.collapsed .new-task {
-  width: 36px;
+.sidebar-inner.rail .new-task-row {
+  margin: -2px 0 14px;
+}
+
+.sidebar-inner.rail .new-task {
   height: 36px;
   padding: 0;
   gap: 0;
   background: transparent;
   box-shadow: none;
-  justify-content: center;
-  flex: none;
 }
 
-.sidebar.collapsed .new-task:hover {
+.sidebar-inner.rail .new-task:hover {
   background: var(--hover);
 }
 
-.sidebar.collapsed .new-task span {
-  display: none;
-}
-
-.sidebar.collapsed .new-task svg {
+.sidebar-inner.rail .new-task > svg {
   width: 18px;
   height: 18px;
 }
 
-.sidebar.collapsed .nav {
+.sidebar-inner.rail .nav {
   gap: 12px;
-  align-items: center;
   padding: 0 0 8px;
 }
 
-.sidebar.collapsed .nav-group {
-  align-items: center;
+.sidebar-inner.rail .nav-group {
   gap: 4px;
 }
 
-.sidebar.collapsed .nav-item {
-  width: 36px;
+.sidebar-inner.rail .nav-item {
   height: 36px;
   min-height: 36px;
-  padding: 0;
-  justify-content: center;
-  border-radius: var(--r-md);
 }
 
-.sidebar.collapsed .nav-item span {
-  display: none;
-}
-
-.sidebar.collapsed .nav-item > svg,
-.sidebar.collapsed .nav-glyph {
+.sidebar-inner.rail .nav-item > svg {
   width: 18px;
   height: 18px;
 }
 
-.sidebar.collapsed .foot-area {
+.sidebar-inner.rail .foot-area {
   padding-top: 8px;
-}
-
-.sidebar.collapsed .foot-area .nav-group {
-  align-items: center;
-  gap: 4px;
 }
 
 /* ─── main scroll area ─── */
@@ -384,7 +501,7 @@ html[data-theme="dark"] .sidebar {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--ink-caption);
+  background: var(--ink-3);
   flex: none;
 }
 
@@ -430,7 +547,7 @@ html[data-theme="dark"] .sidebar {
   opacity: 1;
 }
 
-/* ─── source page hero + composer ─── */
+/* ─── source page stack + composer ─── */
 .stack {
   margin: auto 0;
   width: 100%;
@@ -443,25 +560,6 @@ html[data-theme="dark"] .sidebar {
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-
-.headline {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  margin: 0;
-  font-size: 26px;
-  line-height: 32px;
-  font-weight: 500;
-  color: var(--ink);
-  letter-spacing: 0;
-}
-
-.headline-glyph {
-  width: 30px;
-  height: 30px;
-  flex: none;
 }
 
 .workspace-row {
@@ -509,15 +607,14 @@ html[data-theme="dark"] .sidebar {
   color: var(--ink-3);
 }
 
-/* Composer card: 28px radius, soft elevation stroke + shadow. */
+/* Composer card: 16px radius, soft elevation stroke + shadow. */
 .composer {
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 12px;
   padding-top: 8px;
   background: var(--surface);
-  border-radius: var(--r-panel);
+  border-radius: var(--r-lg);
   box-shadow: var(--elev-soft);
   transition: box-shadow var(--micro-ms) var(--ease);
 }
@@ -527,10 +624,17 @@ html[data-theme="dark"] .sidebar {
 }
 
 .composer-input {
-  min-height: 52px;
-  padding: 4px 12px 0 14px;
+  min-height: 32px;
+  padding: 0 12px 0 14px;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
+  gap: 8px;
+}
+
+.composer-glyph {
+  width: 18px;
+  height: 18px;
+  flex: none;
 }
 
 .composer-input input {
@@ -556,7 +660,7 @@ html[data-theme="dark"] .sidebar {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 4px 8px 8px;
+  padding: 0 8px 6px;
   min-width: 0;
 }
 
@@ -636,14 +740,10 @@ html[data-theme="dark"] .sidebar {
   outline-offset: -2px;
 }
 
-@media (max-width: 960px) {
-  .sidebar {
-    width: 236px;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .sidebar,
+  .sidebar-inner,
+  .sidebar-inner > *,
   .nav-item,
   .nav-item.active,
   .new-task,
@@ -653,8 +753,12 @@ html[data-theme="dark"] .sidebar {
   .auth-chip,
   .space-row,
   .send-btn.loading::after {
-    transition: none;
-    animation: none;
+    transition: none !important;
+    animation: none !important;
+  }
+
+  .sidebar-inner.fading {
+    opacity: 1;
   }
 
   .page-shell {

@@ -192,7 +192,16 @@ describe("useJobFeed wiring", () => {
 
   it("reloads on an unknown id and force-reloads on a terminal patch", () => {
     assert.match(hook, /if \(result\.kind === "unknown"\) \{[\s\S]{0,200}?void reload\(\);/);
-    assert.match(hook, /if \(result\.terminal\) \{[\s\S]{0,360}?void reload\(\{ force: true \}\);/);
+    assert.match(
+      hook,
+      /if \(result\.terminal\) \{[\s\S]{0,1000}?requestSeqRef\.current \+= 1;[\s\S]{0,160}?invalidateJobListLoader\(\);[\s\S]{0,400}?if \(terminalTimerRef\.current === null\) \{[\s\S]{0,120}?terminalTimerRef\.current = setTimeout\(\(\) => \{[\s\S]{0,200}?void reload\(\{ force: true \}\);/,
+      "a terminal patch must invalidate older in-flight reloads and the loader slot, then force-reload through one guarded coalescing timer",
+    );
+    assert.match(
+      hook,
+      /return \(\) => \{[\s\S]{0,200}?clearTimeout\(terminalTimerRef\.current\);[\s\S]{0,120}?listeners\.dispose\(\);/,
+      "the coalescing timer must be cleared when the feed unmounts",
+    );
   });
 
   it("drops a stale reload response once a newer reload started", () => {

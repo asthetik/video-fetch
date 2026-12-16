@@ -57,6 +57,11 @@ function loadCapabilities(): CapabilityFile[] {
     );
 }
 
+/** Window event subscription helpers forward to core:event listen/unlisten and
+ * are not ACL-gated window commands, so no allow-* permission exists for them.
+ * `onResized` mirrors TauriEvent.WINDOW_RESIZED, granted by core:default. */
+const UNGATED_WINDOW_METHODS = new Set(["onResized"]);
+
 /** `getCurrentWindow().method(` on one line, called directly on the literal. */
 const DIRECT_CALL = /getCurrentWindow\(\)\s*\.\s*([A-Za-z]+)\s*\(/g;
 
@@ -151,6 +156,7 @@ test("the capability grants a permission for every window method the frontend ca
   );
 
   for (const [method, where] of calls) {
+    if (UNGATED_WINDOW_METHODS.has(method)) continue;
     const permission = permissionFor(method);
     assert.ok(
       granted.has(permission),
@@ -162,4 +168,22 @@ test("the capability grants a permission for every window method the frontend ca
         `unknown identifier, and the error it prints does not point back here.`,
     );
   }
+});
+
+test("the injected data-tauri-drag-region script is granted start-dragging", () => {
+  const usesDragRegion = sourceFilesUnder(FRONTEND).some((file) =>
+    readFileSync(file, "utf8").includes("data-tauri-drag-region"),
+  );
+  assert.ok(
+    usesDragRegion,
+    "expected the macOS titlebar strip / brand row to use Tauri's data-tauri-drag-region",
+  );
+  const granted = new Set(
+    loadCapabilities().flatMap((capability) => capability.permissions),
+  );
+  assert.ok(
+    granted.has("core:window:allow-start-dragging"),
+    "Tauri's injected drag script invokes plugin:window|start_dragging; grant " +
+      "core:window:allow-start-dragging in capabilities/default.json",
+  );
 });
