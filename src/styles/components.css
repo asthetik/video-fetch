@@ -225,6 +225,16 @@
   cursor: not-allowed;
 }
 
+.icon-btn.busy svg {
+  animation: icon-spin 0.9s linear infinite;
+}
+
+@keyframes icon-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .icon-btn.danger {
   color: var(--danger);
 }
@@ -460,6 +470,10 @@
   .segment-item,
   .format-select {
     transition: none;
+  }
+
+  .icon-btn.busy svg {
+    animation: none;
   }
 }
 

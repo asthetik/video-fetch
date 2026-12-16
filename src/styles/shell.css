@@ -620,9 +620,6 @@ html.is-macos.is-fullscreen .app > .main {
 /* Composer card: 16px radius, soft elevation stroke + shadow. */
 .composer {
   width: 100%;
-  display: flex;
-  flex-direction: column;
-  padding-top: 8px;
   background: var(--surface);
   border-radius: var(--r-lg);
   box-shadow: var(--elev-soft);
@@ -634,8 +631,8 @@ html.is-macos.is-fullscreen .app > .main {
 }
 
 .composer-input {
-  min-height: 32px;
-  padding: 0 12px 0 14px;
+  min-height: 48px;
+  padding: 0 14px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -665,82 +662,6 @@ html.is-macos.is-fullscreen .app > .main {
   color: var(--placeholder);
 }
 
-.composer-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 0 8px 6px;
-  min-width: 0;
-}
-
-.tools,
-.trailing {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-
-.send-btn {
-  width: 32px;
-  height: 32px;
-  border: none;
-  border-radius: 999px;
-  background: var(--blue);
-  color: var(--on-accent);
-  display: grid;
-  place-items: center;
-  flex: none;
-  cursor: pointer;
-  transition: background-color 0.1s ease, color 0.1s ease;
-}
-
-.send-btn:hover:not(:disabled) {
-  background: var(--blue-hover);
-  color: var(--on-blue-hover);
-}
-
-.send-btn:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
-/* Loading disables the button as a mechanic, not as a dimmed control: the
-   pending dot is the only in-flight feedback while the card refreshes. */
-.send-btn.loading:disabled {
-  opacity: 1;
-}
-
-.send-btn svg {
-  width: 16px;
-  height: 16px;
-}
-
-/* While a resolve is in flight the send control shows the pending dot
-   instead of the arrow. */
-.send-btn.loading svg {
-  display: none;
-}
-
-.send-btn.loading::after {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--on-accent);
-  animation: composer-pending 1s ease-in-out infinite alternate;
-}
-
-@keyframes composer-pending {
-  from {
-    opacity: 0.35;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
 /* Page transitions are handled by PageTransition (motion/react); no CSS phase classes. */
 
 :focus-visible {
@@ -765,10 +686,8 @@ html.is-macos.is-fullscreen .app > .main {
   .new-task,
   .new-task-shortcut,
   .workspace,
-  .send-btn,
   .auth-chip,
-  .space-row,
-  .send-btn.loading::after {
+  .space-row {
     transition: none !important;
     animation: none !important;
   }

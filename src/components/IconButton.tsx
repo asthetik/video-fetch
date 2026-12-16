@@ -7,6 +7,8 @@ interface IconButtonProps {
   danger?: boolean;
   disabled?: boolean;
   action?: string;
+  /** Spins the icon and marks the control busy while work is in flight. */
+  busy?: boolean;
 }
 
 export function IconButton({
@@ -16,12 +18,14 @@ export function IconButton({
   danger = false,
   disabled = false,
   action,
+  busy = false,
 }: IconButtonProps) {
   return (
     <button
       type="button"
-      className={`icon-btn${danger ? " danger" : ""}`}
+      className={`icon-btn${danger ? " danger" : ""}${busy ? " busy" : ""}`}
       aria-label={label}
+      aria-busy={busy || undefined}
       title={label}
       data-action={action}
       disabled={disabled}

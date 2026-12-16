@@ -37,7 +37,6 @@
 
   /* deepseek blue scale */
   --blue: #4176e6;
-  --blue-hover: #7aaaff;
   --blue-soft: #edf3fe;
   --blue-ink: #1e40af;
 
@@ -55,10 +54,6 @@
   --seg-active: #ffffff;
   --seg-active-ink: #0f1115;
   --on-accent: #ffffff;
-  /* Controlled exception: white on --blue-hover (#7aaaff) is 2.3:1, so the
-     hovered send arrow switches to dark ink (8.1:1). Consumed by the composer
-     send control landing in PR-2; contrast-checked here meanwhile. */
-  --on-blue-hover: #0f1115;
   --switch-off: #81858c;
   --switch-thumb: #ffffff;
   /* Reserved for the queue-grouping slice (PR-3, nested child rows); it is
@@ -142,10 +137,8 @@ html[data-theme="dark"] {
   --success: #22c55e;
   --warn: #f0b35a;
   --danger: #f25a5a;
-  /* Dark swaps the info-fill pair: resting #7aaaff, hover #4176e6 (harness
-     dark button-info-fill / hover). */
+  /* Dark swaps the info fill: resting #7aaaff (harness dark button-info-fill). */
   --blue: #7aaaff;
-  --blue-hover: #4176e6;
   --blue-soft: rgba(122, 170, 255, 0.16);
   --blue-ink: #bcd3ff;
   --surface: #2c2c2e;
@@ -165,7 +158,6 @@ html[data-theme="dark"] {
   --seg-active: #ebeef2;
   --seg-active-ink: #0f1115;
   --on-accent: #0f1115;
-  --on-blue-hover: #0f1115;
   --switch-off: #81858c;
   --switch-thumb: #ffffff;
   --surface-tint: rgba(255, 255, 255, 0.03);
