@@ -2,10 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { MotionConfig } from "motion/react";
 import { toast, Toaster } from "sonner";
 import { PageTransition, type AppPage } from "./components/PageTransition";
+import { DownloadQueue } from "./components/DownloadQueue";
 import { Sidebar } from "./components/Sidebar";
 import { useTheme } from "./hooks/useTheme";
 import { readSidebarPref, writeSidebarPref } from "./lib/sidebarPref";
 import { api } from "./lib/tauri";
+import { SOURCE_IDS, isSourcePage, type EnabledSourceId } from "./lib/sources";
+import { SOURCE_RUNTIMES } from "./lib/sourceRuntimes";
 import { HistoryPage } from "./pages/HistoryPage";
 import { HomePage } from "./pages/HomePage";
 import { LogsPage } from "./pages/LogsPage";
@@ -61,8 +64,14 @@ function App() {
     writeSidebarPref(collapsed ? "collapsed" : "expanded");
   }, []);
   const [newDownloadSignal, setNewDownloadSignal] = useState(0);
+  const lastSourceRef = useRef<EnabledSourceId>("bilibili");
+  useEffect(() => {
+    if (isSourcePage(page)) {
+      lastSourceRef.current = page;
+    }
+  }, [page]);
   const handleNewDownload = useCallback(() => {
-    setPage("bilibili");
+    setPage(lastSourceRef.current);
     setNewDownloadSignal((n) => n + 1);
   }, []);
 
@@ -190,26 +199,37 @@ function App() {
         <main className="main">
           <PageTransition
             page={page}
-            sources={{
-              bilibili: (active) => (
-                <HomePage
-                  queueRefresh={queueRefresh}
-                  onQueueRefresh={bumpQueueRefresh}
-                  onOpenHistory={() => setPage("history")}
-                  onOpenSettings={(opener) => openSettings("download", opener)}
-                  newDownloadSignal={newDownloadSignal}
-                  settingsVersion={settingsVersion}
-                  active={active}
-                />
-              ),
-            }}
+            sources={Object.fromEntries(
+              SOURCE_IDS.map((id) => [
+                id,
+                (active: boolean, otherSourceActive: boolean) => (
+                  <HomePage
+                    runtime={SOURCE_RUNTIMES[id]}
+                    onQueueRefresh={bumpQueueRefresh}
+                    onOpenSettings={(opener) => openSettings("download", opener)}
+                    newDownloadSignal={newDownloadSignal}
+                    settingsVersion={settingsVersion}
+                    active={active}
+                    otherSourceActive={otherSourceActive}
+                  />
+                ),
+              ]),
+            )}
+            sourceFooter={(activeSource) => (
+              <DownloadQueue
+                refreshToken={queueRefresh}
+                onOpenHistory={() => setPage("history")}
+                active={activeSource !== null}
+                sourceKey={activeSource ?? "global"}
+              />
+            )}
           >
             {(p) => (
               <div className={`page global active page-${p}`}>
                 {p === "history" ? (
                   <HistoryPage
                     onJobsChanged={bumpQueueRefresh}
-                    onGoHome={() => setPage("bilibili")}
+                    onGoHome={() => setPage(lastSourceRef.current)}
                   />
                 ) : (
                   <LogsPage />

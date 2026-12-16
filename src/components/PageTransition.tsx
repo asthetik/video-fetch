@@ -1,17 +1,17 @@
 // src/components/PageTransition.tsx
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { motion, useReducedMotion } from "motion/react";
+import {
+  SOURCE_IDS,
+  isSourcePage,
+  type EnabledSourceId,
+  type SourceId,
+} from "../lib/sources";
 
-export type SourceId = "bilibili";
+export { SOURCE_IDS, isSourcePage };
+export type { SourceId };
 export type GlobalPage = "history" | "logs";
-export type AppPage = SourceId | GlobalPage;
-
-/** Source pages rendered by PageTransition, in sidebar order. */
-export const SOURCE_IDS: readonly SourceId[] = ["bilibili"];
-
-export function isSourcePage(page: AppPage): page is SourceId {
-  return (SOURCE_IDS as readonly string[]).includes(page);
-}
+export type AppPage = EnabledSourceId | GlobalPage;
 
 const EXIT_S = 0.15;
 const ENTER_S = 0.2;
@@ -23,20 +23,37 @@ interface PageTransitionProps {
    * across page switches; the active flag tells it whether it is on screen
    * and it is responsible for its own hidden/inert state.
    */
-  sources: Partial<Record<SourceId, (active: boolean) => ReactNode>>;
+  sources: Partial<
+    Record<EnabledSourceId, (active: boolean, otherSourceActive: boolean) => ReactNode>
+  >;
+  /**
+   * Shared source-page footer rendered once inside the shared `.stack` (the
+   * download queue lives here so multiple mounted source panels never mount
+   * duplicate queue instances / listeners). Receives whether a source page is
+   * currently displayed so its dialogs can gate on active.
+   */
+  sourceFooter?: (activeSource: SourceId | null) => ReactNode;
   /** Renders the currently displayed non-source page. */
   children: (page: GlobalPage) => ReactNode;
 }
 
 /**
  * Container-level two-phase page transition (fade out -> swap -> fade in).
- * Source pages stay mounted; the active flag tells each whether it is the
- * displayed source. Global pages render conditionally from `displayed`.
+ * Source pages stay mounted inside one shared source page; the active flag
+ * tells each whether it is the displayed source. Global pages render
+ * conditionally from `displayed`.
  */
-export function PageTransition({ page, sources, children }: PageTransitionProps) {
+export function PageTransition({
+  page,
+  sources,
+  sourceFooter,
+  children,
+}: PageTransitionProps) {
   const [displayed, setDisplayed] = useState<AppPage>(page);
   const [visible, setVisible] = useState(true);
   const reduced = useReducedMotion();
+  const sourceDisplayed = isSourcePage(displayed);
+  const activeSource: SourceId | null = sourceDisplayed ? displayed : null;
 
   useEffect(() => {
     if (reduced) {
@@ -67,14 +84,34 @@ export function PageTransition({ page, sources, children }: PageTransitionProps)
         }
       }}
     >
-      {SOURCE_IDS.map((id) => {
-        const render = sources[id];
-        if (!render) {
-          return null;
-        }
-        return <Fragment key={id}>{render(displayed === id)}</Fragment>;
-      })}
-      {!isSourcePage(displayed) && children(displayed)}
+      <section
+        className={`page page-source${sourceDisplayed ? " active" : ""}`}
+        aria-hidden={sourceDisplayed ? undefined : true}
+        {...(sourceDisplayed ? {} : { inert: true })}
+      >
+        <div className="stack">
+          {SOURCE_IDS.map((id) => {
+            const render = sources[id];
+            if (!render) {
+              return null;
+            }
+            const active = displayed === id;
+            return (
+              <div
+                key={id}
+                id={`page-${id}`}
+                className={`source-panel${active ? " active" : ""}`}
+                aria-hidden={active ? undefined : true}
+                {...(active ? {} : { inert: true })}
+              >
+                <Fragment>{render(active, sourceDisplayed && displayed !== id)}</Fragment>
+              </div>
+            );
+          })}
+          {sourceFooter?.(activeSource)}
+        </div>
+      </section>
+      {!sourceDisplayed && children(displayed)}
     </motion.div>
   );
 }

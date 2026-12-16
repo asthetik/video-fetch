@@ -42,6 +42,10 @@ export interface CheckConflictArgs {
   title?: string;
   uploader?: string;
   audio_format?: string | null;
+  /** Optional counterpart when older callers omit platform. */
+  platform?: string;
+  /** Authoritative canonical URL; backend derives the platform from it. */
+  url?: string;
 }
 
 export interface ResolveFormatsFailedEvent {

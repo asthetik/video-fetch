@@ -78,11 +78,31 @@ test("deactivating the queue clears pending dialog state", () => {
   }
 });
 
-test("the home page passes its active flag down to the queue", () => {
+test("the shared queue is mounted once in the shell with the source-page active flag", () => {
+  const app = readFileSync(join(import.meta.dirname, "..", "App.tsx"), "utf8");
+  const transition = readFileSync(
+    join(import.meta.dirname, "..", "components", "PageTransition.tsx"),
+    "utf8",
+  );
+  assert.equal(
+    (app.match(/<DownloadQueue\b/g) ?? []).length,
+    1,
+    "one shared DownloadQueue instance serves every source page",
+  );
   assert.match(
+    app,
+    /<DownloadQueue[\s\S]{0,400}?active=\{activeSource !== null\}/,
+    "the shell passes the active flag to the shared queue",
+  );
+  assert.doesNotMatch(
     home,
-    /<DownloadQueue[^>]*active=\{active\}/,
-    "the home page owns `active`; the queue cannot see a tab switch without it",
+    /<DownloadQueue\b/,
+    "source panels must not mount per-source queue instances",
+  );
+  assert.match(
+    transition,
+    /sourceFooter\?\.\(activeSource\)/,
+    "PageTransition renders the shared footer with the displayed source state",
   );
 });
 

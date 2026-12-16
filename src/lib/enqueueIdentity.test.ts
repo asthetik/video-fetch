@@ -17,11 +17,19 @@ const card = readFileSync(VIDEO_CARD, "utf8");
 const home = readFileSync(HOME_PAGE, "utf8");
 
 test("VideoCard enqueues the resolved identity URL", () => {
+  const enqueueCall = /runtime\.enqueue\(\{([\s\S]*?)\}\)/.exec(card)?.[1];
+  assert.ok(enqueueCall, "VideoCard must enqueue through the source runtime");
   assert.match(
-    card,
+    enqueueCall,
     /url:\s*meta\.webpage_url\s*,/,
-    "api.enqueue must carry meta.webpage_url, not the live input",
+    "enqueue must carry meta.webpage_url, not the live input",
   );
+});
+
+test("VideoCard conflict check also identifies the resolved URL", () => {
+  const conflictCall = /runtime\.checkDownloadConflict\(\{([\s\S]*?)\}\)/.exec(card)?.[1];
+  assert.ok(conflictCall, "VideoCard must check conflicts through the source runtime");
+  assert.match(conflictCall, /url:\s*meta\.webpage_url\s*,/);
 });
 
 test("VideoCard does not take the live input URL at all", () => {
