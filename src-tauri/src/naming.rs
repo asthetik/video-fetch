@@ -830,9 +830,10 @@ mod tests {
     }
 
     #[test]
-    fn previews_default_template() {
+    fn previews_default_title_only_template() {
+        let template = crate::models::AppSettings::default().filename_template;
         let name = preview_filename_at(
-            "%(title)s [%(id)s].%(ext)s",
+            &template,
             "你好/世界",
             "BV1xx",
             "UP",
@@ -844,7 +845,7 @@ mod tests {
         // yt-dlp's unix default replaces it explicitly, and the Windows
         // full-width table sends it to the same codepoint. The prediction
         // must match that, or skip-existing stat checks miss the file.
-        assert_eq!(name, "你好\u{29F8}世界 [BV1xx].mp4");
+        assert_eq!(name, "你好\u{29F8}世界.mp4");
     }
 
     /// B16: unix-legal characters pass through untouched — the old

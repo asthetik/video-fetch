@@ -350,7 +350,32 @@ mod tests {
         save_settings(dir.path(), &s).unwrap();
         let loaded = load_settings(dir.path()).unwrap();
         assert_eq!(loaded.concurrency, 2);
-        assert_eq!(loaded.filename_template, "%(title)s [%(id)s].%(ext)s");
+        assert_eq!(loaded.filename_template, "%(title)s.%(ext)s");
+    }
+
+    #[test]
+    fn first_install_defaults_to_title_only_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let loaded = load_settings(dir.path()).unwrap();
+        assert_eq!(loaded.filename_template, "%(title)s.%(ext)s");
+    }
+
+    #[test]
+    fn existing_title_id_template_is_not_rewritten_to_the_new_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = "%(title)s [%(id)s].%(ext)s";
+        let s = AppSettings {
+            filename_template: legacy.into(),
+            ..AppSettings::default()
+        };
+        save_settings(dir.path(), &s).unwrap();
+        let loaded = load_settings(dir.path()).unwrap();
+        assert_eq!(
+            loaded.filename_template, legacy,
+            "the title-only default applies to fresh installs; existing templates must survive"
+        );
+        let raw = fs::read_to_string(settings_path(dir.path())).unwrap();
+        assert!(raw.contains(legacy));
     }
 
     #[test]

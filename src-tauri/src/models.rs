@@ -165,7 +165,7 @@ impl Default for AppSettings {
         Self {
             save_dir: String::new(),
             concurrency: 3,
-            filename_template: "%(title)s [%(id)s].%(ext)s".into(),
+            filename_template: "%(title)s.%(ext)s".into(),
             skip_existing: true,
         }
     }
