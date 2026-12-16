@@ -97,8 +97,14 @@ test("the old travelling top-bar indicator is gone", () => {
 });
 
 test("sidebar width is 180px expanded and 56px collapsed, with no narrow-width override", () => {
-  assert.match(cssBlock(css, ".sidebar"), /width:\s*180px;/);
-  assert.match(cssBlock(css, ".sidebar.collapsed"), /width:\s*56px;/);
+  const app = cssBlock(css, ".app");
+  assert.match(app, /--sidebar-w:\s*180px;/);
+  assert.match(app, /--sidebar-rail-w:\s*56px;/);
+  assert.match(cssBlock(css, ".sidebar"), /width:\s*var\(--sidebar-w\);/);
+  assert.match(
+    cssBlock(css, ".sidebar.collapsed"),
+    /width:\s*var\(--sidebar-rail-w\);/,
+  );
   assert.doesNotMatch(
     css,
     /\.sidebar\s*\{\s*width:\s*236px;/,
@@ -117,13 +123,18 @@ test("no media query overrides the sidebar width", () => {
 });
 
 test("sidebar collapse phases the fade, rail swap and 300ms slide", () => {
+  assert.match(
+    cssBlock(css, ".app"),
+    /--sidebar-motion:\s*width 0\.3s var\(--ease\);/,
+    "the shared motion stays on the sidebar so the titlebar plate can match it",
+  );
   const sidebar = cssBlock(css, ".sidebar");
   assert.match(sidebar, /overflow:\s*hidden;/);
-  assert.match(sidebar, /transition:\s*width 0\.3s var\(--ease\);/);
+  assert.match(sidebar, /transition:\s*var\(--sidebar-motion\);/);
   const inner = cssBlock(css, ".sidebar-inner");
   assert.match(
     inner,
-    /width:\s*180px;/,
+    /width:\s*var\(--sidebar-w\);/,
     "expanded content holds its expanded width while it fades inside the sliding column",
   );
   assert.match(inner, /padding:\s*0 8px 6px;/);
@@ -136,7 +147,7 @@ test("sidebar collapse phases the fade, rail swap and 300ms slide", () => {
   assert.match(fading, /opacity:\s*0;/);
   assert.match(fading, /transition:\s*opacity 150ms/);
   const rail = cssBlock(css, ".sidebar-inner.rail");
-  assert.match(rail, /width:\s*56px;/);
+  assert.match(rail, /width:\s*var\(--sidebar-rail-w\);/);
   assert.match(rail, /padding:\s*0 10px 6px;/);
   assert.match(
     cssBlock(css, ".sidebar-inner.rail-in > *"),

@@ -62,7 +62,7 @@
 
 .btn {
   padding: 0.45rem 0.85rem;
-  border: 1px solid var(--border-l2);
+  border: 0.5px solid var(--border-l3);
   border-radius: 8px;
   background: var(--surface);
   color: var(--ink);
@@ -162,8 +162,9 @@
   background: var(--active);
 }
 
-/* Outlined secondary button (prototype .btn.outline): page-head actions and
-   expanders that should read as bordered pills on the page background. */
+/* Outlined secondary button (harness secondary/link button): a transparent
+   hairline pill that lets the card or panel show through instead of a lighter
+   filled slab, especially on the dark settings surface. */
 .btn.btn-outline {
   display: inline-flex;
   align-items: center;
@@ -176,12 +177,12 @@
   font-size: 13px;
   line-height: 20px;
   color: var(--ink);
-  background: var(--surface-2);
+  background: transparent;
   box-shadow: inset 0 0 0 0.5px var(--border-l3);
 }
 
 .btn.btn-outline:hover:not(:disabled) {
-  background: var(--surface-2-hover);
+  background: var(--hover);
   color: var(--ink);
 }
 
@@ -249,7 +250,7 @@
   padding: 2px;
   gap: 2px;
   border-radius: var(--r-md);
-  background: var(--neutral-60);
+  background: var(--seg-track);
 }
 
 .segment-item {
@@ -273,10 +274,12 @@
   cursor: not-allowed;
 }
 
+/* Harness segmented pill: the raised surface carrying the border-l4 ring
+   and soft elevation shadow, so the selected ink reads on top of it. */
 .segment-item.on {
   background: var(--seg-active);
   color: var(--seg-active-ink);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+  box-shadow: inset 0 0 0 0.5px var(--border-l4), var(--elev-soft);
 }
 
 .segment-item:focus-visible {
@@ -297,7 +300,7 @@
 }
 
 .switch.on {
-  background: var(--blue);
+  background: var(--btn-primary-bg);
 }
 
 .switch-knob {
@@ -314,7 +317,7 @@
 
 .switch.on .switch-knob {
   transform: translateX(15px);
-  background: var(--on-accent);
+  background: var(--btn-primary-fg);
 }
 
 .switch:focus-visible {
@@ -407,9 +410,9 @@
 
 .modal {
   width: min(100%, 26rem);
-  background: var(--surface);
-  border: 1px solid var(--border-l3);
-  box-shadow: var(--elev-panel);
+  background: var(--modal-bg);
+  border: none;
+  box-shadow: var(--elev-prominent);
   border-radius: var(--r-panel);
   padding: 1.15rem 1.2rem 1.2rem;
 }
@@ -447,13 +450,38 @@
   justify-content: center;
 }
 
-/* sonner toasts */
+/* sonner toasts: the harness toast surface is dark in both themes with a
+   fixed white label. Bind sonner's variables on the toast itself so its
+   action, close, and typed variants stay white-on-dark instead of inheriting
+   the page theme. The !important declarations beat sonner's higher-specificity
+   [data-sonner-toast][data-styled='true'] rule that paints background, border,
+   color, and box-shadow. */
 .app-toast {
-  background: var(--surface) !important;
-  border: 1px solid var(--border-l3);
-  box-shadow: var(--elev-panel);
-  color: var(--ink);
+  --normal-bg: var(--toast-bg);
+  --normal-text: var(--toast-ink);
+  --normal-border: transparent;
+  --success-text: var(--toast-ink);
+  --warning-text: var(--toast-ink);
+  --error-text: var(--toast-ink);
+  --info-text: var(--toast-ink);
+  background: var(--toast-bg) !important;
+  border: none !important;
+  box-shadow: var(--elev-panel) !important;
+  color: var(--toast-ink) !important;
   font-weight: 600;
+}
+
+.app-toast [data-description] {
+  color: var(--toast-ink) !important;
+  opacity: 0.72;
+}
+
+/* sonner outlines no toast and shows keyboard focus only through a second
+   box-shadow on [data-sonner-toast]:focus-visible, which the !important toast
+   elevation above replaces. Restore a visible ring on the toast itself. */
+.app-toast:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
