@@ -17,17 +17,16 @@ jobs:
   build:
     # Full release builds with bundling; generous against the cold-cache
     # case, but finite: a hung step must not sit on the runner for the
-    # platform default of 360 minutes. Cells without a build_timeout of
-    # their own get 60; the ARM cells override it because a cold-cache
-    # release build plus bundling there routinely outgrows 60 (ci.yml
-    # budgets the same targets at 40 on a warm cache).
+    # platform default of 360 minutes. No CI job warms a release-profile
+    # cache, so cells without a build_timeout of their own get 60; the
+    # macOS and ARM cells override it because a cold-cache release build
+    # plus bundling there routinely outgrows 60.
     timeout-minutes: ${{ matrix.build_timeout || 60 }}
     strategy:
       fail-fast: false
       matrix:
-        # Keep this list in step with ci.yml's `release-smoke` job, which
-        # compiles the release profile on a pull request for these same
-        # targets. Neither workflow would flag a target added to only one.
+        # The platforms the release ships on; every one is built and
+        # asserted here, and nowhere earlier in CI.
         include:
           # Floating on purpose: pinned macOS images retire with no warning short of failing brownouts.
           - platform: macos-latest
@@ -91,10 +90,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          # The bucket ci.yml's release-smoke saves from main: a tag build is
-          # the cold-cache case this store exists to warm (the ARM cells'
-          # 90-minute timeouts budget exactly that). Same string as the
-          # release-smoke shared-key, image-segmented the way ci.yml explains.
+          # The release-profile bucket. Only tag builds write it, and a
+          # GitHub cache entry is visible only to the ref that wrote it and
+          # the default branch, so every new tag compiles cold (the macOS
+          # and ARM timeouts budget that). Image-segmented by matrix
+          # platform, the way ci.yml's buckets name the runner image.
           shared-key: src-tauri-release-${{ matrix.platform }}
 
       - name: Install Tauri Linux deps
@@ -125,9 +125,8 @@ jobs:
 
       - name: Assert the Linux binary keeps the glibc floor
         # The 22.04 pin above is what holds this floor; nothing in the build
-        # itself enforces it. The smoke job in ci.yml checks the same thing
-        # on a pull request, so a floor raised by a dependency bump fails
-        # there first and this is the backstop on the artifact that ships.
+        # itself enforces it, and this is the only check on it — a dependency
+        # bump that raises the floor fails the tag build here.
         if: runner.os == 'Linux'
         run: python scripts/check_glibc_floor.py --max 2.34 src-tauri/target/release/video-fetch
 
