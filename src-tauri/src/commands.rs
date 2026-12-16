@@ -1021,10 +1021,19 @@ async fn enqueue_download_impl(state: &AppState, args: EnqueueArgs) -> AppResult
         None if args.format_id.starts_with("bestaudio") => Some("m4a".into()),
         None => None,
     };
-    if kind == platform::Platform::YouTube && audio_format.as_deref() == Some("flac") {
-        return Err(AppError::Message(
-            "YouTube 没有 Hi-Res 无损音源，无法下载 FLAC".into(),
-        ));
+    if kind == platform::Platform::YouTube {
+        let is_audio = audio_format.is_some();
+        let is_video_selector = args.format_id.contains('+') || args.format_id.contains('/');
+        if !is_audio && !is_video_selector {
+            return Err(AppError::Message(
+                "YouTube 视频格式无效，请重新解析视频".into(),
+            ));
+        }
+        if audio_format.as_deref() == Some("flac") {
+            return Err(AppError::Message(
+                "YouTube 没有 Hi-Res 无损音源，无法下载 FLAC".into(),
+            ));
+        }
     }
     // FLAC is only real on the uncapped Hi-Res tier; a capped tier would
     // silently upsample a lossy stream into a "lossless" file.
@@ -3672,6 +3681,7 @@ mod space_batch_tests {
         let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
         let mut args = enqueue_args("dQw4w9WgXcQ", vec![1]);
         args.url = "https://youtu.be/dQw4w9WgXcQ?t=42&list=PL1".into();
+        args.format_id = "299+bestaudio[ext=m4a]/299+bestaudio/best".into();
         let job = enqueue_download_impl(&state, args).await.unwrap();
         assert_eq!(job.platform, "youtube");
         assert_eq!(job.url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
@@ -4848,6 +4858,97 @@ mod resolve_orchestrator_tests {
         assert!(
             !events.iter().any(|(e, _)| *e == RESOLVE_COMPLETE_EVENT),
             "a fallback failure never completes: {events:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn youtube_resolve_runs_through_the_ytdlp_path_and_uses_platform_cache_keys() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut h = harness();
+        let dir = h._root.path();
+        let script = dir.join("fake-yt-dlp");
+        let deno = dir.join("deno");
+        let args_file = dir.join("args.txt");
+        std::fs::write(&deno, b"x").unwrap();
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n\
+                 printf '%s' '{{\"id\":\"dQw4w9WgXcQ\",\"title\":\"demo\",\
+                 \"webpage_url\":\"https://www.youtube.com/watch?v=dQw4w9WgXcQ\",\
+                 \"live_status\":\"not_live\",\"formats\":[\
+                 {{\"format_id\":\"299\",\"height\":1080,\"fps\":60,\"vcodec\":\"avc1.64002A\",\"acodec\":\"none\",\"tbr\":3557.8,\"protocol\":\"https\"}},\
+                 {{\"format_id\":\"251\",\"vcodec\":\"none\",\"acodec\":\"opus\",\"abr\":128.7,\"tbr\":128.7,\"protocol\":\"https\"}}                 ]}}'\n",
+                args_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        h.ytdlp_cfg.yt_dlp_path = script;
+        h.ytdlp_cfg.deno_path = Some(deno);
+
+        let platform = crate::platform::YoutubePlatform::new();
+        let client = reqwest::Client::new();
+        let ctx = ResolveCtx {
+            client: &client,
+            cookie_header: None,
+        };
+        let meta = run_resolve(ResolveTask {
+            platform: &platform,
+            kind: platform::Platform::YouTube,
+            events: &h.events,
+            downloads: &h.downloads,
+            active: &h.active,
+            seq: &h.seq,
+            ytdlp_cfg: &h.ytdlp_cfg,
+            cookies_path: None,
+            ctx: &ctx,
+            url: "https://youtu.be/dQw4w9WgXcQ?t=1&list=PL1".into(),
+            force: true,
+            request_id: None,
+            now: 1_800_000_000,
+        })
+        .await
+        .unwrap();
+        assert_eq!(meta.platform, "youtube");
+        assert_eq!(meta.id, "dQw4w9WgXcQ");
+        assert!(
+            !meta.formats.is_empty(),
+            "normalized video formats expected"
+        );
+        assert!(
+            meta.formats
+                .iter()
+                .all(|f| f.format_id.contains('+') || f.format_id.contains('/')),
+            "video selectors are backend-built: {:?}",
+            meta.formats
+        );
+        assert_eq!(
+            meta.audio_formats
+                .iter()
+                .map(|f| f.format_id.as_str())
+                .collect::<Vec<_>>(),
+            ["251"]
+        );
+        assert!(
+            h.downloads
+                .get_resolve_cache("youtube:dQw4w9WgXcQ:guest_g3")
+                .unwrap()
+                .is_some(),
+            "YouTube cache must use its platform-prefixed key with guest scope"
+        );
+        let recorded = std::fs::read_to_string(&args_file).unwrap();
+        assert!(recorded.contains("--no-playlist"));
+        assert!(!recorded.contains("--cookies"));
+        assert!(recorded.contains("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(
+            h.events
+                .meta_events()
+                .iter()
+                .any(|(event, _)| *event == RESOLVE_COMPLETE_EVENT),
+            "YouTube resolve must emit complete"
         );
     }
 }

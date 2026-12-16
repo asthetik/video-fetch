@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -180,6 +180,11 @@ fn map_video_meta(v: &serde_json::Value) -> AppResult<VideoMeta> {
     let platform = detect_platform(&webpage_url)
         .map(str::to_string)
         .unwrap_or_else(|| "unknown".into());
+    if platform == "youtube"
+        && let Some(reason) = youtube_live_rejection(v)
+    {
+        return Err(AppError::Message(reason.into()));
+    }
 
     let uploader = v
         .get("uploader")
@@ -206,7 +211,25 @@ fn map_video_meta(v: &serde_json::Value) -> AppResult<VideoMeta> {
             .get("duration")
             .and_then(|x| x.as_u64())
     });
-    let formats = finalize_formats_for_pages(collect_formats_from_playlist(v), pages.len());
+    let media_source = media_source_value(v);
+    let formats = if platform == "youtube" {
+        parse_youtube_formats(media_source)
+    } else {
+        finalize_formats_for_pages(collect_formats_from_playlist(v), pages.len())
+    };
+    let audio_formats = if platform == "youtube" {
+        parse_youtube_audio_formats(media_source)
+    } else {
+        parse_audio_only_formats(media_source)
+    };
+    if platform == "youtube" && formats.is_empty() && audio_formats.is_empty() {
+        let message = if v.get("live_status").and_then(|x| x.as_str()) == Some("was_live") {
+            "该直播回放暂无可下载格式，请稍后重试"
+        } else {
+            "该 YouTube 视频没有可下载的音视频格式"
+        };
+        return Err(AppError::Message(message.into()));
+    }
 
     Ok(VideoMeta {
         id,
@@ -217,7 +240,7 @@ fn map_video_meta(v: &serde_json::Value) -> AppResult<VideoMeta> {
         webpage_url,
         pages,
         formats,
-        audio_formats: parse_audio_only_formats(media_source_value(v)),
+        audio_formats,
         platform,
     })
 }
@@ -352,6 +375,293 @@ fn parse_formats(v: &serde_json::Value) -> Vec<FormatOption> {
                 hires: false,
             })
         })
+        .collect();
+    sort_formats_by_quality(&mut out);
+    out
+}
+
+/// YouTube live/premiere statuses v1 refuses. `was_live` (finished replay
+/// with formats) and `not_live` pass through.
+fn youtube_live_rejection(v: &serde_json::Value) -> Option<&'static str> {
+    let live_status = v.get("live_status").and_then(|x| x.as_str()).unwrap_or("");
+    let is_live = v.get("is_live").and_then(|x| x.as_bool()).unwrap_or(false);
+    let is_upcoming = v
+        .get("is_upcoming")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
+    if is_live || live_status == "is_live" {
+        return Some("暂不支持下载正在直播的 YouTube 视频");
+    }
+    if is_upcoming || live_status == "is_upcoming" {
+        return Some("该 YouTube 视频尚未开始首播，暂不支持下载");
+    }
+    if live_status == "post_live" {
+        return Some("直播刚结束，回放尚未生成，请稍后重试");
+    }
+    None
+}
+
+fn youtube_codec_family(vcodec: &str) -> Option<&'static str> {
+    let v = vcodec.to_ascii_lowercase();
+    if v.starts_with("avc1") || v.contains("h264") {
+        Some("avc")
+    } else if v.starts_with("av01") || v.starts_with("av1") {
+        Some("av1")
+    } else if v.starts_with("vp09") || v.starts_with("vp9") {
+        Some("vp9")
+    } else if v.starts_with("hev1") || v.starts_with("hvc1") || v.contains("hevc") {
+        Some("hevc")
+    } else {
+        None
+    }
+}
+
+fn youtube_protocol_rank(protocol: &str) -> u8 {
+    if protocol == "https" || protocol == "http" {
+        2
+    } else if protocol.starts_with("m3u8") {
+        1
+    } else {
+        0
+    }
+}
+
+struct YoutubeVideoCandidate<'a> {
+    format_id: &'a str,
+    height: u32,
+    fps: Option<u32>,
+    tbr: Option<f64>,
+    vcodec: &'a str,
+    dynamic_range: Option<&'a str>,
+    protocol: &'a str,
+    has_audio: bool,
+}
+
+fn youtube_candidate_better(
+    candidate: &YoutubeVideoCandidate<'_>,
+    current: &YoutubeVideoCandidate<'_>,
+) -> bool {
+    let cand_fps = candidate.fps.unwrap_or(0);
+    let cur_fps = current.fps.unwrap_or(0);
+    if cand_fps != cur_fps {
+        return cand_fps > cur_fps;
+    }
+    let cand_hdr = candidate.dynamic_range.is_some();
+    let cur_hdr = current.dynamic_range.is_some();
+    if cand_hdr != cur_hdr {
+        return cand_hdr;
+    }
+    let cand_proto = youtube_protocol_rank(candidate.protocol);
+    let cur_proto = youtube_protocol_rank(current.protocol);
+    if cand_proto != cur_proto {
+        return cand_proto > cur_proto;
+    }
+    let cand_tbr = candidate.tbr.unwrap_or(0.0);
+    let cur_tbr = current.tbr.unwrap_or(0.0);
+    if (cand_tbr - cur_tbr).abs() > f64::EPSILON {
+        return cand_tbr > cur_tbr;
+    }
+    candidate.format_id < current.format_id
+}
+
+fn youtube_video_format_option(c: &YoutubeVideoCandidate<'_>) -> FormatOption {
+    let label = build_format_label(
+        Some(c.height),
+        c.fps,
+        Some(c.vcodec),
+        c.tbr,
+        c.dynamic_range,
+    );
+    let selector = if c.has_audio {
+        // Progressive stream already carries audio: never append +bestaudio.
+        format!("{}/best[height<={}]", c.format_id, c.height)
+    } else {
+        let id = c.format_id;
+        let h = c.height;
+        format!(
+            "{id}+bestaudio[ext=m4a]/{id}+bestaudio/bestvideo[height<={h}]+bestaudio[ext=m4a]/bestvideo[height<={h}]+bestaudio/best[height<={h}]"
+        )
+    };
+    FormatOption {
+        format_id: selector,
+        label,
+        height: Some(c.height),
+        fps: c.fps,
+        tbr: c.tbr,
+        hires: false,
+    }
+}
+
+/// Normalize YouTube's raw format table for the quality picker.
+///
+/// Per height we keep at most two video options: the compatibility AVC/H.264
+/// stream (when present) plus the best modern codec (AV1, then VP9, then
+/// HEVC); heights without AVC show up to two modern codecs. Duplicate HLS vs
+/// progressive responses collapse to the best representative (fps, direct
+/// HTTP, bitrate). Combined/progressive formats only surface when that height
+/// has no video-only stream, with a selector that never appends +bestaudio.
+/// Selector strings are backend-owned and opaque to the frontend.
+fn parse_youtube_formats(v: &serde_json::Value) -> Vec<FormatOption> {
+    let Some(formats) = v.get("formats").and_then(|f| f.as_array()) else {
+        return Vec::new();
+    };
+    let mut by_height: BTreeMap<u32, BTreeMap<&'static str, YoutubeVideoCandidate<'_>>> =
+        BTreeMap::new();
+    let mut combined_by_height: BTreeMap<u32, YoutubeVideoCandidate<'_>> = BTreeMap::new();
+
+    for f in formats {
+        if f.get("has_drm").and_then(|x| x.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let Some(format_id) = f.get("format_id").and_then(|x| x.as_str()) else {
+            continue;
+        };
+        let Some(height) = f
+            .get("height")
+            .and_then(|x| x.as_u64())
+            .filter(|h| *h > 0)
+            .map(|h| h as u32)
+        else {
+            continue;
+        };
+        let Some(vcodec) = f.get("vcodec").and_then(|x| x.as_str()) else {
+            continue;
+        };
+        let low_v = vcodec.to_ascii_lowercase();
+        if low_v.is_empty() || low_v == "none" {
+            continue;
+        }
+        let Some(family) = youtube_codec_family(vcodec) else {
+            continue;
+        };
+        let acodec = f.get("acodec").and_then(|x| x.as_str()).unwrap_or("");
+        let has_audio = !acodec.is_empty() && !acodec.eq_ignore_ascii_case("none");
+        let candidate = YoutubeVideoCandidate {
+            format_id,
+            height,
+            fps: f
+                .get("fps")
+                .and_then(|x| x.as_f64())
+                .map(|x| x.round() as u32),
+            tbr: f.get("tbr").and_then(|x| x.as_f64()),
+            vcodec,
+            dynamic_range: f
+                .get("dynamic_range")
+                .and_then(|x| x.as_str())
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("sdr")),
+            protocol: f.get("protocol").and_then(|x| x.as_str()).unwrap_or(""),
+            has_audio,
+        };
+        if has_audio {
+            let replace = combined_by_height
+                .get(&height)
+                .map(|old| youtube_candidate_better(&candidate, old))
+                .unwrap_or(true);
+            if replace {
+                combined_by_height.insert(height, candidate);
+            }
+        } else {
+            let slot = by_height.entry(height).or_default();
+            let replace = slot
+                .get(family)
+                .map(|old| youtube_candidate_better(&candidate, old))
+                .unwrap_or(true);
+            if replace {
+                slot.insert(family, candidate);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut video_only_heights = BTreeSet::new();
+    for (height, families) in &by_height {
+        video_only_heights.insert(*height);
+        let mut selected: Vec<&YoutubeVideoCandidate<'_>> = Vec::new();
+        if let Some(avc) = families.get("avc") {
+            selected.push(avc);
+        }
+        for family in ["av1", "vp9", "hevc"] {
+            if selected.len() >= 2 {
+                break;
+            }
+            if let Some(c) = families.get(family) {
+                selected.push(c);
+            }
+        }
+        for candidate in selected {
+            out.push(youtube_video_format_option(candidate));
+        }
+    }
+    for (height, candidate) in &combined_by_height {
+        if !video_only_heights.contains(height) {
+            out.push(youtube_video_format_option(candidate));
+        }
+    }
+    sort_formats_by_quality(&mut out);
+    out
+}
+
+/// YouTube audio-only tiers: AAC/Opus streams with exact format ids (pin the
+/// cited stream at download time, no extra -J probe), DRC duplicates dropped,
+/// no FLAC/Hi-Res row because YouTube has no lossless source.
+fn parse_youtube_audio_formats(v: &serde_json::Value) -> Vec<FormatOption> {
+    let Some(formats) = v.get("formats").and_then(|f| f.as_array()) else {
+        return Vec::new();
+    };
+    let mut best_by_key: HashMap<(String, i64), (u8, FormatOption)> = HashMap::new();
+    for f in formats {
+        if f.get("has_drm").and_then(|x| x.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let vcodec = f.get("vcodec").and_then(|x| x.as_str()).unwrap_or("none");
+        if !vcodec.is_empty() && !vcodec.eq_ignore_ascii_case("none") {
+            continue;
+        }
+        let Some(format_id) = f.get("format_id").and_then(|x| x.as_str()) else {
+            continue;
+        };
+        if format_id.is_empty()
+            || format_id.to_ascii_lowercase().contains("-drc")
+            || f.get("format_note")
+                .and_then(|x| x.as_str())
+                .is_some_and(|note| note.to_ascii_lowercase().contains("drc"))
+        {
+            continue;
+        }
+        let acodec = f.get("acodec").and_then(|x| x.as_str()).unwrap_or("");
+        let lower = acodec.to_ascii_lowercase();
+        if !(lower.starts_with("mp4a") || lower.starts_with("opus")) {
+            continue;
+        }
+        let Some(abr) = f.get("abr").and_then(|x| x.as_f64()) else {
+            continue;
+        };
+        let key = (acodec.to_string(), abr.round() as i64);
+        let rank = youtube_protocol_rank(f.get("protocol").and_then(|x| x.as_str()).unwrap_or(""));
+        let replace = best_by_key
+            .get(&key)
+            .map(|(old_rank, _)| rank > *old_rank)
+            .unwrap_or(true);
+        if replace {
+            best_by_key.insert(
+                key,
+                (
+                    rank,
+                    FormatOption {
+                        format_id: format_id.to_string(),
+                        label: audio_stream_label(acodec, Some(abr)),
+                        height: None,
+                        fps: None,
+                        tbr: Some(abr),
+                        hires: false,
+                    },
+                ),
+            );
+        }
+    }
+    let mut out: Vec<FormatOption> = best_by_key
+        .into_values()
+        .map(|(_, option)| option)
         .collect();
     sort_formats_by_quality(&mut out);
     out
@@ -662,6 +972,7 @@ fn best_flac_audio_format(v: &serde_json::Value) -> Option<(String, String)> {
 /// Audio jobs must never go through `dash_format_selector`, including legacy
 /// m4a rows that stored `audio_format = None` with a `bestaudio*` format id.
 pub(crate) fn download_format_plan(
+    platform: Platform,
     format_id: &str,
     audio_format: Option<&str>,
 ) -> DownloadFormatPlan {
@@ -684,8 +995,24 @@ pub(crate) fn download_format_plan(
             extract_audio: extract,
         }
     } else {
+        let selector = match platform {
+            // YouTube format ids from the current resolver are complete
+            // backend-built selectors (exact stream id + fallback chain);
+            // pass them through untouched so a progressive selector never
+            // becomes `18+bestaudio`. Bare ids from previously persisted jobs
+            // still need the audio merge, so keep the Bilibili selector rule
+            // for that legacy shape only.
+            Platform::YouTube => {
+                if format_id.contains('+') || format_id.contains('/') {
+                    format_id.to_string()
+                } else {
+                    dash_format_selector(format_id)
+                }
+            }
+            Platform::Bilibili => dash_format_selector(format_id),
+        };
         DownloadFormatPlan {
-            selector: dash_format_selector(format_id),
+            selector,
             extract_audio: None,
         }
     }
@@ -859,6 +1186,15 @@ pub async fn resolve_meta(
         run_registered_output(children, &purpose, cmd, METADATA_TIMEOUT, WAIT_EXIT_GRACE).await?;
 
     if !output.status.success() {
+        if platform == Platform::YouTube {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            tracing::warn!(
+                target: "core",
+                "resolve: YouTube 原始错误: {}",
+                crate::activity_log::clean_log_message(&stderr)
+            );
+            return Err(AppError::Message(youtube_error_message(&stderr)));
+        }
         return Err(resolve_failed_message(&output.stderr));
     }
 
@@ -881,6 +1217,119 @@ fn resolve_failed_message(stderr_bytes: &[u8]) -> AppError {
     let mut stderr = String::from_utf8_lossy(stderr_bytes).into_owned();
     trim_stderr_tail(&mut stderr, 4096);
     AppError::Message(format!("yt-dlp 解析失败: {stderr}"))
+}
+
+/// Map common yt-dlp YouTube failures to actionable Chinese messages. Returns
+/// None when nothing specific matches so callers keep the raw tail (and its
+/// diagnostics). Raw stderr is also logged by the caller before substitution.
+pub(crate) fn explain_youtube_failure(message: &str) -> Option<String> {
+    // Prefer the terminal ERROR line so an unrelated earlier warning (e.g. a
+    // playlist note) cannot decide the classification.
+    let relevant = terminal_error_line(message).unwrap_or(message);
+    let low = relevant.to_ascii_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|needle| low.contains(needle));
+
+    if has(&[
+        "no supported javascript runtime",
+        "js challenge",
+        "challenge solver",
+        "n challenge",
+        "yt-dlp-ejs",
+        "could not find deno",
+        "failed to run deno",
+    ]) {
+        return Some("YouTube 解析组件（Deno）不可用，请重新安装影取".into());
+    }
+    if has(&[
+        "sign in to confirm your age",
+        "confirm your age",
+        "age-restricted",
+        "age restricted",
+    ]) {
+        return Some("该视频有年龄限制，当前版本暂不支持需要登录的视频".into());
+    }
+    if has(&[
+        "sign in to confirm you're not a bot",
+        "confirm you're not a bot",
+        "not a bot",
+        "po token",
+        "gvs po token",
+        "requires a po token",
+        "po_token",
+        "sabr",
+        "missing a url",
+    ]) {
+        return Some(
+            "YouTube 当前拒绝了该视频的下载请求（可能需要登录或 PO Token），请稍后重试或更新下载组件"
+                .into(),
+        );
+    }
+    if has(&[
+        "not available in your country",
+        "blocked it in your country",
+        "geo-restrict",
+        "geo restrict",
+        "not available from your location",
+        "has not made this video available in your country",
+    ]) {
+        return Some("该视频在当前地区不可用".into());
+    }
+    if has(&["is a playlist", "youtube:tab", "playlist"]) {
+        return Some("当前版本仅支持单个 YouTube 视频，暂不支持播放列表或频道".into());
+    }
+    if has(&[
+        "premieres in",
+        "will begin soon",
+        "will begin in",
+        "live event will begin",
+        "not currently live",
+        "is_upcoming",
+        "upcoming live",
+    ]) {
+        return Some("该 YouTube 视频尚未开始首播，暂不支持下载".into());
+    }
+    if has(&["is live", "live event", "live stream", "premiered live"]) {
+        return Some("暂不支持下载正在直播的 YouTube 视频".into());
+    }
+    if has(&["this video is private", "private video", "video is private"]) {
+        return Some("该视频为私享视频，无法下载".into());
+    }
+    if has(&["members-only", "members only", "join this channel"]) {
+        return Some("该视频为频道会员专属内容，当前版本暂不支持".into());
+    }
+    if has(&["http error 429", "too many requests"]) {
+        return Some("YouTube 请求过于频繁，请稍后重试".into());
+    }
+    if has(&["http error 403", "403: forbidden", "403 forbidden"]) {
+        return Some("YouTube 拒绝了请求（HTTP 403），请稍后重试或更新下载组件".into());
+    }
+    if has(&[
+        "requested format is not available",
+        "no video formats found",
+        "only images are available",
+    ]) {
+        return Some("未找到可用的下载格式，请更新下载组件或确认 Deno 运行时正常".into());
+    }
+    if has(&[
+        "video unavailable",
+        "this video is unavailable",
+        "has been removed",
+        "account associated with this video has been terminated",
+        "video has been removed",
+    ]) {
+        return Some("该视频不可用、已删除或受地区限制".into());
+    }
+    if has(&["sign in", "login required", "use cookies"]) {
+        return Some("该视频需要登录才能访问，当前版本暂不支持需要登录的 YouTube 视频".into());
+    }
+    None
+}
+
+/// User-facing YouTube failure text. Raw stderr is never returned to the UI;
+/// callers log it separately and use this generic fallback for unmapped errors.
+pub(crate) fn youtube_error_message(raw: &str) -> String {
+    explain_youtube_failure(raw)
+        .unwrap_or_else(|| "YouTube 视频处理失败，请稍后重试或更新下载组件".into())
 }
 
 /// An anthology whose `-J` carried no formats and whose every sampled probe
@@ -1242,6 +1691,12 @@ pub(crate) fn looks_unmerged(reported: &Path, media_files: usize) -> bool {
 /// cannot escape a dead edge node (0.4.8 field report: Bilibili assigned a P2P
 /// node whose TLS endpoint reset every connection; roughly a third of sampled
 /// nodes were broken).
+/// Bilibili DASH selectors resolve through bestvideo[...] and need res,tbr
+/// ordering; YouTube selectors are complete chains and keep yt-dlp defaults.
+fn should_apply_format_sort(platform: Platform, selector: &str) -> bool {
+    platform == Platform::Bilibili && selector.starts_with("bestvideo[")
+}
+
 const DOWNLOAD_ATTEMPTS: u32 = 3;
 
 /// yt-dlp's same-URL retry budget per spawn. With the default 10 a dead CDN
@@ -1385,6 +1840,7 @@ struct Attempt<'a> {
     url: &'a str,
     selector: &'a str,
     extract_audio: Option<&'a str>,
+    format_sort: bool,
     output_spec: &'a Path,
     output_dir: &'a Path,
     cookies_path: Option<&'a Path>,
@@ -1525,12 +1981,25 @@ pub async fn download(
         children,
         stop_flags,
     } = req;
+    let platform = Platform::parse(platform)
+        .ok_or_else(|| AppError::Message(format!("不支持的平台: {platform}")))?;
+    // YouTube never carries the Bilibili cookie jar, even if a caller passed it.
+    let cookies_path = if platform == Platform::YouTube {
+        None
+    } else {
+        cookies_path
+    };
 
     if !cfg.yt_dlp_path.exists() {
         return Err(AppError::Message(missing_yt_dlp_message()));
     }
-    if Platform::parse(platform) == Some(Platform::YouTube) {
+    if platform == Platform::YouTube {
         ensure_js_runtime_ready(cfg)?;
+        if audio_format == Some("flac") {
+            return Err(AppError::Message(
+                "YouTube 没有 Hi-Res 无损音源，无法下载 FLAC".into(),
+            ));
+        }
     }
 
     #[cfg(not(debug_assertions))]
@@ -1545,7 +2014,7 @@ pub async fn download(
     let url = canonicalize_video_url(url).map_err(|e| AppError::Message(e.into()))?;
 
     let output_spec = output_dir.join(output_template);
-    let mut plan = download_format_plan(format_id, audio_format);
+    let mut plan = download_format_plan(platform, format_id, audio_format);
     // Audio tiers from the playurl path are `bestaudio[abr<=N]` caps derived
     // from playurl bandwidths, but yt-dlp resolves them against its own format
     // table at download time. If that table lacks a matching stream the cap
@@ -1585,6 +2054,7 @@ pub async fn download(
         url: &url,
         selector: &plan.selector,
         extract_audio: plan.extract_audio.as_deref(),
+        format_sort: should_apply_format_sort(platform, &plan.selector),
         output_spec: &output_spec,
         output_dir,
         cookies_path,
@@ -1599,10 +2069,30 @@ pub async fn download(
         match download_once(&attempt, &mut on_progress).await {
             Ok(path) => return Ok(path),
             Err(AttemptError::Fatal(err)) => {
+                if platform == Platform::YouTube {
+                    let raw = err.to_string();
+                    tracing::warn!(
+                        target: "core",
+                        "download: YouTube 原始错误: {}",
+                        crate::activity_log::clean_log_message(&raw)
+                    );
+                    return Err(AppError::Message(youtube_error_message(&raw)));
+                }
                 return Err(explain_format_failure(err, &url, job_id, cookies_path).await);
             }
             Err(AttemptError::Transport(err)) => {
                 if attempts >= DOWNLOAD_ATTEMPTS {
+                    let raw = err.to_string();
+                    let err = if platform == Platform::YouTube {
+                        tracing::warn!(
+                            target: "core",
+                            "download: YouTube 传输重试耗尽: {}",
+                            crate::activity_log::clean_log_message(&raw)
+                        );
+                        youtube_error_message(&raw)
+                    } else {
+                        raw
+                    };
                     return Err(AppError::Message(format!(
                         "{err}（网络连接反复中断，已自动重试 {} 次，请稍后重试）",
                         DOWNLOAD_ATTEMPTS - 1
@@ -1651,6 +2141,7 @@ async fn download_once<F: Fn(ProgressUpdate) + Send>(
         url,
         selector,
         extract_audio,
+        format_sort,
         output_spec,
         output_dir,
         cookies_path,
@@ -1659,11 +2150,10 @@ async fn download_once<F: Fn(ProgressUpdate) + Send>(
     } = *attempt;
     let mut cmd = cfg_command(cfg, cookies_path);
     cmd.arg("-f").arg(selector);
-    // Bilibili DASH selectors (vh height caps, exact single-P bands, multi-P
-    // codec options) all resolve through bestvideo[...]; sort by resolution then
-    // bitrate so the default download stays on the highest-bitrate stream.
-    // Numeric yt-dlp ids and other platforms keep yt-dlp's default ordering.
-    if selector.starts_with("bestvideo[") {
+    // Bilibili DASH selectors resolve through bestvideo[...]; sort by
+    // resolution then bitrate. YouTube selectors are already exact/fallback
+    // chains built in resolve and keep yt-dlp's default ordering.
+    if format_sort {
         cmd.arg("--format-sort").arg("res,tbr");
     }
     if let Some(fmt) = extract_audio {
@@ -2374,11 +2864,322 @@ mod tests {
             "id": "dQw4w9WgXcQ",
             "title": "demo",
             "webpage_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            "formats": []
+            "formats": [
+                {"format_id": "299", "height": 1080, "fps": 60, "vcodec": "avc1.64002A", "acodec": "none", "tbr": 3557.8, "protocol": "https"}
+            ]
         });
         let meta = video_meta_from_yt_dlp_json(&v).unwrap();
         assert_eq!(meta.platform, "youtube");
         assert_eq!(meta.id, "dQw4w9WgXcQ");
+        assert_eq!(meta.formats.len(), 1);
+    }
+
+    #[test]
+    fn youtube_formats_collapse_heights_codecs_and_build_selectors() {
+        let v = serde_json::json!({
+            "id": "dQw4w9WgXcQ",
+            "title": "demo",
+            "webpage_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "live_status": "not_live",
+            "formats": [
+                {"format_id": "299", "height": 1080, "fps": 60, "vcodec": "avc1.64002A", "acodec": "none", "tbr": 3557.8, "protocol": "https"},
+                {"format_id": "312", "height": 1080, "fps": 60.0, "vcodec": "avc1.64002A", "acodec": "none", "tbr": 7206.0, "protocol": "m3u8_native"},
+                {"format_id": "303", "height": 1080, "fps": 60, "vcodec": "vp9", "acodec": "none", "tbr": 3289.5, "protocol": "https"},
+                {"format_id": "399", "height": 1080, "fps": 60, "vcodec": "av01.0.09M.08", "acodec": "none", "tbr": 1713.3, "protocol": "https"},
+                {"format_id": "137", "height": 1080, "fps": 30, "vcodec": "avc1.640028", "acodec": "none", "tbr": 2500.0, "protocol": "https"},
+                {"format_id": "308", "height": 1440, "fps": 60, "vcodec": "vp9", "acodec": "none", "tbr": 6579.0, "protocol": "https"},
+                {"format_id": "400", "height": 1440, "fps": 60, "vcodec": "av01", "acodec": "none", "tbr": 4110.0, "protocol": "https"},
+                {"format_id": "18", "height": 360, "fps": 30, "vcodec": "avc1.42001E", "acodec": "mp4a.40.2", "tbr": 500.0, "protocol": "https"},
+                {"format_id": "999", "height": 720, "vcodec": "avc1", "acodec": "none", "has_drm": true, "protocol": "https"},
+                {"format_id": "sb0", "height": 90, "vcodec": "none", "acodec": "none", "protocol": "mhtml"},
+                {"format_id": "139", "vcodec": "none", "acodec": "mp4a.40.5", "abr": 48.8, "tbr": 48.8, "protocol": "https"},
+                {"format_id": "139-drc", "vcodec": "none", "acodec": "mp4a.40.5", "abr": 48.7, "tbr": 48.7, "protocol": "https"},
+                {"format_id": "251-hls", "vcodec": "none", "acodec": "opus", "abr": 128.7, "tbr": 128.7, "protocol": "m3u8_native"},
+                {"format_id": "251", "vcodec": "none", "acodec": "opus", "abr": 128.7, "tbr": 128.7, "protocol": "https"},
+                {"format_id": "328", "vcodec": "none", "acodec": "ec-3", "abr": 384.0, "tbr": 384.0, "protocol": "https"}
+            ]
+        });
+        let meta = video_meta_from_yt_dlp_json(&v).unwrap();
+        assert_eq!(meta.platform, "youtube");
+        let labels: Vec<&str> = meta.formats.iter().map(|f| f.label.as_str()).collect();
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.contains("1440p60") && l.contains("AV1"))
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.contains("1440p60") && l.contains("VP9"))
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.contains("1080p60") && l.contains("AVC"))
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.contains("1080p60") && l.contains("AV1"))
+        );
+        assert!(
+            !labels.iter().any(|l| l.contains("720p")),
+            "DRM must be filtered"
+        );
+        assert!(
+            !labels.iter().any(|l| l.contains("90p")),
+            "storyboards must be filtered"
+        );
+        let avc = meta
+            .formats
+            .iter()
+            .find(|f| f.label.contains("1080p60") && f.label.contains("AVC"))
+            .unwrap();
+        assert_eq!(
+            avc.format_id,
+            "299+bestaudio[ext=m4a]/299+bestaudio/bestvideo[height<=1080]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]"
+        );
+        let progressive = meta
+            .formats
+            .iter()
+            .find(|f| f.label.contains("360p"))
+            .unwrap();
+        assert_eq!(progressive.format_id, "18/best[height<=360]");
+        assert!(!progressive.format_id.contains("18+bestaudio"));
+        assert!(
+            meta.formats.iter().all(|f| !f.format_id.starts_with("312")),
+            "HLS duplicate must lose to the direct https stream"
+        );
+        assert_eq!(
+            meta.audio_formats
+                .iter()
+                .map(|f| f.format_id.as_str())
+                .collect::<Vec<_>>(),
+            ["251", "139"]
+        );
+        assert!(meta.audio_formats.iter().all(|f| !f.hires));
+    }
+
+    #[test]
+    fn youtube_hdr_variant_wins_tie_without_being_silently_dropped() {
+        let v = serde_json::json!({
+            "id": "dQw4w9WgXcQ",
+            "title": "hdr",
+            "webpage_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "formats": [
+                {"format_id": "399", "height": 1080, "fps": 60, "vcodec": "av01", "acodec": "none", "tbr": 1713.0, "dynamic_range": "SDR", "protocol": "https"},
+                {"format_id": "700", "height": 1080, "fps": 60, "vcodec": "av01", "acodec": "none", "tbr": 1500.0, "dynamic_range": "HDR10", "protocol": "https"}
+            ]
+        });
+        let meta = video_meta_from_yt_dlp_json(&v).unwrap();
+        assert_eq!(meta.formats.len(), 1);
+        assert_eq!(meta.formats[0].height, Some(1080));
+        assert!(meta.formats[0].label.contains("HDR10"));
+        assert!(meta.formats[0].format_id.starts_with("700+"));
+    }
+
+    #[test]
+    fn bilibili_only_selectors_get_format_sort_override() {
+        assert!(should_apply_format_sort(
+            Platform::Bilibili,
+            "bestvideo[height<=1080]+bestaudio/best"
+        ));
+        assert!(!should_apply_format_sort(
+            Platform::YouTube,
+            "bestvideo[height<=1080]+bestaudio/best"
+        ));
+        assert!(!should_apply_format_sort(
+            Platform::Bilibili,
+            "80+bestaudio"
+        ));
+        assert!(!should_apply_format_sort(
+            Platform::YouTube,
+            "299+bestaudio[ext=m4a]/299+bestaudio/best"
+        ));
+    }
+
+    #[test]
+    fn youtube_live_status_container_vods_are_handled() {
+        for (status, is_live, needle) in [
+            ("is_live", true, "正在直播"),
+            ("is_live", false, "正在直播"),
+            ("is_upcoming", false, "尚未开始首播"),
+            ("post_live", false, "回放尚未生成"),
+        ] {
+            let v = serde_json::json!({
+                "id": "dQw4w9WgXcQ",
+                "title": "demo",
+                "webpage_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "live_status": status,
+                "is_live": is_live,
+                "formats": []
+            });
+            let err = video_meta_from_yt_dlp_json(&v).unwrap_err().to_string();
+            assert!(err.contains(needle), "status {status}/{is_live}: {err}");
+        }
+        let upcoming = serde_json::json!({
+            "id": "dQw4w9WgXcQ",
+            "title": "soon",
+            "webpage_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "live_status": "not_live",
+            "is_upcoming": true,
+            "formats": []
+        });
+        let err = video_meta_from_yt_dlp_json(&upcoming)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("尚未开始首播"), "got: {err}");
+
+        let empty_replay = serde_json::json!({
+            "id": "dQw4w9WgXcQ",
+            "title": "replay",
+            "webpage_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "live_status": "was_live",
+            "was_live": true,
+            "formats": []
+        });
+        let err = video_meta_from_yt_dlp_json(&empty_replay)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("回放"), "got: {err}");
+
+        let vod = serde_json::json!({
+            "id": "dQw4w9WgXcQ",
+            "title": "replay",
+            "webpage_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "live_status": "was_live",
+            "was_live": true,
+            "formats": [
+                {"format_id": "299", "height": 1080, "fps": 60, "vcodec": "avc1.64002A", "acodec": "none", "tbr": 3557.8, "protocol": "https"}
+            ]
+        });
+        assert!(video_meta_from_yt_dlp_json(&vod).is_ok());
+    }
+
+    #[test]
+    fn youtube_failure_messages_map_to_actionable_chinese() {
+        for (raw, expected) in [
+            ("ERROR: Sign in to confirm your age", "年龄限制"),
+            ("ERROR: Sign in to confirm you're not a bot", "PO Token"),
+            (
+                "ERROR: Video unavailable. This video is not available in your country",
+                "地区",
+            ),
+            (
+                "ERROR: Requested format is not available",
+                "未找到可用的下载格式",
+            ),
+            (
+                "ERROR: No supported JavaScript runtime could be found",
+                "Deno",
+            ),
+            ("ERROR: HTTP Error 429: Too Many Requests", "过于频繁"),
+            ("ERROR: This video is private", "私享视频"),
+            (
+                "ERROR: This live event will begin in 2 hours",
+                "尚未开始首播",
+            ),
+            (
+                "ERROR: The uploader has not made this video available in your country",
+                "地区",
+            ),
+        ] {
+            let mapped = explain_youtube_failure(raw).expect("should map");
+            assert!(mapped.contains(expected), "raw={raw} mapped={mapped}");
+        }
+        assert!(explain_youtube_failure("ERROR: some brand new failure").is_none());
+        let generic =
+            youtube_error_message("ERROR: some brand new failure https://secret.example/x");
+        assert!(generic.contains("YouTube"), "got: {generic}");
+        assert!(!generic.contains("ERROR:"));
+        assert!(!generic.contains("secret.example"));
+    }
+
+    #[tokio::test]
+    async fn download_rejects_youtube_without_deno_or_with_flac_before_spawning() {
+        let dir = tempfile::tempdir().unwrap();
+        let ytdlp = dir.path().join("yt-dlp");
+        let deno = dir.path().join("deno");
+        std::fs::write(&ytdlp, b"x").unwrap();
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let stop_flags: StopFlags = Arc::new(Mutex::new(HashMap::new()));
+        let output_dir = dir.path().join("out");
+        std::fs::create_dir_all(&output_dir).unwrap();
+        let cfg_missing = YtDlpConfig {
+            yt_dlp_path: ytdlp.clone(),
+            ffmpeg_path: None,
+            deno_path: None,
+        };
+        let missing = download(
+            DownloadRequest {
+                cfg: &cfg_missing,
+                platform: "youtube",
+                job_id: "job",
+                token: 1,
+                url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                format_id: "299+bestaudio[ext=m4a]/299+bestaudio/best",
+                audio_format: None,
+                output_template: "%(title)s.%(ext)s",
+                output_dir: &output_dir,
+                cookies_path: None,
+                children: &children,
+                stop_flags: &stop_flags,
+            },
+            |_| {},
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(missing.contains("Deno"), "got: {missing}");
+
+        std::fs::write(&deno, b"x").unwrap();
+        let cfg_flac = YtDlpConfig {
+            yt_dlp_path: ytdlp,
+            ffmpeg_path: None,
+            deno_path: Some(deno),
+        };
+        let flac = download(
+            DownloadRequest {
+                cfg: &cfg_flac,
+                platform: "youtube",
+                job_id: "job",
+                token: 1,
+                url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                format_id: "251",
+                audio_format: Some("flac"),
+                output_template: "%(title)s.%(ext)s",
+                output_dir: &output_dir,
+                cookies_path: None,
+                children: &children,
+                stop_flags: &stop_flags,
+            },
+            |_| {},
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(flac.contains("没有 Hi-Res"), "got: {flac}");
+    }
+
+    #[test]
+    fn youtube_download_plan_keeps_complete_selectors_and_exact_audio() {
+        let selector = "299+bestaudio[ext=m4a]/299+bestaudio/bestvideo[height<=1080]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]";
+        let video = download_format_plan(Platform::YouTube, selector, None);
+        assert_eq!(video.selector, selector);
+        assert!(video.extract_audio.is_none());
+
+        let progressive = download_format_plan(Platform::YouTube, "18/best[height<=360]", None);
+        assert_eq!(progressive.selector, "18/best[height<=360]");
+        assert!(!progressive.selector.contains("18+bestaudio"));
+
+        let audio = download_format_plan(Platform::YouTube, "251", Some("m4a"));
+        assert_eq!(audio.selector, "251/bestaudio");
+        assert_eq!(audio.extract_audio.as_deref(), Some("m4a"));
+
+        // Persisted rows from an earlier build may carry a bare numeric video
+        // id; keep the audio merge fallback for that legacy shape.
+        let legacy = download_format_plan(Platform::YouTube, "299", None);
+        assert_eq!(legacy.selector, "299+bestaudio/bestvideo+bestaudio/best");
     }
 
     #[cfg(unix)]
@@ -2396,7 +3197,8 @@ mod tests {
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n\
                  printf '%s' '{{\"id\":\"dQw4w9WgXcQ\",\"title\":\"demo\",\
-                 \"webpage_url\":\"https://www.youtube.com/watch?v=dQw4w9WgXcQ\",\"formats\":[]}}'\n",
+                 \"webpage_url\":\"https://www.youtube.com/watch?v=dQw4w9WgXcQ\",\
+                 \"live_status\":\"not_live\",\"formats\":[{{\"format_id\":\"299\",\"height\":1080,\"fps\":60,\"vcodec\":\"avc1.64002A\",\"acodec\":\"none\",\"tbr\":3557.8,\"protocol\":\"https\"}}]}}'\n",
                 args_file.display()
             ),
         )
@@ -2739,20 +3541,20 @@ mod tests {
 
     #[test]
     fn download_format_plan_keeps_audio_jobs_off_video_selector() {
-        let m4a = download_format_plan("bestaudio", Some("m4a"));
+        let m4a = download_format_plan(Platform::Bilibili, "bestaudio", Some("m4a"));
         assert_eq!(m4a.selector, "bestaudio");
         assert_eq!(m4a.extract_audio.as_deref(), Some("m4a"));
         assert!(!m4a.selector.contains("bestvideo"));
 
-        let capped = download_format_plan("bestaudio[abr<=192]", Some("mp3"));
+        let capped = download_format_plan(Platform::Bilibili, "bestaudio[abr<=192]", Some("mp3"));
         assert_eq!(capped.selector, "bestaudio[abr<=192]/bestaudio");
         assert_eq!(capped.extract_audio.as_deref(), Some("mp3"));
 
-        let legacy_m4a = download_format_plan("bestaudio", None);
+        let legacy_m4a = download_format_plan(Platform::Bilibili, "bestaudio", None);
         assert_eq!(legacy_m4a.selector, "bestaudio");
         assert_eq!(legacy_m4a.extract_audio.as_deref(), Some("m4a"));
 
-        let video = download_format_plan("80", None);
+        let video = download_format_plan(Platform::Bilibili, "80", None);
         assert_eq!(video.selector, dash_format_selector("80"));
         assert!(video.extract_audio.is_none());
     }
