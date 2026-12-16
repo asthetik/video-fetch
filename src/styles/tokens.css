@@ -54,16 +54,20 @@
   --seg-track: #f2f3f4;
   --seg-active: #ffffff;
   --seg-active-ink: #0f1115;
-  --on-accent: #ffffff;
-  --switch-off: #81858c;
+  /* Harness switch: off capsule is border-l3 over the white card, the thumb
+     stays white and the on track uses the primary black fill. */
+  --switch-off: #e0e0e0;
   --switch-thumb: #ffffff;
+  /* Harness toasts are dark in both themes (bluish-800 light / 750 dark). */
+  --toast-bg: #353638;
+  --toast-ink: #ffffff;
   /* Reserved for the queue-grouping slice (PR-3, nested child rows); it is
      declared here so both palettes land together. */
   --surface-tint: rgba(38, 49, 72, 0.025);
   --surface-2-hover: #f2f3f4;
   --sk-bg: rgba(0, 0, 0, 0.04);
-  --scroll-thumb: rgba(0, 0, 0, 0.12);
-  --scroll-thumb-hover: rgba(0, 0, 0, 0.17);
+  --scroll-thumb: #e5e5e5;
+  --scroll-thumb-hover: #d4d4d4;
   --mask: rgba(0, 0, 0, 0.24);
   --btn-primary-bg: var(--ink);
   --btn-primary-fg: #ffffff;
@@ -166,11 +170,13 @@ html[data-theme="dark"] {
   --seg-track: #1e1e20;
   --seg-active: #6a6a6c;
   --seg-active-ink: #f9fafb;
-  --on-accent: #0f1115;
   /* Harness dark switch: the off capsule is the border-l3 veil over the card
      with a neutral-bluish-400 thumb, not the light-theme mid-grey track. */
   --switch-off: #4e4e4f;
   --switch-thumb: #adb2b8;
+  /* Harness dark toasts use the bluish-750 surface with the white label. */
+  --toast-bg: #43454a;
+  --toast-ink: #ffffff;
   --surface-tint: rgba(255, 255, 255, 0.03);
   --surface-2-hover: #2e2f31;
   --sk-bg: rgba(255, 255, 255, 0.08);

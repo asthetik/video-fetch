@@ -300,7 +300,7 @@
 }
 
 .switch.on {
-  background: var(--blue);
+  background: var(--btn-primary-bg);
 }
 
 .switch-knob {
@@ -317,7 +317,7 @@
 
 .switch.on .switch-knob {
   transform: translateX(15px);
-  background: var(--on-accent);
+  background: var(--btn-primary-fg);
 }
 
 .switch:focus-visible {
@@ -450,13 +450,38 @@
   justify-content: center;
 }
 
-/* sonner toasts */
+/* sonner toasts: the harness toast surface is dark in both themes with a
+   fixed white label. Bind sonner's variables on the toast itself so its
+   action, close, and typed variants stay white-on-dark instead of inheriting
+   the page theme. The !important declarations beat sonner's higher-specificity
+   [data-sonner-toast][data-styled='true'] rule that paints background, border,
+   color, and box-shadow. */
 .app-toast {
-  background: var(--surface) !important;
-  border: none;
-  box-shadow: var(--elev-panel);
-  color: var(--ink);
+  --normal-bg: var(--toast-bg);
+  --normal-text: var(--toast-ink);
+  --normal-border: transparent;
+  --success-text: var(--toast-ink);
+  --warning-text: var(--toast-ink);
+  --error-text: var(--toast-ink);
+  --info-text: var(--toast-ink);
+  background: var(--toast-bg) !important;
+  border: none !important;
+  box-shadow: var(--elev-panel) !important;
+  color: var(--toast-ink) !important;
   font-weight: 600;
+}
+
+.app-toast [data-description] {
+  color: var(--toast-ink) !important;
+  opacity: 0.72;
+}
+
+/* sonner outlines no toast and shows keyboard focus only through a second
+   box-shadow on [data-sonner-toast]:focus-visible, which the !important toast
+   elevation above replaces. Restore a visible ring on the toast itself. */
+.app-toast:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
