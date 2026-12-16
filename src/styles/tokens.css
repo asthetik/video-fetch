@@ -51,6 +51,7 @@
   --glass-fill: rgb(255 255 255 / 0.55);
   --glass-hover: rgb(38 49 72 / 0.06);
   --check-mark: #ffffff;
+  --seg-track: #f2f3f4;
   --seg-active: #ffffff;
   --seg-active-ink: #0f1115;
   --on-accent: #ffffff;
@@ -62,6 +63,7 @@
   --surface-2-hover: #f2f3f4;
   --sk-bg: rgba(0, 0, 0, 0.04);
   --scroll-thumb: rgba(0, 0, 0, 0.12);
+  --scroll-thumb-hover: rgba(0, 0, 0, 0.17);
   --mask: rgba(0, 0, 0, 0.24);
   --btn-primary-bg: var(--ink);
   --btn-primary-fg: #ffffff;
@@ -142,7 +144,10 @@ html[data-theme="dark"] {
   --blue-soft: rgba(122, 170, 255, 0.16);
   --blue-ink: #bcd3ff;
   --surface: #2c2c2e;
-  --surface-2: #353638;
+  /* Recessed control wells (inputs, selects, checkboxes) sit one layer below
+     the card instead of rising above it: the harness dark bg-layer-1 #232324,
+     so dark forms read as insets rather than brighter slabs. */
+  --surface-2: #232324;
   --surface-3: #353638;
   --modal-bg: #2c2c2e;
   /* Lower than the harness 0.15/0.20: that pair is calibrated for macOS
@@ -152,18 +157,27 @@ html[data-theme="dark"] {
   --glass-fill: rgb(255 255 255 / 0.06);
   --glass-hover: rgb(255 255 255 / 0.11);
   --check-mark: #0f1115;
-  /* Light pill with dark ink (like --btn-primary-bg/fg in dark): the old
-     #43454a fill was only 1.26:1 against the #353638 track, so the selected
-     segment was nearly invisible. */
-  --seg-active: #ebeef2;
-  --seg-active-ink: #0f1115;
+  /* Dark segmented control: the track is a recessed slot and the raised pill
+     is a muted mid-dark gray with primary ink, a border-l4 hairline ring and
+     the soft elevation shadow. The old near-white pill was the brightest
+     object on the settings panel; the darker layer-1 pill on a #hover track
+     only reached 1.45:1, so this pair keeps the selected fill at >= 3:1
+     against its track (see tokenContrast.test.ts). */
+  --seg-track: #1e1e20;
+  --seg-active: #6a6a6c;
+  --seg-active-ink: #f9fafb;
   --on-accent: #0f1115;
-  --switch-off: #81858c;
-  --switch-thumb: #ffffff;
+  /* Harness dark switch: the off capsule is the border-l3 veil over the card
+     with a neutral-bluish-400 thumb, not the light-theme mid-grey track. */
+  --switch-off: #4e4e4f;
+  --switch-thumb: #adb2b8;
   --surface-tint: rgba(255, 255, 255, 0.03);
-  --surface-2-hover: #454648;
+  --surface-2-hover: #2e2f31;
   --sk-bg: rgba(255, 255, 255, 0.08);
   --scroll-thumb: rgba(255, 255, 255, 0.18);
+  /* Harness scrollbar hover (neutral-600 over the dark base): a step above
+     the resting thumb instead of the near-white ink-tertiary. */
+  --scroll-thumb-hover: rgba(255, 255, 255, 0.26);
   --mask: rgba(0, 0, 0, 0.5);
   --btn-primary-bg: #f9fafb;
   --btn-primary-fg: #0f1115;

@@ -62,7 +62,7 @@
 
 .btn {
   padding: 0.45rem 0.85rem;
-  border: 1px solid var(--border-l2);
+  border: 0.5px solid var(--border-l3);
   border-radius: 8px;
   background: var(--surface);
   color: var(--ink);
@@ -162,8 +162,9 @@
   background: var(--active);
 }
 
-/* Outlined secondary button (prototype .btn.outline): page-head actions and
-   expanders that should read as bordered pills on the page background. */
+/* Outlined secondary button (harness secondary/link button): a transparent
+   hairline pill that lets the card or panel show through instead of a lighter
+   filled slab, especially on the dark settings surface. */
 .btn.btn-outline {
   display: inline-flex;
   align-items: center;
@@ -176,12 +177,12 @@
   font-size: 13px;
   line-height: 20px;
   color: var(--ink);
-  background: var(--surface-2);
+  background: transparent;
   box-shadow: inset 0 0 0 0.5px var(--border-l3);
 }
 
 .btn.btn-outline:hover:not(:disabled) {
-  background: var(--surface-2-hover);
+  background: var(--hover);
   color: var(--ink);
 }
 
@@ -249,7 +250,7 @@
   padding: 2px;
   gap: 2px;
   border-radius: var(--r-md);
-  background: var(--neutral-60);
+  background: var(--seg-track);
 }
 
 .segment-item {
@@ -273,10 +274,12 @@
   cursor: not-allowed;
 }
 
+/* Harness segmented pill: the raised surface carrying the border-l4 ring
+   and soft elevation shadow, so the selected ink reads on top of it. */
 .segment-item.on {
   background: var(--seg-active);
   color: var(--seg-active-ink);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+  box-shadow: inset 0 0 0 0.5px var(--border-l4), var(--elev-soft);
 }
 
 .segment-item:focus-visible {
@@ -407,9 +410,9 @@
 
 .modal {
   width: min(100%, 26rem);
-  background: var(--surface);
-  border: 1px solid var(--border-l3);
-  box-shadow: var(--elev-panel);
+  background: var(--modal-bg);
+  border: none;
+  box-shadow: var(--elev-prominent);
   border-radius: var(--r-panel);
   padding: 1.15rem 1.2rem 1.2rem;
 }
@@ -450,7 +453,7 @@
 /* sonner toasts */
 .app-toast {
   background: var(--surface) !important;
-  border: 1px solid var(--border-l3);
+  border: none;
   box-shadow: var(--elev-panel);
   color: var(--ink);
   font-weight: 600;

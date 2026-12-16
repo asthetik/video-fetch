@@ -158,7 +158,48 @@ test("overlay layout: a 32px real title strip holds the lights and Tauri drag re
   assert.match(strip, /right:\s*0;/);
   assert.match(strip, /height:\s*32px;/);
   assert.match(strip, /z-index:\s*30;/);
-  assert.match(strip, /background-color:\s*var\(--sidebar-fill\);/);
+  assert.match(
+    strip,
+    /background-color:\s*var\(--bg-base\);/,
+    "the strip's main-column band keeps the base ground, not the sidebar tint",
+  );
+  const plate =
+    /^html\.is-macos \.titlebar-strip::before \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
+  assert.ok(plate, "the strip needs its sidebar-width plate under the drag layer");
+  assert.match(plate, /content:\s*"";/);
+  assert.match(plate, /left:\s*0;/);
+  assert.match(plate, /width:\s*var\(--sidebar-w\);/);
+  assert.match(plate, /background-color:\s*var\(--sidebar-fill\);/);
+  assert.match(
+    plate,
+    /box-sizing:\s*border-box;/,
+    "the hairline stays inside the sidebar box so it lines up with the sidebar's own border below the strip",
+  );
+  assert.match(
+    plate,
+    /border-right:\s*0\.5px solid var\(--border-l3\);/,
+    "the sidebar's right hairline continues through the strip above it",
+  );
+  assert.match(
+    plate,
+    /rgb\(122 155 240 \/ 0\.1\)/,
+    "the light plate matches the light sidebar top wash",
+  );
+  assert.match(
+    plate,
+    /transition:\s*var\(--sidebar-motion\);/,
+    "the plate shares the sidebar's width transition so the seam stays aligned during collapse",
+  );
+  assert.match(plate, /pointer-events:\s*none;/);
+  const collapsedPlate =
+    /^html\.is-macos \.titlebar-strip\.collapsed::before \{([^}]*)\}/m.exec(
+      shellCss,
+    )?.[1] ?? "";
+  assert.match(
+    collapsedPlate,
+    /width:\s*var\(--sidebar-rail-w\);/,
+    "the plate tracks the collapsed rail width so the sidebar wash never shows a seam",
+  );
   assert.doesNotMatch(
     shellCss,
     /-webkit-app-region/,
@@ -166,7 +207,7 @@ test("overlay layout: a 32px real title strip holds the lights and Tauri drag re
   );
   assert.doesNotMatch(
     strip,
-    /border-bottom/,
+    /border(?:-top|-bottom)?\s*:/,
     "the strip has no full-width hairline cutting across the sidebar wash",
   );
   const mainMac =
@@ -176,12 +217,19 @@ test("overlay layout: a 32px real title strip holds the lights and Tauri drag re
     /border-top:\s*0\.5px solid var\(--border-l3\);/,
     "the titlebar hairline spans only the main column",
   );
-  const darkStrip =
-    /^html\[data-theme="dark"\]\.is-macos \.titlebar-strip \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
+  const darkPlate =
+    /^html\[data-theme="dark"\]\.is-macos \.titlebar-strip::before \{([^}]*)\}/m.exec(
+      shellCss,
+    )?.[1] ?? "";
   assert.match(
-    darkStrip,
-    /rgb\(122 155 240 \/ 0\.08\)/,
-    "the dark strip matches the dark sidebar wash",
+    darkPlate,
+    /rgb\(255 255 255 \/ 0\.04\)/,
+    "the dark plate mirrors the dark sidebar's white top sheen",
+  );
+  assert.match(
+    darkPlate,
+    /rgb\(122 155 240 \/ 0\.1\)/,
+    "the dark plate matches the dark sidebar wash",
   );
   assert.match(
     shellCss,
@@ -214,8 +262,8 @@ test("overlay layout: a 32px real title strip holds the lights and Tauri drag re
   const appChildren = appTsx.slice(appTag.index + appTag[0].length).trimStart();
   assert.match(
     appChildren,
-    /^<div className="titlebar-strip" aria-hidden="true" data-tauri-drag-region="true" \/>\s*<Sidebar\s+page=\{page\}/,
-    "App.tsx renders the decorative strip as the first .app child, directly above Sidebar, as a Tauri drag region",
+    /^<div\s+className=\{sidebarCollapsed \? "titlebar-strip collapsed" : "titlebar-strip"\}\s+aria-hidden="true"\s+data-tauri-drag-region="true"\s+\/>\s*<Sidebar\s+page=\{page\}/,
+    "App.tsx renders the decorative strip as the first .app child, directly above Sidebar, as a Tauri drag region, and marks it collapsed with the rail",
   );
 });
 

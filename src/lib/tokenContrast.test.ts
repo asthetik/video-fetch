@@ -158,6 +158,8 @@ const CHECKS: Array<[string, string, string, number]> = [
   ["danger-ink on danger-soft/surface", "--danger-ink", "--danger-soft|--surface", TEXT_MIN],
   ["success-ink on success-soft/surface", "--success-ink", "--success-soft|--surface", TEXT_MIN],
   ["hires-ink on hires-soft/surface", "--hires-ink", "--hires-soft|--surface", TEXT_MIN],
+  ["success-ink on surface", "--success-ink", "--surface", TEXT_MIN],
+  ["warn-ink on surface", "--warn-ink", "--surface", TEXT_MIN],
   ["success-ink on surface-2", "--success-ink", "--surface-2", TEXT_MIN],
   ["warn-ink on surface-2", "--warn-ink", "--surface-2", TEXT_MIN],
   ["danger-ink on surface", "--danger-ink", "--surface", TEXT_MIN],
@@ -177,12 +179,14 @@ const CHECKS: Array<[string, string, string, number]> = [
   ["switch thumb on switch-off", "--switch-thumb", "--switch-off", INDICATOR_MIN],
   ["danger icon on surface", "--danger", "--surface", INDICATOR_MIN],
   ["ink-3 icon on surface", "--ink-3", "--surface", INDICATOR_MIN],
+  ["ink-3 auth dot on surface", "--ink-3", "--surface", INDICATOR_MIN],
   ["ink-3 auth dot on surface-2", "--ink-3", "--surface-2", INDICATOR_MIN],
   // Custom part checkbox boundary (pages.css .check) must clear the 3:1
   // non-text floor on its fill and on the hovered row tint.
   ["ink-3 checkbox border on surface-2", "--ink-3", "--surface-2", INDICATOR_MIN],
   ["ink-3 checkbox border on hover/surface-2", "--ink-3", "--hover|--surface-2", INDICATOR_MIN],
   // Selected segment label sits on the selected fill, not on the track.
+  ["ink-2 on seg-track", "--ink-2", "--seg-track", TEXT_MIN],
   ["seg-active ink on seg-active", "--seg-active-ink", "--seg-active", TEXT_MIN],
 ];
 
@@ -221,10 +225,10 @@ test("the dark block defines every themed colour token explicitly", () => {
     "--hover", "--active", "--border-l1", "--border-l2", "--border-l3", "--border-l4",
     "--ink", "--ink-2", "--ink-3", "--ink-caption", "--placeholder", "--success", "--warn", "--danger",
     "--blue", "--blue-soft", "--blue-ink", "--surface", "--surface-2", "--surface-3",
-    "--modal-bg", "--glass-fill", "--glass-hover", "--check-mark", "--seg-active",
+    "--modal-bg", "--glass-fill", "--glass-hover", "--check-mark", "--seg-track", "--seg-active",
     "--seg-active-ink", "--on-accent",
     "--switch-off", "--switch-thumb", "--surface-tint", "--surface-2-hover",
-    "--sk-bg", "--scroll-thumb", "--mask", "--btn-primary-bg", "--btn-primary-fg", "--btn-primary-hover",
+    "--sk-bg", "--scroll-thumb", "--scroll-thumb-hover", "--mask", "--btn-primary-bg", "--btn-primary-fg", "--btn-primary-hover",
     "--danger-ink", "--danger-soft", "--danger-hover", "--danger-msg",
     "--warn-soft", "--warn-ink", "--warn-msg", "--success-soft", "--success-ink", "--hires-soft", "--hires-ink",
     "--thumb-rose", "--thumb-coral", "--thumb-green", "--thumb-amber",
@@ -265,7 +269,9 @@ const CONSUMER_RULES: Array<[string, string, string[]]> = [
   [componentsCss, ".auth-label.error", ["color: var(--danger-ink)"]],
   // Loading is its own chip state, not the logged-out "muted": the chip
   // trades the filled dot for a hollow dashed ring plus a dashed border.
-  // The logged-out dot sits on the chip's own surface-2 fill (ink-3 clears 3:1).
+  // The logged-out dot sits on the chip's own surface fill (ink-3 clears 3:1).
+  [shellCss, ".auth-chip", ["background: var(--surface)", "color: var(--ink-2)"]],
+  [shellCss, ".auth-chip:hover:not(:disabled)", ["background: var(--surface-3)", "color: var(--ink)"]],
   [shellCss, ".auth-chip-dot", ["background: var(--ink-3)"]],
   [shellCss, ".auth-chip.loading", ["border: 1px dashed var(--ink-3)"]],
   [shellCss, ".auth-chip.loading .auth-chip-dot", ["background: transparent", "border: 1px dashed var(--ink-3)"]],
@@ -303,7 +309,9 @@ const CONSUMER_RULES: Array<[string, string, string[]]> = [
   [componentsCss, ".btn-text.btn-danger", ["color: var(--danger-ink)"]],
   [componentsCss, ".btn.btn-ghost.danger", ["color: var(--danger-ink)"]],
   [componentsCss, ".btn.btn-ghost.danger:hover:not(:disabled)", ["background: var(--danger-hover)", "color: var(--danger-ink)"]],
-  [componentsCss, ".btn.btn-outline", ["background: var(--surface-2)", "color: var(--ink)"]],
+  [componentsCss, ".btn.btn-outline", ["border: none", "background: transparent", "color: var(--ink)"]],
+  [componentsCss, ".btn.btn-outline:hover:not(:disabled)", ["background: var(--hover)"]],
+  [componentsCss, ".segmented", ["background: var(--seg-track)"]],
   [componentsCss, ".segment-item.on", ["background: var(--seg-active)", "color: var(--seg-active-ink)"]],
   [componentsCss, ".segment-item:hover:not(:disabled):not(.on)", ["color: var(--ink)"]],
   [pagesCss, ".mcard .segment-item.on", ["color: var(--seg-active-ink)"]],
@@ -313,6 +321,8 @@ const CONSUMER_RULES: Array<[string, string, string[]]> = [
   [componentsCss, ".switch.on", ["background: var(--blue)"]],
   [componentsCss, ".switch-knob", ["background: var(--switch-thumb)"]],
   [componentsCss, ".switch.on .switch-knob", ["background: var(--on-accent)"]],
+  [pagesCss, ".history-search", ["background: var(--surface)"]],
+  [pagesCss, ".log-file-select", ["background: var(--surface)"]],
   [pagesCss, ".history-row-err", ["color: var(--danger-ink)"]],
   [pagesCss, ".field-input::placeholder", ["color: var(--placeholder)"]],
   [pagesCss, ".m-cell", ["color: var(--ink)"]],
@@ -344,23 +354,32 @@ for (const [css, selector, declarations] of CONSUMER_RULES) {
   });
 }
 
-test("the dark selected segment fill separates from its track", () => {
+test("the dark selected segment pill separates from its track", () => {
   // The selected pill must be distinguishable from the unselected track in
-  // dark theme: light fill + dark ink (the --btn-primary pattern), >= 3:1
-  // against the track and >= 4.5:1 for its label (label is in CHECKS).
+  // dark theme. The near-white pill glared on the settings panel and the
+  // darker layer-1 pill reached only 1.45:1, so the track is a recessed slot
+  // and the pill a muted mid-dark gray whose fill still clears the 3:1
+  // indicator floor; its primary ink clears the text floor (CHECKS above).
   const fill = resolve("--seg-active", dark);
-  const track = resolve("--neutral-60", dark);
+  const track = resolve("--seg-track", dark);
   const value = ratio(fill, track);
   assert.ok(
     value >= INDICATOR_MIN,
-    `dark --seg-active on --neutral-60 is ${value.toFixed(2)}:1 (needs ${INDICATOR_MIN}:1)`,
+    `dark --seg-active on --seg-track is ${value.toFixed(2)}:1 (needs ${INDICATOR_MIN}:1)`,
   );
-  // Hovering a selected segment must not repaint its label with --ink: in
-  // dark theme that puts near-white text on the light selected pill.
+  assert.equal(resolve("--seg-active-ink", dark), resolve("--ink", dark));
+  assert.match(
+    cssBlock(componentsCss, ".segment-item.on"),
+    /box-shadow:\s*inset 0 0 0 0\.5px var\(--border-l4\),\s*var\(--elev-soft\);/,
+    "the dark pill carries the border-l4 ring and soft elevation shadow",
+  );
+  // Hovering a selected segment must not repaint its label with --ink through
+  // a rule that also matches .on: the selected label color stays owned by
+  // --seg-active-ink in both themes.
   assert.doesNotMatch(
     componentsCss,
     /\.segment-item:hover:not\(:disabled\)\s*\{/,
-    "the hover rule must exclude the selected segment (.on) or its dark label turns invisible",
+    "the hover rule must exclude the selected segment (.on)",
   );
 });
 
