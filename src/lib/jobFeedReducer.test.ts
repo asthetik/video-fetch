@@ -303,8 +303,15 @@ describe("useJobFeed wiring", () => {
   it("reloads on an unknown id and force-reloads on a terminal patch", () => {
     assert.match(
       hook,
-      /if \(result\.kind === "unknown"\) \{[\s\S]{0,900}?if \(patch\.status === "failed"\) \{\s*markFailed\(patch\.id\);\s*\}[\s\S]{0,120}?invalidateInFlightReload\(\);[\s\S]{0,80}?scheduleForcedReload\(\);\s*return;/,
-      "an unseen row's event must record failed recency, drop the in-flight snapshot and let the coalesced forced reload fetch fresh",
+      /if \(result\.kind === "unknown"\) \{[\s\S]{0,900}?if \(patch\.status === "failed"\) \{\s*markFailed\(patch\.id\);\s*\}[\s\S]{0,80}?scheduleForcedReload\(\);\s*return;/,
+      "an unseen row's event must record failed recency and schedule the coalesced forced reload",
+    );
+    const unknownAt = hook.indexOf('if (result.kind === "unknown")');
+    const unknownBlock = hook.slice(unknownAt, hook.indexOf("return;", unknownAt));
+    assert.doesNotMatch(
+      unknownBlock,
+      /invalidateInFlightReload/,
+      "an unknown tick must not bump the generation: it would keep dropping the reload about to add the row",
     );
     assert.match(
       hook,
@@ -315,8 +322,8 @@ describe("useJobFeed wiring", () => {
     assert.match(hook, /const FORCED_RELOAD_MAX_WAIT_MS = 1000;/);
     assert.match(
       hook,
-      /const scheduleForcedReload = useCallback\(\(\) => \{[\s\S]{0,900}?if \(now - firstAt < FORCED_RELOAD_MAX_WAIT_MS\) \{\s*clearTimeout\(terminalTimerRef\.current\);\s*\} else \{\s*return;\s*\}[\s\S]{0,500}?terminalTimerRef\.current = setTimeout\(\(\) => \{[\s\S]{0,160}?terminalTimerRef\.current = null;[\s\S]{0,80}?forcedReloadFirstAtRef\.current = null;[\s\S]{0,80}?void reload\(\{ force: true \}\);/,
-      "the coalescer must debounce bursts with a max-wait cap, and reset both timer refs before firing the forced reload",
+      /const scheduleForcedReload = useCallback\(\(\) => \{[\s\S]{0,900}?if \(now - firstAt < FORCED_RELOAD_MAX_WAIT_MS\) \{\s*clearTimeout\(terminalTimerRef\.current\);\s*\} else \{\s*return;\s*\}\s*\} else \{\s*forcedReloadFirstAtRef\.current = now;\s*\}[\s\S]{0,500}?terminalTimerRef\.current = setTimeout\(\(\) => \{[\s\S]{0,160}?terminalTimerRef\.current = null;[\s\S]{0,80}?forcedReloadFirstAtRef\.current = null;[\s\S]{0,80}?void reload\(\{ force: true \}\);/,
+      "the coalescer must debounce bursts with a max-wait cap (recording the window start), and reset both timer refs before firing the forced reload",
     );
     assert.match(
       hook,
@@ -333,7 +340,7 @@ describe("useJobFeed wiring", () => {
   it("mutation patches invalidate in-flight reloads and schedule a forced reload", () => {
     assert.match(
       hook,
-      /const applyPatch = useCallback\(\(job: DownloadJob\) => \{[\s\S]{0,700}?invalidateInFlightReload\(\);[\s\S]{0,120}?const next = replaceJob\(jobsRef\.current, job\);[\s\S]{0,200}?scheduleForcedReload\(\);/,
+      /const applyPatch = useCallback\(\(job: DownloadJob\) => \{[\s\S]{0,1200}?invalidateInFlightReload\(\);[\s\S]{0,120}?const next = replaceJob\(jobsRef\.current, job\);[\s\S]{0,200}?scheduleForcedReload\(\);/,
       "a mutation response must win over a pre-mutation in-flight snapshot and be reconciled by the trailing forced reload",
     );
     assert.equal(
@@ -346,7 +353,7 @@ describe("useJobFeed wiring", () => {
   it("removeJob drops the row locally and invalidates in-flight reloads", () => {
     assert.match(
       hook,
-      /const removeJob = useCallback\(\(id: string\) => \{[\s\S]{0,200}?invalidateInFlightReload\(\);[\s\S]{0,220}?const next = jobsRef\.current\.filter\(\(job\) => job\.id !== id\);[\s\S]{0,120}?setJobs\(next\);/,
+      /const removeJob = useCallback\(\(id: string\) => \{[\s\S]{0,500}?invalidateInFlightReload\(\);[\s\S]{0,500}?const next = jobsRef\.current\.filter\(\(job\) => job\.id !== id\);[\s\S]{0,120}?setJobs\(next\);/,
       "a deleted row must leave the snapshot immediately and never be resurrected by an in-flight reload",
     );
   });
@@ -379,11 +386,22 @@ describe("useJobFeed wiring", () => {
     assert.match(hook, /const next = replaceJob\(jobsRef\.current, job\);/);
   });
 
-  it("forces a reload on restore and restores a deleted failure's recency", () => {
+  it("forces a reload on restore; the failure rank survives the undo grace window", () => {
+    assert.match(hook, /const FAILURE_RECENCY_ABSENCE_TTL_MS = 60_000;/);
     assert.match(
       hook,
-      /"download:\/\/restored", \(event\) => \{[\s\S]{0,300}?const stashed = removedRecencyRef\.current\.get\(event\.payload\);[\s\S]{0,160}?if \(stashed !== undefined\) \{\s*removedRecencyRef\.current\.delete\(event\.payload\);\s*failureRecencyRef\.current\.set\(event\.payload, stashed\);\s*\}[\s\S]{0,120}?void reload\(\{ force: true \}\);/,
-      "an undone delete must put the failed row's recency back before the forced reload",
+      /"download:\/\/restored", \(\) => \{[\s\S]{0,160}?void reload\(\{ force: true \}\);/,
+    );
+    const removeStart = hook.indexOf("const removeJob = useCallback");
+    const removeBlock = hook.slice(
+      removeStart,
+      hook.indexOf("}, [invalidateInFlightReload]);", removeStart),
+    );
+    assert.ok(removeBlock.length > 0, "removeJob must exist");
+    assert.doesNotMatch(
+      removeBlock,
+      /failureRecencyRef/,
+      "removeJob must not drop the failure rank: the absence grace window keeps it for undo",
     );
   });
 
@@ -403,8 +421,8 @@ describe("useJobFeed wiring", () => {
     );
     assert.match(
       hook,
-      /const recency = failureRecencyRef\.current;[\s\S]{0,500}?if \(!failedIds\.has\(id\)\) \{\s*recency\.delete\(id\);/,
-      "recency entries must be pruned when a row leaves the failed set",
+      /const absentSince = failureAbsentSinceRef\.current;[\s\S]{0,500}?if \(failedIds\.has\(id\)\) \{\s*absentSince\.delete\(id\);\s*continue;\s*\}[\s\S]{0,300}?if \(since === undefined\) \{\s*absentSince\.set\(id, nowMs\);\s*\} else if \(nowMs - since >= FAILURE_RECENCY_ABSENCE_TTL_MS\) \{\s*recency\.delete\(id\);\s*absentSince\.delete\(id\);/,
+      "a rank must survive the undo grace window after leaving the failed set, then prune",
     );
     assert.match(
       hook,
@@ -418,13 +436,13 @@ describe("useJobFeed wiring", () => {
     );
     assert.match(
       hook,
-      /for \(const id of newlyFailedIds\(jobsRef\.current, list\)\.reverse\(\)\) \{\s*if \(!recency\.has\(id\)\) \{\s*markFailed\(id\);\s*\}\s*\}/,
-      "a reload that first observes a failure transition must record its recency too",
+      /for \(const id of newlyFailedIds\(jobsRef\.current, list\)\.reverse\(\)\) \{\s*markFailed\(id\);\s*\}/,
+      "a reload that first observes a failure transition must record its recency too, overriding any stale rank",
     );
     assert.match(
       hook,
-      /const recency = failureRecencyRef\.current\.get\(id\);\s*if \(recency !== undefined\) \{\s*removedRecencyRef\.current\.set\(id, recency\);\s*failureRecencyRef\.current\.delete\(id\);\s*\}/,
-      "removeJob must stash a deleted failure's recency for the undo window",
+      /else if \(job\.status !== "failed"\) \{\s*\/\/ A retried\/resumed row[\s\S]{0,160}?failureRecencyRef\.current\.delete\(job\.id\);\s*failureAbsentSinceRef\.current\.delete\(job\.id\);/,
+      "a retried/resumed row must drop its stale failure recency and absence marker",
     );
   });
 });

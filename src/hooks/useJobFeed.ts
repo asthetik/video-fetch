@@ -12,6 +12,10 @@ import type { DownloadJob } from "../types";
 const TERMINAL_RELOAD_MS = 200;
 /** Upper bound on how long a resettable burst may postpone the forced reload. */
 const FORCED_RELOAD_MAX_WAIT_MS = 1000;
+/** How long a failure rank survives after its row leaves the failed set
+ * (matches the backend's 60 s RecentDeletedJobs undo window, so an undo —
+ * from the queue or from history — restores the row's 最近失败 position). */
+const FAILURE_RECENCY_ABSENCE_TTL_MS = 60_000;
 
 export interface JobFeed {
   /** Backend-order snapshot; sorting and grouping are derived by the consumer. */
@@ -57,9 +61,10 @@ export function useJobFeed(): JobFeed {
   // newest-failed-first placement the live patch gave the failed section.
   const failureRecencyRef = useRef(new Map<string, number>());
   const failureCounterRef = useRef(0);
-  // Recency of rows deleted this session, kept for the verify-undo window: an
-  // undo puts a failed row back and it must keep its place in 最近失败.
-  const removedRecencyRef = useRef(new Map<string, number>());
+  // First reload time an id was seen missing from the failed set. A rank is
+  // kept for the undo window so a restored failed row gets its old slot back
+  // regardless of which surface deleted it.
+  const failureAbsentSinceRef = useRef(new Map<string, number>());
 
   const markFailed = useCallback((id: string) => {
     failureCounterRef.current += 1;
@@ -88,24 +93,34 @@ export function useJobFeed(): JobFeed {
       if (seq !== requestSeqRef.current) {
         return;
       }
-      // A reload can be the first place a failure becomes visible when the
-      // progress event lands after it: record those transitions now (reverse
-      // order so the fresh list's first row receives the highest counter).
+      // Record failures this reload is the first to observe (the progress
+      // event may land after it). Marking in reverse gives the fresh list's
+      // first row the highest counter.
       const recency = failureRecencyRef.current;
       for (const id of newlyFailedIds(jobsRef.current, list).reverse()) {
-        if (!recency.has(id)) {
-          markFailed(id);
-        }
+        markFailed(id);
       }
-      // Prune recency entries that left the failed set (deleted, retried,
-      // restored), then re-assert the surviving failure order on the fresh
-      // snapshot.
+      // Prune recency entries that left the failed set, after a grace window
+      // matching the backend's undo TTL: a row deleted from either surface
+      // can be restored (undo) and must get its old rank back. Retried rows
+      // drop their rank immediately in applyPatch; rows that are present
+      // again clear their absence marker here.
+      const nowMs = Date.now();
+      const absentSince = failureAbsentSinceRef.current;
       const failedIds = new Set(
         list.filter((job) => job.status === "failed").map((job) => job.id),
       );
       for (const id of [...recency.keys()]) {
-        if (!failedIds.has(id)) {
+        if (failedIds.has(id)) {
+          absentSince.delete(id);
+          continue;
+        }
+        const since = absentSince.get(id);
+        if (since === undefined) {
+          absentSince.set(id, nowMs);
+        } else if (nowMs - since >= FAILURE_RECENCY_ABSENCE_TTL_MS) {
           recency.delete(id);
+          absentSince.delete(id);
         }
       }
       // Keep the backend's raw order here; queueGroups sorts at render time.
@@ -158,6 +173,11 @@ export function useJobFeed(): JobFeed {
     const previous = jobsRef.current.find((existing) => existing.id === job.id);
     if (job.status === "failed" && previous?.status !== "failed") {
       markFailed(job.id);
+    } else if (job.status !== "failed") {
+      // A retried/resumed row is no longer failed: drop any stale failure
+      // recency so a later re-failure is ranked as a fresh failure.
+      failureRecencyRef.current.delete(job.id);
+      failureAbsentSinceRef.current.delete(job.id);
     }
     // The mutation's returned row is authoritative, but a reload started
     // before the mutation still holds a pre-mutation snapshot: drop it and
@@ -172,13 +192,10 @@ export function useJobFeed(): JobFeed {
 
   const removeJob = useCallback((id: string) => {
     // An in-flight reload started before the delete carries the row: drop it
-    // so the deleted row cannot be resurrected when it lands.
+    // so the deleted row cannot be resurrected when it lands. The failure
+    // rank is intentionally left in place: the absence grace window keeps it
+    // for the undo TTL so a restore (queue or history) gets its old slot.
     invalidateInFlightReload();
-    const recency = failureRecencyRef.current.get(id);
-    if (recency !== undefined) {
-      removedRecencyRef.current.set(id, recency);
-      failureRecencyRef.current.delete(id);
-    }
     const next = jobsRef.current.filter((job) => job.id !== id);
     jobsRef.current = next;
     setJobs(next);
@@ -198,15 +215,16 @@ export function useJobFeed(): JobFeed {
       const result = applyProgressPatch(jobsRef.current, patch);
       if (result.kind === "unknown") {
         // A row the snapshot has never seen (or a terminal event whose
-        // snapshot lacks it): drop any in-flight pre-event snapshot and let
-        // the debounced forced reload fetch fresh (bursts of unknown ticks
-        // collapse into one request). A failed row still needs its failure
-        // recency recorded so the fresh snapshot cannot drop it down the
-        // failed slice; the reload's prune step drops it if the row is gone.
+        // snapshot lacks it): schedule a forced fetch fresh. No invalidation
+        // here: an unknown tick has changed nothing locally, and bumping the
+        // generation on every tick would keep dropping the very reload that
+        // is about to add the row. The forced reload bumps the generation
+        // itself, superseding any older in-flight response. A failed row
+        // still records its failure recency so the fresh snapshot cannot drop
+        // it down the failed slice; the reload's prune step drops it if gone.
         if (patch.status === "failed") {
           markFailed(patch.id);
         }
-        invalidateInFlightReload();
         scheduleForcedReload();
         return;
       }
@@ -235,15 +253,10 @@ export function useJobFeed(): JobFeed {
     }).then(listeners.track);
 
     // An undo on one surface must refresh the other: restore emits this
-    // event instead of relying on the deleting page still being mounted.
-    void listen<string>("download://restored", (event) => {
-      // An undone delete puts a failed row back: restore the recency it had
-      // when deleted so it keeps its place in the recent-failed slice.
-      const stashed = removedRecencyRef.current.get(event.payload);
-      if (stashed !== undefined) {
-        removedRecencyRef.current.delete(event.payload);
-        failureRecencyRef.current.set(event.payload, stashed);
-      }
+    // event instead of relying on the deleting page still being mounted. The
+    // reload keeps the row's failure rank (still inside the absence grace
+    // window) so a restored failed row returns to its old 最近失败 slot.
+    void listen<string>("download://restored", () => {
       // A restore is a mutation (a row came back): force a fresh fetch.
       void reload({ force: true });
     }).then(listeners.track);
