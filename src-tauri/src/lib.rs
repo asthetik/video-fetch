@@ -385,8 +385,8 @@ mod startup_silence_guard {
 
     /// The sidecar resolution walk is the other code on the healthy-startup
     /// path: `build_app_state` calls `resolve_ytdlp_config` on every launch,
-    /// which resolves both engine binaries through the candidates below (PR
-    /// #133 reworked this walk and its probe). These are the exact functions
+    /// which resolves all three engine sidecars through the candidates below
+    /// (PR #133 reworked this walk and its probe). These are the exact functions
     /// reachable from `resolve_ytdlp_config` — do not blanket-add the rest of
     /// sidecar.rs if it grows non-startup helpers. A healthy startup finds
     /// its binaries without degrading and logs nothing here; `resolve_with`'s
@@ -414,6 +414,7 @@ mod startup_silence_guard {
             "\nfn resolve_candidates",
             "\npub fn resolve_yt_dlp_path",
             "\npub fn resolve_ffmpeg_path",
+            "\npub fn resolve_deno_path",
             "\npub fn resolve_ytdlp_config",
             "\nfn expected_digest",
             "\nfn digest_gate",

@@ -118,7 +118,7 @@ App data folder locations:
 ### Tech stack
 
 - Desktop framework: Tauri 2 — Rust backend (edition 2024, minimum 1.90), React 19 + TypeScript + Vite frontend
-- Download engine: yt-dlp + ffmpeg, shipped as sidecar subprocesses inside the installers (sidecar: an external binary bundled with the app)
+- Download engine: yt-dlp + ffmpeg plus the Deno JavaScript runtime used by yt-dlp for YouTube, shipped as sidecar subprocesses inside the installers (sidecar: an external binary bundled with the app)
 - Local storage: SQLite (download history and queue) plus log files
 
 ### Local environment
@@ -136,7 +136,7 @@ python3 scripts/fetch_sidecars.py
 npm run tauri dev
 ```
 
-Don’t skip the second step: it downloads the yt-dlp and ffmpeg binaries for your platform into `src-tauri/binaries/`, which is where the dev build loads them from. If you already have system copies you’d rather use, point `YT_DLP_PATH` / `FFMPEG_PATH` at them.
+Don’t skip the second step: it downloads the yt-dlp, ffmpeg and deno binaries for your platform into `src-tauri/binaries/`, which is where the dev build loads them from. If you already have system copies you’d rather use, point `YT_DLP_PATH` / `FFMPEG_PATH` / `DENO_PATH` at them.
 
 ### Common commands
 

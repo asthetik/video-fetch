@@ -178,4 +178,5 @@ export interface BatchEnqueueResult {
 export interface EngineVersions {
   ytDlp: string;
   ffmpeg: string;
+  deno: string;
 }

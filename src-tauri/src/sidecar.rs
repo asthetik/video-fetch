@@ -7,6 +7,7 @@ use tauri_plugin_shell::ShellExt;
 
 pub const YT_DLP_SIDECAR: &str = "binaries/yt-dlp";
 pub const FFMPEG_SIDECAR: &str = "binaries/ffmpeg";
+pub const DENO_SIDECAR: &str = "binaries/deno";
 
 fn sidecar_filename(base_name: &str) -> String {
     if cfg!(windows) {
@@ -89,18 +90,20 @@ const ORIGIN_SYSTEM: &str = "系统 PATH";
 
 pub(crate) const TOOL_YT_DLP: &str = "yt-dlp";
 pub(crate) const TOOL_FFMPEG: &str = "ffmpeg";
+pub(crate) const TOOL_DENO: &str = "deno";
 
 // --- Runtime integrity ------------------------------------------------------
 //
-// `sidecar_pins.json` vouches for the shipped binary per target; build.rs
-// injects the current target's digest at compile time. A background thread
-// hashes the resolved binaries once at startup (tens of milliseconds, off
-// the main thread — the version probe's 3s startup cost was the reason a
-// probe-free resolution exists and hashing is an order of magnitude under
-// it), and the download path refuses to spawn a yt-dlp whose digest does
-// not match. ffmpeg is invoked by yt-dlp rather than by us, so a mismatch
-// there cannot be blocked — it is logged loudly and the merge failure is
-// already caught at the delivery point (`looks_unmerged`).
+// `sidecar_pins.json` vouches for each shipped binary per target; build.rs
+// injects the current target's digests at compile time. A background thread
+// per tool hashes the resolved binaries once at startup (off the main
+// thread — the version probe's 3s startup cost was the reason a probe-free
+// resolution exists and hashing is an order of magnitude under it), and the
+// download path refuses to spawn a yt-dlp whose digest does not match.
+// ffmpeg and deno are invoked by yt-dlp rather than by us: ffmpeg mismatches
+// are logged loudly and surface at the delivery point (`looks_unmerged`);
+// deno is additionally blocked by `ytdlp::ensure_js_runtime_ready` before
+// any YouTube spawn, and its mismatch is logged when the hash finishes.
 //
 // Env/PATH origins are exempt by design: they are dev-only overrides (a
 // release build refuses them) and a system binary was never ours to vouch
@@ -123,6 +126,7 @@ fn expected_digest(tool: &str) -> Option<&'static str> {
     match tool {
         TOOL_YT_DLP => option_env!("SIDECAR_SHA256_YT_DLP"),
         TOOL_FFMPEG => option_env!("SIDECAR_SHA256_FFMPEG"),
+        TOOL_DENO => option_env!("SIDECAR_SHA256_DENO"),
         _ => None,
     }
 }
@@ -181,7 +185,7 @@ fn verdicts() -> std::sync::MutexGuard<
 /// verification consumes.
 pub type ResolvedTool = (&'static str, Option<PathBuf>, &'static str);
 
-pub fn spawn_digest_verification(tools: [ResolvedTool; 2]) {
+pub fn spawn_digest_verification(tools: [ResolvedTool; 3]) {
     {
         let mut verdicts = verdicts();
         for (tool, _, _) in &tools {
@@ -190,13 +194,12 @@ pub fn spawn_digest_verification(tools: [ResolvedTool; 2]) {
                 .insert(tool, Err(VERIFYING.into()));
         }
     }
-    std::thread::spawn(move || {
-        // Hash with no lock held: a 130MB binary can take seconds on a slow
-        // disk, and holding the verdict lock through it would turn the
-        // gate's bounded wait into an unbounded one. Write under a brief
-        // lock at the end.
-        let mut results = Vec::new();
-        for (tool, path, origin) in tools.into_iter() {
+    // Hash each tool independently so a large Deno binary cannot delay the
+    // yt-dlp/ffmpeg verdicts past the gate's bounded wait. No lock is held
+    // while hashing; each verdict lands under a brief lock as soon as it is
+    // ready.
+    for (tool, path, origin) in tools {
+        std::thread::spawn(move || {
             let verdict = if origin != ORIGIN_BUNDLED {
                 // Env/PATH origins are dev-only overrides and a system
                 // binary was never ours to vouch for: exempt.
@@ -215,6 +218,8 @@ pub fn spawn_digest_verification(tools: [ResolvedTool; 2]) {
                                 // is already caught loudly at the delivery
                                 // point.
                                 tracing::warn!(target: "core", "sidecar: {message}（合并失败会在交付点浮出）");
+                            } else if tool == TOOL_DENO {
+                                tracing::warn!(target: "core", "sidecar: {message}（YouTube 解析会拒绝该运行时）");
                             }
                             Err(message)
                         }
@@ -223,21 +228,19 @@ pub fn spawn_digest_verification(tools: [ResolvedTool; 2]) {
                     _ => Ok(()),
                 }
             };
-            results.push((tool, verdict));
-        }
-        let mut verdicts = verdicts();
-        if let Some(map) = verdicts.as_mut() {
-            for (tool, verdict) in results {
+            let mut verdicts = verdicts();
+            if let Some(map) = verdicts.as_mut() {
                 map.insert(tool, verdict);
             }
-        }
-    });
+        });
+    }
 }
 
 /// The download path's gate: refuse to spawn a yt-dlp whose digest failed
 /// verification. Waits (bounded) while the background hash is still running;
-/// a 5s timeout proceeds with a loud warning — hashing 130MB has never come
-/// close, and a permanently stalled hash thread must not brick downloads.
+/// a 5s timeout proceeds with a loud warning — hashing a single sidecar has
+/// never come close, and a permanently stalled hash thread must not brick
+/// downloads.
 pub fn ensure_digest_ok(tool: &str) -> Result<(), String> {
     if expected_digest(tool).is_none() {
         return Ok(());
@@ -261,6 +264,7 @@ pub fn ensure_digest_ok(tool: &str) -> Result<(), String> {
 /// exits 2, so a shared flag would reject every healthy yt-dlp.
 const FFMPEG_VERSION_FLAG: &str = "-version";
 const YT_DLP_VERSION_FLAG: &str = "--version";
+const DENO_VERSION_FLAG: &str = "--version";
 
 /// One tool's candidates, already looked up so resolution stays a pure function
 /// over paths.
@@ -421,10 +425,20 @@ pub fn resolve_ffmpeg_path(app: &AppHandle) -> Option<(PathBuf, &'static str)> {
     })
 }
 
-/// Resolve both tools for startup: the config the download path consumes,
+pub fn resolve_deno_path(app: &AppHandle) -> Option<(PathBuf, &'static str)> {
+    resolve_candidates(ToolCandidates {
+        label: TOOL_DENO,
+        version_flag: DENO_VERSION_FLAG,
+        bundled: resolve_bundled(app, DENO_SIDECAR, TOOL_DENO),
+        from_env: path_from_env("DENO_PATH"),
+        from_system: system_candidate(TOOL_DENO),
+    })
+}
+
+/// Resolve all tools for startup: the config the download path consumes,
 /// plus each tool's origin and resolved path so the digest verification can
 /// exempt everything that is not a bundled binary.
-pub fn resolve_ytdlp_config(app: &AppHandle) -> (crate::ytdlp::YtDlpConfig, [ResolvedTool; 2]) {
+pub fn resolve_ytdlp_config(app: &AppHandle) -> (crate::ytdlp::YtDlpConfig, [ResolvedTool; 3]) {
     // Unresolved (None) falls to ORIGIN_SYSTEM: an absent binary is exempt
     // from verification, which only ever applies to a bundled file.
     let (yt_dlp_path, yt_origin) =
@@ -432,15 +446,23 @@ pub fn resolve_ytdlp_config(app: &AppHandle) -> (crate::ytdlp::YtDlpConfig, [Res
     let (ffmpeg_path, ffmpeg_origin) =
         resolve_ffmpeg_path(app).unwrap_or_else(|| (PathBuf::default(), ORIGIN_SYSTEM));
     let ffmpeg_path = Some(ffmpeg_path);
+    let deno_resolved = resolve_deno_path(app);
+    let deno_path = deno_resolved.as_ref().map(|(path, _)| path.clone());
+    let deno_origin = deno_resolved
+        .as_ref()
+        .map(|(_, origin)| *origin)
+        .unwrap_or(ORIGIN_SYSTEM);
     let config = crate::ytdlp::YtDlpConfig {
         yt_dlp_path: yt_dlp_path.clone(),
         ffmpeg_path: ffmpeg_path.clone(),
+        deno_path: deno_path.clone(),
     };
     (
         config,
         [
             (TOOL_YT_DLP, Some(yt_dlp_path), yt_origin),
             (TOOL_FFMPEG, ffmpeg_path, ffmpeg_origin),
+            (TOOL_DENO, deno_path, deno_origin),
         ],
     )
 }
@@ -553,6 +575,12 @@ mod tests {
                 .get_args()
                 .collect::<Vec<_>>(),
             ["-version"]
+        );
+        assert_eq!(
+            probe_command(std::path::Path::new("/virtual/deno"), DENO_VERSION_FLAG)
+                .get_args()
+                .collect::<Vec<_>>(),
+            ["--version"]
         );
     }
 

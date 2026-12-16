@@ -233,6 +233,7 @@ fn build_manager(
         YtDlpConfig {
             yt_dlp_path: yt_dlp.to_path_buf(),
             ffmpeg_path: Some(ffmpeg.to_path_buf()),
+            deno_path: None,
         },
         None,
         Arc::new(CountingEmitter::default()),

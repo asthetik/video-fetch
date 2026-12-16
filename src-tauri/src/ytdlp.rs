@@ -16,6 +16,10 @@ use crate::platform::{canonicalize_video_url, detect_platform};
 pub struct YtDlpConfig {
     pub yt_dlp_path: PathBuf,
     pub ffmpeg_path: Option<PathBuf>,
+    /// Bundled Deno runtime for yt-dlp's EJS YouTube challenge solver.
+    /// Passed as an explicit `--js-runtimes deno:<path>` so PATH discovery
+    /// cannot select a different version.
+    pub deno_path: Option<PathBuf>,
 }
 
 /// Structured download progress from yt-dlp (percent is 0.0..=100.0).
@@ -744,6 +748,28 @@ fn missing_yt_dlp_message() -> String {
     }
 }
 
+#[allow(dead_code)] // wired into YouTube routing in sub-plan 2
+fn missing_deno_message() -> String {
+    if cfg!(debug_assertions) {
+        "缺少 Deno 运行时（YouTube 解析需要），请运行 python3 scripts/fetch_sidecars.py".into()
+    } else {
+        "安装包缺少 YouTube 解析组件（Deno）。请重新安装影取。".into()
+    }
+}
+
+/// Verify the configured Deno runtime is present and passed its digest gate.
+/// Called before YouTube resolve/download; Bilibili invocations never depend
+/// on it.
+#[allow(dead_code)] // wired into YouTube routing in sub-plan 2
+pub(crate) fn ensure_js_runtime_ready(cfg: &YtDlpConfig) -> AppResult<()> {
+    match cfg.deno_path.as_ref() {
+        Some(path) if path.exists() => {
+            crate::sidecar::ensure_digest_ok(crate::sidecar::TOOL_DENO).map_err(AppError::Message)
+        }
+        _ => Err(AppError::Message(missing_deno_message())),
+    }
+}
+
 /// On Windows, spawn without a console window (CREATE_NO_WINDOW).
 /// Otherwise GUI launches of yt-dlp briefly show a black terminal window.
 #[cfg_attr(not(windows), allow(unused_variables))]
@@ -797,6 +823,10 @@ fn cfg_command(cfg: &YtDlpConfig, cookies_path: Option<&Path>) -> Command {
     let mut cmd = base_command(&cfg.yt_dlp_path, cookies_path);
     if let Some(path) = cfg.ffmpeg_path.as_ref() {
         cmd.arg("--ffmpeg-location").arg(path);
+    }
+    if let Some(path) = cfg.deno_path.as_ref() {
+        cmd.arg("--js-runtimes")
+            .arg(format!("deno:{}", path.to_string_lossy()));
     }
     cmd
 }
@@ -2103,6 +2133,7 @@ mod tests {
             &YtDlpConfig {
                 yt_dlp_path: PathBuf::from("/nonexistent/yt-dlp"),
                 ffmpeg_path: None,
+                deno_path: None,
             },
             None,
         );
@@ -2122,6 +2153,79 @@ mod tests {
         let mut cmd = Command::new("yt-dlp");
         arg_url(&mut cmd, "--version");
         assert_eq!(command_args(&cmd), ["--", "--version"]);
+    }
+
+    #[test]
+    fn cfg_command_passes_explicit_deno_js_runtime() {
+        let deno = PathBuf::from("/bundled/deno");
+        let cfg = YtDlpConfig {
+            yt_dlp_path: PathBuf::from("/nonexistent/yt-dlp"),
+            ffmpeg_path: None,
+            deno_path: Some(deno.clone()),
+        };
+        let args = command_args(&cfg_command(&cfg, None));
+        let pos = args
+            .iter()
+            .position(|a| a == "--js-runtimes")
+            .expect("--js-runtimes must be passed");
+        assert_eq!(args[pos + 1], format!("deno:{}", deno.display()));
+        assert!(args.iter().all(|a| a != "--remote-components"));
+    }
+
+    #[test]
+    fn cfg_command_omits_js_runtime_when_deno_is_unresolved() {
+        let cfg = YtDlpConfig {
+            yt_dlp_path: PathBuf::from("/nonexistent/yt-dlp"),
+            ffmpeg_path: None,
+            deno_path: None,
+        };
+        let args = command_args(&cfg_command(&cfg, None));
+        assert!(!args.iter().any(|a| a == "--js-runtimes"));
+    }
+
+    #[test]
+    fn cfg_command_preserves_windows_drive_colon_in_deno_runtime() {
+        let deno = PathBuf::from(r"C:\Program Files\Video Fetch\deno.exe");
+        let cfg = YtDlpConfig {
+            yt_dlp_path: PathBuf::from("/nonexistent/yt-dlp"),
+            ffmpeg_path: None,
+            deno_path: Some(deno.clone()),
+        };
+        let args = command_args(&cfg_command(&cfg, None));
+        let pos = args
+            .iter()
+            .position(|a| a == "--js-runtimes")
+            .expect("--js-runtimes must be passed");
+        assert_eq!(
+            args[pos + 1],
+            format!("deno:{}", deno.display()),
+            "the runtime prefix keeps the drive colon; yt-dlp splits on the first colon only"
+        );
+    }
+
+    #[test]
+    fn ensure_js_runtime_ready_rejects_missing_deno_with_actionable_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = YtDlpConfig {
+            yt_dlp_path: PathBuf::from("/nonexistent/yt-dlp"),
+            ffmpeg_path: None,
+            deno_path: Some(dir.path().join("missing-deno")),
+        };
+        let err = ensure_js_runtime_ready(&cfg).unwrap_err().to_string();
+        assert!(err.contains("Deno"), "got: {err}");
+        assert!(
+            err.contains("fetch_sidecars.py") || err.contains("重新安装"),
+            "got: {err}"
+        );
+
+        let present = dir.path().join("deno");
+        std::fs::write(&present, b"x").unwrap();
+        let ok_cfg = YtDlpConfig {
+            yt_dlp_path: PathBuf::from("/nonexistent/yt-dlp"),
+            ffmpeg_path: None,
+            deno_path: Some(present),
+        };
+        assert!(ensure_js_runtime_ready(&ok_cfg).is_ok());
     }
 
     #[test]
@@ -2754,6 +2858,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             YtDlpConfig {
                 yt_dlp_path: script,
                 ffmpeg_path: None,
+                deno_path: None,
             },
             work_root.clone(),
             None,
@@ -3316,6 +3421,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             YtDlpConfig {
                 yt_dlp_path: script.to_path_buf(),
                 ffmpeg_path: None,
+                deno_path: None,
             },
             work_root,
             None,
@@ -3545,6 +3651,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             YtDlpConfig {
                 yt_dlp_path: script.to_path_buf(),
                 ffmpeg_path: None,
+                deno_path: None,
             },
             work_root,
             None,
@@ -3910,6 +4017,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             YtDlpConfig {
                 yt_dlp_path: script.clone(),
                 ffmpeg_path: None,
+                deno_path: None,
             },
             work_root,
             None,

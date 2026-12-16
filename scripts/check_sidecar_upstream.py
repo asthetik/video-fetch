@@ -2,11 +2,13 @@
 """Detect whether upstream sidecar builds are newer than the ones we pin.
 
 Read-only by design: nothing here edits a pin, downloads an artifact or writes
-a file. It asks three small metadata questions and compares the answers with
+a file. It asks four small metadata questions and compares the answers with
 the pins, so the monthly workflow can decide whether a human should look:
 
   yt-dlp          GitHub's newest release tag (the download source) against the
                   pin in requirements-sidecars.txt
+  deno            GitHub's newest release tag against DENO_VERSION in
+                  fetch_sidecars.py
   Linux/Windows   the newest BtbN autobuild's version token for the same asset
                   variant we pin — nightlies and other branches never enter
                   into it, because BtbN builds one variant per branch head
@@ -39,6 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fetch_sidecars import (  # noqa: E402
+    DENO_VERSION,
     FFMPEG_MACOS_BUILD,
     die,
     fetch_bytes,
@@ -48,6 +51,7 @@ from fetch_sidecars import (  # noqa: E402
 
 GITHUB_API = "https://api.github.com"
 YT_DLP_REPO = "yt-dlp/yt-dlp"
+DENO_REPO = "denoland/deno"
 BTBN_REPO = "BtBN/FFmpeg-Builds"
 MARTIN_RIEDL_INDEX = "https://ffmpeg.martin-riedl.de/"
 
@@ -178,6 +182,12 @@ def collect_findings() -> list[str]:
     if latest != pinned_tag:
         findings.append(f"yt-dlp {pinned_tag} → {latest}")
 
+    deno_latest = json.loads(
+        fetch_bytes(f"{GITHUB_API}/repos/{DENO_REPO}/releases/latest", github_headers())
+    )["tag_name"]
+    if deno_latest != f"v{DENO_VERSION}":
+        findings.append(f"deno v{DENO_VERSION} → {deno_latest}")
+
     releases = json.loads(
         fetch_bytes(
             f"{GITHUB_API}/repos/{BTBN_REPO}/releases?per_page=10", github_headers()
@@ -204,7 +214,7 @@ def pinned_summary() -> str:
     actually looked at instead of just asking to be trusted."""
     tokens = ", ".join(sorted({btbn_token(name) for name in pinned_btbn_names()}))
     return (
-        f"pin: yt-dlp {load_ytdlp_version()} / "
+        f"pin: yt-dlp {load_ytdlp_version()} / deno v{DENO_VERSION} / "
         f"ffmpeg (Linux/Windows) {tokens} / ffmpeg (macOS) {FFMPEG_MACOS_BUILD}"
     )
 

@@ -1,4 +1,4 @@
-# Monthly upstream check for the sidecar pins (yt-dlp, BtbN ffmpeg for
+# Monthly upstream check for the sidecar pins (yt-dlp, deno, BtbN ffmpeg for
 # Linux/Windows, martin-riedl ffmpeg for macOS). Detection only: it never
 # edits a pin. When upstream has something newer it opens (or comments on) a
 # `[sidecar-upstream]` issue; when the check itself fails — network, upstream
@@ -37,7 +37,7 @@ jobs:
       - name: Check upstream sidecar versions
         id: check
         env:
-          # Raised quota for the two api.github.com calls, so a shared runner
+          # Raised quota for the three api.github.com calls, so a shared runner
           # IP cannot turn a rate limit into a failed check.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -66,6 +66,7 @@ jobs:
             echo "Upgrade steps: see the module docstring in scripts/fetch_sidecars.py. Set the new version,"
             echo "then run \`python3 scripts/fetch_sidecars.py --update-pins\` to refresh the digests."
             echo "A new yt-dlp release arrives under a new key (\`yt-dlp_linux@<tag>\`); add it as-is, no \`--force\` needed."
+            echo "A new deno release is set via \`DENO_VERSION\` in \`scripts/fetch_sidecars.py\`; its zips land under versioned keys (\`deno-*.zip@v<ver>\`)."
             echo "\`--force\` is only for a digest that changed under an unchanged key; that is a poisoning signal, so investigate before deciding."
           } > body.md
           existing=$(gh issue list --state open --search "sidecar-upstream in:title" \

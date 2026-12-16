@@ -28,7 +28,7 @@ dist-ssr
 
 __pycache__/
 
-# Sidecar binaries (yt-dlp, ffmpeg) — fetch via scripts/fetch_sidecars.py
+# Sidecar binaries (yt-dlp, ffmpeg, deno) — fetch via scripts/fetch_sidecars.py
 src-tauri/binaries/*
 !src-tauri/binaries/.gitkeep
 

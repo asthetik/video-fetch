@@ -411,6 +411,7 @@ mod wire_contract_tests {
             &EngineVersions {
                 yt_dlp: "2026.11.23".into(),
                 ffmpeg: "9.0.2".into(),
+                deno: "2.9.9".into(),
             },
         );
         assert_matches_fixture(
