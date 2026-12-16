@@ -141,7 +141,7 @@ function App() {
       .then((notice) => {
         if (!cancelled && notice) {
           toast.warning(notice, {
-            description: "所有下载入口都会被拒绝并直接报错，不会静默以未登录状态下载",
+            description: "B 站下载入口会被拒绝并直接报错，YouTube 不受影响；不会静默以未登录状态下载",
           });
         }
       })

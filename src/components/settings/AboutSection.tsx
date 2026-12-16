@@ -124,7 +124,7 @@ export function AboutSection({ active }: AboutSectionProps) {
           <div className="about-head-text">
             <div className="about-name">影取 Video Fetch</div>
             <p className="about-tag">
-              轻量桌面视频下载器；当前支持哔哩哔哩（B 站），下载引擎为 yt-dlp。
+              轻量桌面视频下载器；当前支持哔哩哔哩（B 站）与 YouTube，下载引擎为 yt-dlp。
             </p>
           </div>
         </div>

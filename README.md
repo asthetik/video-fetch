@@ -15,7 +15,7 @@
   <a href="https://github.com/asthetik/video-fetch/releases"><img src="https://img.shields.io/github/downloads/asthetik/video-fetch/total" alt="Downloads" /></a>
 </p>
 
-Video Fetch（影取）是一款轻量的桌面视频下载器，目前支持哔哩哔哩（B 站）。粘贴链接，一键下载。
+Video Fetch（影取）是一款轻量的桌面视频下载器，支持哔哩哔哩（B 站）与 YouTube 公开单视频。粘贴链接，一键下载。
 
 <p align="center">
   <img src="docs/images/home.png" alt="Video Fetch 主页：多 P 视频勾选分 P 后下载" width="720" />
@@ -23,10 +23,11 @@ Video Fetch（影取）是一款轻量的桌面视频下载器，目前支持哔
 
 ## 它能做什么
 
-- 粘贴 B 站视频链接，自动列出清晰度，选好就能下载
-- 多 P（分集）视频可以勾选想下载的集数，一次全部下载
+- 粘贴 B 站或 YouTube 单视频链接，自动列出清晰度，选好就能下载
+- YouTube 支持公开单视频的视频 / 仅音频（m4a / mp3）；播放列表、频道、登录与直播暂不支持
+- B 站多 P（分集）视频可以勾选想下载的集数，一次全部下载
 - 粘贴 UP 主空间链接，列出全部投稿，可以搜索、排序，跨页勾选后一次性加入下载队列
-- 支持「视频 / 仅音频」两种模式：仅音频模式可选音质档位（64/132/192 kbps AAC、Hi-Res 无损）和输出格式（m4a / mp3 / FLAC，FLAC 仅对 Hi-Res 音源开放）
+- 支持「视频 / 仅音频」两种模式：仅音频模式可选音质档位和输出格式（B 站为 64/132/192 kbps AAC、Hi-Res 无损与 m4a / mp3 / FLAC；YouTube 为 AAC/Opus 档位与 m4a / mp3，无 FLAC）
 - 登录 B 站后，可以下载大会员专属清晰度
 - 下载排队执行（并发数可在「设置 → 下载」里调整），支持暂停、继续、取消、重试，历史记录随时可查
 - 下载组件随安装包提供，装完即用，无需额外配置

@@ -107,7 +107,7 @@ export function DownloadSection({ active, draft }: DownloadSectionProps) {
               <div className="set-label">
                 <div className="set-name">同时下载数</div>
                 <div className="set-desc">
-                  同时进行的下载任务数；过高可能触发 B 站风控
+                  同时进行的下载任务数；过高可能触发平台风控
                 </div>
               </div>
               <div className="set-control">

@@ -165,13 +165,26 @@ test("production connect-src drops the dev websocket", () => {
   assert.doesNotMatch(connectSrc, /ws:\/\//);
 });
 
-test("production img-src is allowlisted to the bilibili image CDN", () => {
+test("production img-src is allowlisted to the Bilibili and YouTube image CDNs", () => {
   const imgSrc = directive(csp, "img-src");
   assert.match(imgSrc, /https:\/\/\*\.hdslb\.com/);
+  assert.match(imgSrc, /https:\/\/\*\.ytimg\.com/);
+  assert.match(imgSrc, /https:\/\/img\.youtube\.com/);
   assert.doesNotMatch(
     imgSrc,
     /(^|\s)https:(\s|$)/,
     "a bare https: token re-opens every image host",
+  );
+  assert.deepEqual(
+    imgSrc.split(/\s+/).sort(),
+    [
+      "'self'",
+      "data:",
+      "https://*.hdslb.com",
+      "https://*.ytimg.com",
+      "https://img.youtube.com",
+    ].sort(),
+    "img-src must stay the exact CDN allowlist (no unreviewed hosts)",
   );
 });
 

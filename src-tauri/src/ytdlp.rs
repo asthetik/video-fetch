@@ -1156,6 +1156,18 @@ fn cfg_command(cfg: &YtDlpConfig, cookies_path: Option<&Path>) -> Command {
     cmd
 }
 
+/// Canonicalize platform URLs strictly, but leave non-platform URLs intact
+/// for the lower-level yt-dlp entry points (integration fixtures serve local
+/// HLS URLs through this layer; production commands gate with
+/// `platform::require_supported` before reaching here).
+fn canonicalize_for_ytdlp(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if crate::platform::platform_for_url(trimmed).is_none() {
+        return Ok(trimmed.to_string());
+    }
+    canonicalize_video_url(trimmed).map_err(|e| AppError::Message(e.into()))
+}
+
 pub async fn resolve_meta(
     children: &DownloadChildren,
     cfg: &YtDlpConfig,
@@ -1170,7 +1182,7 @@ pub async fn resolve_meta(
         ensure_js_runtime_ready(cfg)?;
     }
 
-    let url = canonicalize_video_url(url).map_err(|e| AppError::Message(e.into()))?;
+    let url = canonicalize_for_ytdlp(url)?;
 
     let mut cmd = cfg_command(cfg, cookies_path);
     // Keep playlist entries so Bilibili multi-P `pages` can be mapped.
@@ -2011,7 +2023,7 @@ pub async fn download(
         }
     }
 
-    let url = canonicalize_video_url(url).map_err(|e| AppError::Message(e.into()))?;
+    let url = canonicalize_for_ytdlp(url)?;
 
     let output_spec = output_dir.join(output_template);
     let mut plan = download_format_plan(platform, format_id, audio_format);

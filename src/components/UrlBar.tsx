@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef } from "react";
-import { BiliGlyph } from "./BiliGlyph";
+import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import { SourceGlyph } from "./SourceGlyph";
 import {
   EMPTY_RESOLVE_GATE,
   gateInputChange,
@@ -22,6 +22,10 @@ interface UrlBarProps {
   resetSignal?: number;
   /** Bumped when focus should move to the input (after a reset). */
   focusToken?: number;
+  /** Composer placeholder; defaults to the Bilibili copy for existing callers. */
+  placeholder?: string;
+  /** Source glyph; defaults to Bilibili. */
+  icon?: ReactNode;
 }
 
 export function UrlBar({
@@ -33,6 +37,8 @@ export function UrlBar({
   onDiscard,
   resetSignal,
   focusToken,
+  placeholder = "粘贴哔哩哔哩视频链接或 UP 主空间地址…",
+  icon,
 }: UrlBarProps) {
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Dedup gate: remembers only URLs whose resolve succeeded, so re-pasting a
@@ -191,13 +197,13 @@ export function UrlBar({
     <>
       <div className="composer">
         <div className="composer-input">
-          <BiliGlyph className="composer-glyph" />
+          {icon ?? <SourceGlyph icon="bilibili" className="composer-glyph" />}
           <input
             ref={inputRef}
             id="video-url"
             aria-label="视频链接"
             type="url"
-            placeholder="粘贴哔哩哔哩视频链接或 UP 主空间地址…"
+            placeholder={placeholder}
             value={url}
             onChange={(e) => handleChange(e.target.value)}
             onKeyDown={(e) => {
