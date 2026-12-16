@@ -172,6 +172,12 @@ export function AboutSection({ active }: AboutSectionProps) {
               <span className="about-desc">音视频封装与转码</span>
               <span className="about-mono">{engineVersions?.ffmpeg ?? "—"}</span>
             </div>
+            <div className="about-row">
+              <span className="about-key">deno</span>
+              <span className="about-chip">内置</span>
+              <span className="about-desc">YouTube 解析 JavaScript 运行时</span>
+              <span className="about-mono">{engineVersions?.deno ?? "—"}</span>
+            </div>
             <AboutLink
               label="开源许可"
               value="THIRD_PARTY.md"

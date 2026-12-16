@@ -6,7 +6,15 @@
     "btbn_tag": "autobuild-2026-12-12-12-49",
     "macos_build": "1795207104_9.1"
   },
+  "deno_snapshot": {
+    "version": "2.9.9"
+  },
   "downloads": {
+    "deno-aarch64-apple-darwin.zip@v2.9.9": "09a92f9c78ae8f6215631156dd5585f038aa81f9e20d185d6f8a7dcfe925e17f",
+    "deno-aarch64-pc-windows-msvc.zip@v2.9.9": "ff26a561821d20dde72a982a69d5db2dfc70cec75abdfdf620666f4f076d9d41",
+    "deno-aarch64-unknown-linux-gnu.zip@v2.9.9": "038787cef2029b4c8260abfea17bbfd7b7af2d62e023d4d629d0006848c36df1",
+    "deno-x86_64-pc-windows-msvc.zip@v2.9.9": "efdeb5d780faba02b4af2dddaaae6b360c188f97f0e43774df56e0240b7aeade",
+    "deno-x86_64-unknown-linux-gnu.zip@v2.9.9": "96d071a7efe3104f3aab665ea4cfd7be8268a9b0e1ecdb4648b0108da91dd909",
     "ffmpeg-macos-arm64-1795207104_9.1.zip": "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1",
     "ffmpeg-n9.1-34-g0cad0744d7-linux64-gpl-9.1.tar.xz": "29d92882cb45732da4e9fb569b130c14dffb64da025a522b32337a46c063facf",
     "ffmpeg-n9.1-34-g0cad0744d7-linuxarm64-gpl-9.1.tar.xz": "3e150ed88256c05a728ecc8a41ab3f3285e5a13bb70ab014a5efbe6502510558",
@@ -19,6 +27,13 @@
     "yt-dlp_macos@2026.12.12": "1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619"
   },
   "binaries": {
+    "deno": {
+      "aarch64-apple-darwin": "ae2721a7c8ab143131475fe3c28f36ac8b8a0fc0570821cb441e39e2f9e7f98d",
+      "x86_64-unknown-linux-gnu": "db2a5857522380eb5181819a52be76d0d2dec03145873e0da95a322bf9ebd730",
+      "aarch64-unknown-linux-gnu": "f09244447cc8b457198f4979fd1533b7ad6d65816ac5260aecbe8d1d508e12a5",
+      "x86_64-pc-windows-msvc": "0c4af03c7512cd49fb3133539a75d4df13359ea4dc60fbf0029c8303ec061b88",
+      "aarch64-pc-windows-msvc": "ff5e97189c926087cdda0a9cbed79093083f453c63cbf1d372f11643f22375b8"
+    },
     "ffmpeg": {
       "aarch64-apple-darwin": "bc18dd239c4e699e080f0d92d3707004a160da54e12f8d4946e4145080143d40",
       "x86_64-unknown-linux-gnu": "16e18bc557e4b0f5af62648b1e1a1dd77ee0f29ce5e41e2bc75569b747e968df",

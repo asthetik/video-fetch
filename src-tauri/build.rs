@@ -22,9 +22,11 @@ fn main() {
 
     let ytdlp = normalize_ytdlp_pin(&requirements);
     let ffmpeg = build_pins::extract_ffmpeg_version(&fetch_script);
+    let deno = build_pins::extract_deno_version(&fetch_script);
 
     println!("cargo:rustc-env=SIDECAR_YTDLP_VERSION={ytdlp}");
     println!("cargo:rustc-env=SIDECAR_FFMPEG_VERSION={ffmpeg}");
+    println!("cargo:rustc-env=SIDECAR_DENO_VERSION={deno}");
 
     // The per-target digests power the runtime integrity check in
     // `sidecar.rs`: the resolved binary is hashed and compared against what
@@ -38,6 +40,7 @@ fn main() {
     for (tool, var) in [
         ("yt-dlp", "SIDECAR_SHA256_YT_DLP"),
         ("ffmpeg", "SIDECAR_SHA256_FFMPEG"),
+        ("deno", "SIDECAR_SHA256_DENO"),
     ] {
         let digest = build_pins::target_digest(&pins_source, tool, &target).unwrap_or_else(|| {
             panic!(

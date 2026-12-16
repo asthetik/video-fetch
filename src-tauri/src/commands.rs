@@ -2304,6 +2304,7 @@ pub fn build_app_state(app: &AppHandle) -> AppResult<AppState> {
 pub struct EngineVersions {
     pub yt_dlp: String,
     pub ffmpeg: String,
+    pub deno: String,
 }
 
 #[tauri::command]
@@ -2311,6 +2312,7 @@ pub fn get_engine_versions() -> EngineVersions {
     EngineVersions {
         yt_dlp: env!("SIDECAR_YTDLP_VERSION").to_string(),
         ffmpeg: env!("SIDECAR_FFMPEG_VERSION").to_string(),
+        deno: env!("SIDECAR_DENO_VERSION").to_string(),
     }
 }
 
@@ -2363,6 +2365,32 @@ mod engine_version_tests {
         panic!("no FFMPEG_VERSION assignment found in scripts/fetch_sidecars.py");
     }
 
+    fn deno_version_from_disk() -> String {
+        let text = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../scripts/fetch_sidecars.py"),
+        )
+        .expect("scripts/fetch_sidecars.py must exist next to the crate");
+        for line in text.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('#') {
+                continue;
+            }
+            let Some((name, rest)) = trimmed.split_once('=') else {
+                continue;
+            };
+            if name.trim_end() != "DENO_VERSION" {
+                continue;
+            }
+            let rest = rest
+                .trim_start()
+                .strip_prefix('"')
+                .expect("quoted DENO_VERSION");
+            let end = rest.find('"').expect("unterminated DENO_VERSION value");
+            return rest[..end].to_string();
+        }
+        panic!("no DENO_VERSION assignment found in scripts/fetch_sidecars.py");
+    }
+
     #[test]
     fn injected_ytdlp_version_matches_pin_file() {
         assert_eq!(env!("SIDECAR_YTDLP_VERSION"), ytdlp_tag_from_disk());
@@ -2371,6 +2399,11 @@ mod engine_version_tests {
     #[test]
     fn injected_ffmpeg_version_matches_fetch_script() {
         assert_eq!(env!("SIDECAR_FFMPEG_VERSION"), ffmpeg_version_from_disk());
+    }
+
+    #[test]
+    fn injected_deno_version_matches_fetch_script() {
+        assert_eq!(env!("SIDECAR_DENO_VERSION"), deno_version_from_disk());
     }
 
     #[test]
@@ -2396,6 +2429,16 @@ mod engine_version_tests {
                 .iter()
                 .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())),
             "ffmpeg version {ffmpeg:?}"
+        );
+
+        let deno = env!("SIDECAR_DENO_VERSION");
+        let parts: Vec<&str> = deno.split('.').collect();
+        assert_eq!(parts.len(), 3, "deno version {deno:?}");
+        assert!(
+            parts
+                .iter()
+                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())),
+            "deno version {deno:?}"
         );
     }
 }
@@ -3149,6 +3192,7 @@ mod openable_roots_delete_tests {
             ytdlp: YtDlpConfig {
                 yt_dlp_path: root.path().join("yt-dlp"),
                 ffmpeg_path: None,
+                deno_path: None,
             },
             platform: std::sync::Arc::new(crate::platform::BilibiliPlatform::new()),
             http_client: reqwest::Client::new(),
@@ -3805,6 +3849,7 @@ mod restart_cookie_tests {
             ytdlp: YtDlpConfig {
                 yt_dlp_path: root.path().join("yt-dlp"),
                 ffmpeg_path: None,
+                deno_path: None,
             },
             platform: std::sync::Arc::new(crate::platform::BilibiliPlatform::new()),
             http_client: reqwest::Client::new(),
@@ -4404,6 +4449,7 @@ mod resolve_orchestrator_tests {
             ytdlp_cfg: YtDlpConfig {
                 yt_dlp_path: root.path().join("no-such-yt-dlp"),
                 ffmpeg_path: None,
+                deno_path: None,
             },
             _root: root,
         }

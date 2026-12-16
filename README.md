@@ -118,7 +118,7 @@ Get-FileHash .\Video-Fetch-v0.4.3-Windows-x64.msi -Algorithm SHA256
 ### 技术栈
 
 - 桌面框架 Tauri 2：后端 Rust（edition 2024，最低 1.90），前端 React 19 + TypeScript + Vite
-- 下载内核 yt-dlp + ffmpeg，作为 sidecar 子进程随安装包分发（sidecar：随应用打包的外部程序）
+- 下载内核 yt-dlp + ffmpeg，以及供 yt-dlp 解析 YouTube 使用的 Deno JavaScript 运行时，作为 sidecar 子进程随安装包分发（sidecar：随应用打包的外部程序）
 - 本地存储 SQLite（下载历史与队列）与日志文件
 
 ### 本地环境
@@ -136,7 +136,7 @@ python3 scripts/fetch_sidecars.py
 npm run tauri dev
 ```
 
-第二步不能省：它把当前平台需要的 yt-dlp 与 ffmpeg 下载到 `src-tauri/binaries/`，开发态从这里加载。已经装了系统版本想直接复用，可以用 `YT_DLP_PATH` / `FFMPEG_PATH` 指向它们。
+第二步不能省：它把当前平台需要的 yt-dlp、ffmpeg 与 deno 下载到 `src-tauri/binaries/`，开发态从这里加载。已经装了系统版本想直接复用，可以用 `YT_DLP_PATH` / `FFMPEG_PATH` / `DENO_PATH` 指向它们。
 
 ### 常用命令
 

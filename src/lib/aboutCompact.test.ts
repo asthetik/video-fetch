@@ -109,8 +109,8 @@ test("About renders two h3 groups of compact rows, with no card surface", () => 
   );
   assert.equal(
     (about.match(/<span className="about-chip">内置<\/span>/g) ?? []).length,
-    2,
-    "exactly the two engine rows carry the 内置 chip",
+    3,
+    "exactly the three engine rows carry the 内置 chip",
   );
   assert.equal(
     about.includes("mcard"),
@@ -176,6 +176,7 @@ test("engine rows are static info with the 内置 chip and em-dash placeholders"
   for (const [name, desc, key] of [
     ["yt-dlp", "视频解析与下载引擎", "ytDlp"],
     ["ffmpeg", "音视频封装与转码", "ffmpeg"],
+    ["deno", "YouTube 解析 JavaScript 运行时", "deno"],
   ]) {
     assert.match(
       about,
@@ -187,8 +188,8 @@ test("engine rows are static info with the 内置 chip and em-dash placeholders"
   }
   assert.equal(
     (about.match(/<div className="about-row">/g) ?? []).length,
-    2,
-    "only the two engine rows are static; link rows are buttons",
+    3,
+    "only the three engine rows are static; link rows are buttons",
   );
 });
 

@@ -49,6 +49,43 @@ fn quoted_value(s: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
+/// Deno pin: find the exact `DENO_VERSION = "x.y.z"` assignment in
+/// scripts/fetch_sidecars.py. Same anchored-name and quoted-RHS rules as the
+/// ffmpeg pin so a longer constant name or a comment cannot hijack it.
+pub(crate) fn extract_deno_version(source: &str) -> String {
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((name, rest)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if name.trim_end() != "DENO_VERSION" {
+            continue;
+        }
+        let Some(value) = quoted_value(rest) else {
+            continue;
+        };
+        if !is_x_y_z_version(&value) {
+            panic!(
+                "unsupported deno version {value:?} in scripts/fetch_sidecars.py; \
+                 expected a release like 2.9.9"
+            );
+        }
+        return value;
+    }
+    panic!("no DENO_VERSION = \"x.y.z\" assignment found in scripts/fetch_sidecars.py");
+}
+
+fn is_x_y_z_version(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// FFmpeg's initial branch releases carry no patch number (the 9.1 tag is
 /// just "9.1"), so a pin is x.y or x.y.z.
 fn is_release_version(value: &str) -> bool {
@@ -153,5 +190,27 @@ mod tests {
             std::panic::catch_unwind(|| extract_ffmpeg_version(computed_only)).is_err(),
             "a computed RHS must fail the build instead of injecting a comment's version"
         );
+    }
+
+    #[test]
+    fn deno_version_pin_uses_the_same_anchored_extraction() {
+        let source = concat!(
+            "# DENO_VERSION = \"0.0.0\"\n",
+            "DENO_VERSION_EXTRA = \"9.9.9\"\n",
+            "DENO_VERSION = \"2.9.9\"  # pin\n",
+        );
+        assert_eq!(extract_deno_version(source), "2.9.9");
+
+        for bad in [
+            "DENO_VERSION = \"2.9\"\n",
+            "DENO_VERSION = \"v2.9.9\"\n",
+            "DENO_VERSION = compute()  # \"2.9.9\"\n",
+            "DENO_VERSION_EXTRA = \"2.9.9\"\n",
+        ] {
+            assert!(
+                std::panic::catch_unwind(|| extract_deno_version(bad)).is_err(),
+                "must reject malformed deno pin: {bad:?}"
+            );
+        }
     }
 }

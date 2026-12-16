@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download yt-dlp + ffmpeg into src-tauri/binaries/ for Tauri externalBin.
+"""Download yt-dlp + ffmpeg + deno into src-tauri/binaries/ for Tauri externalBin.
 
 Versions are pinned, not floating:
   yt-dlp  — scripts/requirements-sidecars.txt (`yt-dlp==<PyPI version>`,
@@ -9,6 +9,9 @@ Versions are pinned, not floating:
             autobuild snapshot for Linux/Windows, the martin-riedl arm64
             build FFMPEG_MACOS_BUILD for macOS; no package registry exists
             for Dependabot to track, so bump it manually
+  deno    — DENO_VERSION below: the JavaScript runtime yt-dlp's EJS YouTube
+            challenge solver needs; official release zips are pinned and
+            cross-checked against each asset's .sha256sum file
 
 Integrity:
   Every downloaded artifact is checked against a SHA-256 digest pinned in
@@ -21,13 +24,14 @@ Integrity:
   the new artifacts' digests:
       python scripts/fetch_sidecars.py --update-pins
   To bump ffmpeg: set FFMPEG_VERSION, FFMPEG_BTBN_TAG and
-  FFMPEG_MACOS_BUILD, then run the same --update-pins. New assets are
-  appended; existing digests are never overwritten unless --force is
-  passed, so a digest failure cannot be waved away by re-running the
-  update (a human must look at the diff). yt-dlp, BtbN and martin-riedl
-  all publish checksum files that --update-pins cross-checks. The same
-  run rewrites the generated block of THIRD_PARTY.md; the test suite
-  fails whenever that block and these constants disagree.
+  FFMPEG_MACOS_BUILD; to bump deno: set DENO_VERSION. Then run the same
+  --update-pins. New assets are appended; existing digests are never
+  overwritten unless --force is passed, so a digest failure cannot be
+  waved away by re-running the update (a human must look at the diff).
+  yt-dlp, BtbN, martin-riedl and Deno all publish checksum files that
+  --update-pins cross-checks. The same run rewrites the generated block
+  of THIRD_PARTY.md; the test suite fails whenever that block and these
+  constants disagree.
 
   Pin keys carry what identifies the upstream release: BtbN's and
   martin-riedl's asset names embed the build, and yt-dlp's
@@ -63,6 +67,7 @@ Integrity:
 Naming:
   binaries/yt-dlp-{TARGET_TRIPLE}[.exe]
   binaries/ffmpeg-{TARGET_TRIPLE}[.exe]
+  binaries/deno-{TARGET_TRIPLE}[.exe]
 TARGET_TRIPLE from: rustc --print host-tuple
 
 Run before `npm run tauri build` (CI release) or local bundling.
@@ -114,6 +119,12 @@ HTTP_TIMEOUT_SECONDS = 60
 # see the module docstring.
 FFMPEG_VERSION = "9.1"
 
+# Deno JavaScript runtime for yt-dlp's YouTube JS challenge solver (EJS).
+# Pinned manually; release assets and per-asset .sha256sum files live under
+# v<DENO_VERSION>. The full `deno` binary is required (not `denort`).
+DENO_VERSION = "2.9.9"
+DENO_DOWNLOAD_BASE = "https://github.com/denoland/deno/releases/download"
+
 REQUIREMENTS_FILE = Path(__file__).resolve().parent / "requirements-sidecars.txt"
 PINS_FILE = Path(__file__).resolve().parent / "sidecar_pins.json"
 # Tauri's externalBin directory, where the fetched sidecars land.
@@ -131,6 +142,7 @@ PINS_SCHEMA = 2
 
 # The snapshot anchor's members: the constants the pins were generated from.
 _FFMPEG_SNAPSHOT_KEYS = ("version", "btbn_tag", "macos_build")
+_DENO_SNAPSHOT_KEYS = ("version",)
 
 USAGE = """usage: fetch_sidecars.py [--update-pins [--force]]
 
@@ -410,6 +422,19 @@ def load_pins(path: Path | None = None) -> dict:
     downloads = data.get("downloads")
     if not isinstance(downloads, dict):
         die(f"{file}: 'downloads' must be an object of digest strings")
+    deno_snapshot_value = data.get("deno_snapshot")
+    if deno_snapshot_value is not None and (
+        not isinstance(deno_snapshot_value, dict)
+        or set(deno_snapshot_value) != set(_DENO_SNAPSHOT_KEYS)
+        or not all(
+            isinstance(deno_snapshot_value[key], str) and deno_snapshot_value[key]
+            for key in _DENO_SNAPSHOT_KEYS
+        )
+    ):
+        die(
+            f"{file}: 'deno_snapshot' must be an object with the string "
+            f"members {sorted(_DENO_SNAPSHOT_KEYS)}"
+        )
     for name, digest in downloads.items():
         if not isinstance(digest, str) or not _SHA256_RE.match(digest.lower()):
             die(f"{file}: downloads.{name!r} is not a SHA-256 digest")
@@ -437,6 +462,7 @@ def write_pins(pins: dict, path: Path | None = None) -> None:
         # here were resolved from them, and it is what lets --update-pins
         # migrate a schema-1 file (which load_pins still accepts) in one run.
         "ffmpeg_snapshot": ffmpeg_snapshot(),
+        "deno_snapshot": deno_snapshot(),
         "downloads": dict(sorted(pins["downloads"].items())),
     }
     if pins.get("binaries"):
@@ -452,6 +478,31 @@ def ffmpeg_snapshot() -> dict:
         "btbn_tag": FFMPEG_BTBN_TAG,
         "macos_build": FFMPEG_MACOS_BUILD,
     }
+
+
+def deno_snapshot() -> dict:
+    """The pinned Deno release recorded in the pins file, anchoring the
+    version-independent `binaries.deno` digests to a release."""
+    return {"version": DENO_VERSION}
+
+
+def verify_deno_snapshot(pins: dict) -> None:
+    """Fail loudly when the pins file was not regenerated for DENO_VERSION."""
+    recorded = pins.get("deno_snapshot")
+    current = deno_snapshot()
+    if recorded == current:
+        return
+    if recorded is None:
+        what = f"{PINS_FILE} does not record which Deno release it was generated from"
+    else:
+        what = f"{PINS_FILE} was generated for another Deno release"
+    die(
+        f"{what}:\n"
+        f"  recorded  {recorded}\n"
+        f"  current   {current}\n"
+        "Regenerate the pins and sidecar files:\n"
+        "  python scripts/fetch_sidecars.py --update-pins"
+    )
 
 
 def _describe_ffmpeg_snapshot(snapshot: dict | None) -> str:
@@ -690,6 +741,73 @@ def ytdlp_pin_key(artifact: str, version: str) -> str:
     return f"{artifact}@{version}"
 
 
+def deno_asset_name(system: str, machine: str) -> str:
+    """Official Deno release asset for one of the five shipped targets.
+
+    Deno publishes a single zip per target containing the full `deno`
+    executable (never `denort`, which lacks `deno run` that yt-dlp invokes).
+    Asset names are version-independent; the release tag lives in the URL.
+    """
+    m = machine.lower()
+    if system == "Darwin":
+        if m in {"arm64", "aarch64"}:
+            return "deno-aarch64-apple-darwin.zip"
+        raise ValueError(f"Unsupported Darwin arch for deno: {machine}")
+    if system == "Linux":
+        if m in {"x86_64", "amd64"}:
+            return "deno-x86_64-unknown-linux-gnu.zip"
+        if m in {"aarch64", "arm64"}:
+            return "deno-aarch64-unknown-linux-gnu.zip"
+        raise ValueError(f"Unsupported Linux arch for deno: {machine}")
+    if system == "Windows":
+        if m in {"x86_64", "amd64", "x64"}:
+            return "deno-x86_64-pc-windows-msvc.zip"
+        if m in {"aarch64", "arm64"}:
+            return "deno-aarch64-pc-windows-msvc.zip"
+        raise ValueError(f"Unsupported Windows arch for deno: {machine}")
+    raise ValueError(f"Unsupported OS for deno: {system}")
+
+
+def deno_download_url(system: str, machine: str, version: str = DENO_VERSION) -> str:
+    return f"{DENO_DOWNLOAD_BASE}/v{version}/{deno_asset_name(system, machine)}"
+
+
+def deno_pin_key(artifact: str, version: str = DENO_VERSION) -> str:
+    """Versioned download pin key for a Deno release zip."""
+    return f"{artifact}@v{version}"
+
+
+def parse_deno_shasum(text: str) -> dict[str, str]:
+    """Parse Deno's per-asset checksum publishing formats.
+
+    Unix assets ship sha256sum(1) lines; Windows assets ship PowerShell
+    `Get-FileHash` summaries (`Algorithm : SHA256` / `Hash : ...` /
+    `Path : C:\\...\\asset.zip`). Both name the asset basename.
+    """
+    parsed = parse_shasums(text)
+    if parsed:
+        return parsed
+    algo = re.search(r"^\s*Algorithm\s*:\s*(\S+)\s*$", text, re.MULTILINE)
+    digest = re.search(r"^\s*Hash\s*:\s*([0-9a-fA-F]{64})\s*$", text, re.MULTILINE)
+    path = re.search(r"^\s*Path\s*:\s*(.+?)\s*$", text, re.MULTILINE)
+    if not algo or algo.group(1).upper() != "SHA256" or not digest:
+        return {}
+    name = path.group(1).replace("\\", "/").rsplit("/", 1)[-1] if path else ""
+    if not name:
+        return {}
+    return {name: digest.group(1).lower()}
+
+
+def deno_upstream_shasum(artifact: str, version: str = DENO_VERSION) -> str:
+    """Digest Deno publishes next to one release asset (`<asset>.sha256sum`)."""
+    url = f"{DENO_DOWNLOAD_BASE}/v{version}/{artifact}.sha256sum"
+    sums = parse_deno_shasum(fetch_bytes(url).decode("utf-8"))
+    digest = sums.get(artifact)
+    if digest is None:
+        die(f"{artifact} missing from {url}")
+    return digest
+
+
 def ffmpeg_branch(version: str = FFMPEG_VERSION) -> str:
     """Release branch of an x.y[.z] version (9.0.1 -> 9.0, 9.1 -> 9.1), as
     used by BtbN. FFmpeg's initial branch releases carry no patch number
@@ -788,6 +906,60 @@ def verify_btbn_ffmpeg_arch(path: Path, system: str, machine: str) -> None:
     print(f"  ok       {name} ({token})")
 
 
+def verify_deno_arch(path: Path, system: str, machine: str) -> None:
+    """Assert a Deno sidecar carries the CPU its asset name claims.
+
+    Same guarantee as ffmpeg's arch check: a mislabelled archive would
+    otherwise be pinned by its own bytes and shipped for the wrong arch.
+    macOS Deno is arm64-only here; Linux/Windows cover x86_64 and arm64.
+    """
+    m = machine.lower()
+    if system == "Darwin":
+        with path.open("rb") as f:
+            header = f.read(4096)
+        try:
+            cpu_types = macho_cpu_types(header)
+        except ValueError as e:
+            die(f"{path} is not a usable macOS deno binary: {e}")
+        if _CPU_TYPE_ARM64 not in cpu_types:
+            die(
+                f"{path} carries CPU types {sorted(hex(t) for t in cpu_types)}, "
+                "not arm64; refusing to bundle it as the macOS deno sidecar."
+            )
+        print("  ok       Mach-O arm64")
+        return
+
+    if system == "Linux":
+        if m in {"x86_64", "amd64"}:
+            parse, expected, name = elf_machine, _EM_X86_64, "x86-64"
+        elif m in {"aarch64", "arm64"}:
+            parse, expected, name = elf_machine, _EM_AARCH64, "AArch64"
+        else:
+            die(f"Unsupported Linux arch for deno: {machine}")
+    elif system == "Windows":
+        if m in {"x86_64", "amd64", "x64"}:
+            parse, expected, name = pe_machine, _IMAGE_FILE_MACHINE_AMD64, "x86-64"
+        elif m in {"aarch64", "arm64"}:
+            parse, expected, name = pe_machine, _IMAGE_FILE_MACHINE_ARM64, "ARM64"
+        else:
+            die(f"Unsupported Windows arch for deno: {machine}")
+    else:
+        die(f"Unsupported OS for deno: {system}")
+
+    with path.open("rb") as f:
+        header = f.read(65536)
+    try:
+        actual = parse(header)
+    except ValueError as e:
+        die(f"{path} is not a usable deno binary for {system}: {e}")
+    if actual != expected:
+        die(
+            f"{path} carries machine {actual:#06x}, not {expected:#06x} ({name}) "
+            f"for {system}/{machine}; refusing to bundle it as the deno sidecar."
+        )
+    print(f"  ok       {name}")
+
+
 def ffmpeg_download_url(
     system: str, machine: str, downloads: dict | None = None
 ) -> str | None:
@@ -829,6 +1001,38 @@ def fetch_ytdlp(
     # recorded from SHA2-256SUMS — there is deliberately no unverified path.
     download_and_verify(url, out, pins, artifact=ytdlp_pin_key(artifact, version))
     make_executable(out)
+
+
+def fetch_deno(
+    system: str,
+    machine: str,
+    out: Path,
+    version: str,
+    pins: dict,
+) -> None:
+    print(f"Downloading deno {version}...")
+    try:
+        artifact = deno_asset_name(system, machine)
+        url = deno_download_url(system, machine, version)
+    except ValueError as e:
+        die(str(e))
+    work = Path(tempfile.mkdtemp(prefix="videofetch-deno-"))
+    try:
+        archive = work / artifact
+        download_and_verify(url, archive, pins, artifact=deno_pin_key(artifact, version))
+        extract_dir = work / "extract"
+        extract_dir.mkdir()
+        with zipfile.ZipFile(archive) as zf:
+            zf.extractall(extract_dir)
+        exe_name = "deno.exe" if system == "Windows" else "deno"
+        src = extract_dir / exe_name
+        if not src.is_file():
+            src = find_one(extract_dir, exe_name)
+        shutil.copy2(src, out)
+        make_executable(out)
+        verify_written(out, verify_deno_arch, system, machine)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def find_one(root: Path, pattern: str) -> Path:
@@ -1089,6 +1293,7 @@ def _ffmpeg_pins_block() -> str:
         ("FFMPEG_MACOS_BUILD", FFMPEG_MACOS_BUILD),
         ("FFMPEG_MACOS_SIGNER", FFMPEG_MACOS_SIGNER),
         ("FFMPEG_MACOS_TEAM_ID", FFMPEG_MACOS_TEAM_ID),
+        ("DENO_VERSION", DENO_VERSION),
     )
     rows = "\n".join(f"| `{name}` | `{value}` |" for name, value in stated)
     return (
@@ -1141,6 +1346,41 @@ def write_third_party(text: str) -> None:
     tmp = THIRD_PARTY_FILE.with_name(THIRD_PARTY_FILE.name + ".tmp")
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(THIRD_PARTY_FILE)
+
+
+def record_deno_pins(pins: dict, recorder: PinsRecorder) -> None:
+    """Record the pinned Deno release's download digests and prune superseded ones.
+
+    Deno assets are version-independent names under a `v<version>` tag, so the
+    pin key carries the tag (like yt-dlp). A bump leaves the old release's keys
+    behind; prune them and drop `binaries.deno`, which the recording loop
+    re-adds from the new release.
+    """
+    print(
+        f"deno {DENO_VERSION} — digests from release per-asset .sha256sum files"
+    )
+    current: list[str] = []
+    for system, machine in ALL_PLATFORMS:
+        artifact = deno_asset_name(system, machine)
+        digest = deno_upstream_shasum(artifact)
+        key = deno_pin_key(artifact, DENO_VERSION)
+        recorder.record(key, digest)
+        current.append(key)
+    superseded = [
+        name
+        for name in pins["downloads"]
+        if name.startswith("deno-") and name not in current
+    ]
+    for name in superseded:
+        del pins["downloads"][name]
+        print(f"  pruned   {name} (superseded by deno {DENO_VERSION})")
+    if superseded:
+        dropped = pins["binaries"].pop("deno", {})
+        if dropped:
+            print(
+                f"  pruned   binaries.deno ({len(dropped)} triples, "
+                f"re-recorded from deno {DENO_VERSION} below)"
+            )
 
 
 def update_pins(force: bool) -> None:
@@ -1254,6 +1494,8 @@ def update_pins(force: bool) -> None:
         )
         recorder.record(macos_zip, digest, f" ({zip_path.stat().st_size} bytes)")
 
+    record_deno_pins(pins, recorder)
+
     print("recording extracted binary digests (downloads every platform's archive)")
     with tempfile.TemporaryDirectory(prefix="videofetch-pins-") as tmp_s:
         tmp = Path(tmp_s)
@@ -1261,10 +1503,13 @@ def update_pins(force: bool) -> None:
             triple = PLATFORM_TRIPLES[(sysname, mach)]
             ytdlp_out = tmp / f"yt-dlp-{index}"
             ffmpeg_out = tmp / f"ffmpeg-{index}"
+            deno_out = tmp / f"deno-{index}"
             fetch_ytdlp(sysname, mach, ytdlp_out, ytdlp_version, recorder)
             recorder.record_binary("yt-dlp", triple, ytdlp_out)
             fetch_ffmpeg(sysname, mach, ffmpeg_out, recorder)
             recorder.record_binary("ffmpeg", triple, ffmpeg_out)
+            fetch_deno(sysname, mach, deno_out, DENO_VERSION, recorder)
+            recorder.record_binary("deno", triple, deno_out)
 
     stale = recorder.write()
     if stale:
@@ -1290,6 +1535,7 @@ def main() -> None:
         f"ffmpeg version: {FFMPEG_VERSION} (pinned as FFMPEG_VERSION, "
         f"BtbN snapshot {FFMPEG_BTBN_TAG})"
     )
+    print(f"deno version: {DENO_VERSION} (pinned as DENO_VERSION)")
 
     triple = host_triple()
     system = detect_system()
@@ -1303,6 +1549,7 @@ def main() -> None:
 
     ytdlp_out = bin_dir / f"yt-dlp-{triple}{ext}"
     ffmpeg_out = bin_dir / f"ffmpeg-{triple}{ext}"
+    deno_out = bin_dir / f"deno-{triple}{ext}"
 
     # Checked after the paths are known, not at load time: a mismatch
     # invalidates the cached ffmpeg binary, and those bytes must not stay at
@@ -1311,6 +1558,11 @@ def main() -> None:
         verify_ffmpeg_snapshot(pins)
     except SystemExit:
         ffmpeg_out.unlink(missing_ok=True)
+        raise
+    try:
+        verify_deno_snapshot(pins)
+    except SystemExit:
+        deno_out.unlink(missing_ok=True)
         raise
 
     print(f"Fetching sidecars for {triple} ({system}/{machine}) -> {bin_dir}")
@@ -1324,10 +1576,11 @@ def main() -> None:
         ytdlp_out, pins, triple, system, machine, ytdlp_version
     )
     need_ffmpeg = ffmpeg_needs_fetch(ffmpeg_out, pins, triple)
+    need_deno = deno_needs_fetch(deno_out, pins, triple, system, machine)
 
-    if not need_ytdlp and not need_ffmpeg:
+    if not need_ytdlp and not need_ffmpeg and not need_deno:
         print("Sidecars already present and verified, skipping download:")
-        for p in (ytdlp_out, ffmpeg_out):
+        for p in (ytdlp_out, ffmpeg_out, deno_out):
             print(f"  {p} ({p.stat().st_size} bytes)")
         return
 
@@ -1339,9 +1592,13 @@ def main() -> None:
         fetch_ffmpeg(system, machine, ffmpeg_out, pins)
     else:
         print(f"Keeping cached ffmpeg (digest verified): {ffmpeg_out}")
+    if need_deno:
+        fetch_deno(system, machine, deno_out, DENO_VERSION, pins)
+    else:
+        print(f"Keeping cached deno (digest verified): {deno_out}")
 
     print("Sidecars ready:")
-    for p in (ytdlp_out, ffmpeg_out):
+    for p in (ytdlp_out, ffmpeg_out, deno_out):
         size = p.stat().st_size
         print(f"  {p} ({size} bytes)")
 
@@ -1412,6 +1669,45 @@ def ffmpeg_needs_fetch(out: Path, pins: dict, triple: str) -> bool:
     """
     expected = pins["binaries"].get("ffmpeg", {}).get(triple)
     untrusted = _needs_fetch(out, expected, "ffmpeg")
+    if untrusted:
+        out.unlink(missing_ok=True)
+    return untrusted
+
+
+def deno_needs_fetch(
+    out: Path, pins: dict, triple: str, system: str, machine: str
+) -> bool:
+    """Whether the cached deno binary at `out` must be (re-)fetched.
+
+    `binaries.deno` holds the digest of the *extracted* executable, while the
+    versioned `downloads` key holds the zip digest; comparing them directly
+    would always re-fetch. The cache anchor therefore has two parts: the
+    cached binary matches its extracted-binary pin, and the pinned release's
+    archive key exists (so a version bump without --update-pins refetches and
+    then dies loudly on the missing pin instead of silently keeping the old
+    runtime). An untrusted cache is deleted before the re-fetch so a failed
+    fetch cannot leave it for `tauri build` to bundle.
+    """
+    expected = pins["binaries"].get("deno", {}).get(triple)
+    untrusted = _needs_fetch(out, expected, "deno")
+    if not untrusted and pins.get("deno_snapshot") != deno_snapshot():
+        print(
+            f"cached deno {out.name} was pinned for another release than deno {DENO_VERSION}; "
+            "deleting cache and re-fetching"
+        )
+        untrusted = True
+    if not untrusted:
+        try:
+            artifact = deno_asset_name(system, machine)
+        except ValueError as e:
+            die(str(e))
+        release = pins["downloads"].get(deno_pin_key(artifact, DENO_VERSION))
+        if release is None:
+            print(
+                f"no pinned digest for deno {DENO_VERSION}'s {artifact}; "
+                "deleting cache and re-fetching (run --update-pins first)"
+            )
+            untrusted = True
     if untrusted:
         out.unlink(missing_ok=True)
     return untrusted

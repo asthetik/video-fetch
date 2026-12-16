@@ -5378,6 +5378,7 @@ mod tests {
             YtDlpConfig {
                 yt_dlp_path: script,
                 ffmpeg_path: None,
+                deno_path: None,
             },
             work_root.clone(),
             None,

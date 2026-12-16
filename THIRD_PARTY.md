@@ -2,7 +2,7 @@
 
 Video Fetch（影取）在发版包中捆绑以下独立可执行文件与字体文件，供下载、音视频合并与界面渲染使用。本应用源码采用 Apache-2.0 许可证；下列组件各有独立许可证，使用者须一并遵守。
 
-上述二进制由 `scripts/fetch_sidecars.py` 在构建前下载，不入库；版本固定——yt-dlp 固定于 `scripts/requirements-sidecars.txt`（Dependabot 自动升级），ffmpeg 固定于 `scripts/fetch_sidecars.py` 的 `FFMPEG_VERSION`、`FFMPEG_BTBN_TAG` 与 `FFMPEG_MACOS_BUILD`（手动升级）。每个下载产物在解压前都按 SHA-256 校验，摘要表存于 `scripts/sidecar_pins.json`（含 yt-dlp、BtbN、martin-riedl 的官方校验文件交叉核对，升级流程见 `fetch_sidecars.py` 模块文档）。实际随包版本以应用「关于」页显示为准。
+上述二进制由 `scripts/fetch_sidecars.py` 在构建前下载，不入库；版本固定——yt-dlp 固定于 `scripts/requirements-sidecars.txt`（Dependabot 自动升级），ffmpeg 固定于 `scripts/fetch_sidecars.py` 的 `FFMPEG_VERSION`、`FFMPEG_BTBN_TAG` 与 `FFMPEG_MACOS_BUILD`（手动升级），Deno 固定于同一脚本的 `DENO_VERSION`（手动升级）。每个下载产物在解压前都按 SHA-256 校验，摘要表存于 `scripts/sidecar_pins.json`（含 yt-dlp、BtbN、martin-riedl 与 Deno 的官方校验文件交叉核对，升级流程见 `fetch_sidecars.py` 模块文档）。实际随包版本以应用「关于」页显示为准。
 
 ---
 
@@ -14,6 +14,17 @@ Video Fetch（影取）在发版包中捆绑以下独立可执行文件与字体
 | **上游仓库** | https://github.com/yt-dlp/yt-dlp |
 | **许可证** | [The Unlicense](https://github.com/yt-dlp/yt-dlp/blob/master/LICENSE)（公有领域 dedication） |
 | **本仓库获取方式** | GitHub Releases 固定版本构建（版本固定于 `scripts/requirements-sidecars.txt`，由 Dependabot 自动升级；`scripts/fetch_sidecars.py` 按宿主机选择资产）：<br>• macOS：`yt-dlp_macos`<br>• Linux x86_64：`yt-dlp_linux`<br>• Linux arm64：`yt-dlp_linux_aarch64`<br>• Windows x64：`yt-dlp.exe`<br>• Windows arm64：`yt-dlp_arm64.exe` |
+
+---
+
+## Deno
+
+| 项目 | 说明 |
+|------|------|
+| **用途** | yt-dlp 解析 YouTube 时执行 JavaScript challenge 求解脚本（EJS）的运行时 |
+| **上游仓库** | https://github.com/denoland/deno |
+| **许可证** | [MIT](https://github.com/denoland/deno/blob/main/LICENSE.md) |
+| **本仓库获取方式** | GitHub Releases 固定版本（版本固定于 `scripts/fetch_sidecars.py` 的 `DENO_VERSION`，手动升级；按需求下载完整 `deno` 可执行文件，而非 `denort`）：<br>• macOS arm64：`deno-aarch64-apple-darwin.zip`<br>• Linux x86_64：`deno-x86_64-unknown-linux-gnu.zip`<br>• Linux arm64：`deno-aarch64-unknown-linux-gnu.zip`<br>• Windows x64：`deno-x86_64-pc-windows-msvc.zip`<br>• Windows arm64：`deno-aarch64-pc-windows-msvc.zip` |
 
 ---
 
@@ -39,6 +50,7 @@ Video Fetch（影取）在发版包中捆绑以下独立可执行文件与字体
 | `FFMPEG_MACOS_BUILD` | `1795207104_9.1` |
 | `FFMPEG_MACOS_SIGNER` | `Martin Riedl` |
 | `FFMPEG_MACOS_TEAM_ID` | `KU3N25YGLU` |
+| `DENO_VERSION` | `2.9.9` |
 
 <!-- ffmpeg-pins:end -->
 

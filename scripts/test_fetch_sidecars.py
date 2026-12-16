@@ -18,14 +18,20 @@ from unittest import mock
 import fetch_sidecars
 from fetch_sidecars import (
     BTBN_ARCHES,
+    DENO_VERSION,
     FFMPEG_BTBN_TAG,
     FFMPEG_MACOS_BUILD,
     FFMPEG_MACOS_SIGNER,
     FFMPEG_MACOS_TEAM_ID,
     FFMPEG_VERSION,
     PinsRecorder,
+    deno_asset_name,
+    deno_download_url,
+    deno_pin_key,
+    deno_snapshot,
     elf_machine,
     extract_tar_xz,
+    fetch_deno,
     fetch_ffmpeg,
     fetch_ytdlp,
     ffmpeg_branch,
@@ -42,6 +48,8 @@ from fetch_sidecars import (
     pin_key_from_url,
     sha256_hex,
     verify_btbn_ffmpeg_arch,
+    verify_deno_arch,
+    verify_deno_snapshot,
     verify_ffmpeg_snapshot,
     verify_macos_ffmpeg,
     verify_sha256,
@@ -475,6 +483,102 @@ class TestUpdatePinsPrunesSupersededFfmpegAssets(unittest.TestCase):
         self.assertEqual(recorder.pins["downloads"][rebuilt], "c" * 64)
 
 
+class TestUpdatePinsRecordsDeno(unittest.TestCase):
+    def test_update_pins_fetches_and_records_deno_for_every_platform(self) -> None:
+        ytdlp_sums = {
+            name: "b" * 64
+            for name in (
+                "yt-dlp_linux",
+                "yt-dlp_linux_aarch64",
+                "yt-dlp_macos",
+                "yt-dlp.exe",
+                "yt-dlp_arm64.exe",
+            )
+        }
+        btbn_sums = {
+            f"ffmpeg-n9.0.2-9-gcafebabe-{arch}-gpl-{ffmpeg_branch()}.{ext}": "c" * 64
+            for arch, ext in (
+                ("linux64", "tar.xz"),
+                ("linuxarm64", "tar.xz"),
+                ("win64", "zip"),
+                ("winarm64", "zip"),
+            )
+        }
+        mac_zip = b"macos-zip"
+        mac_sha = hashlib.sha256(mac_zip).hexdigest()
+        pins = {"downloads": {}, "binaries": {}}
+        fetched_deno: list[tuple[str, str]] = []
+
+        def fake_download(url: str, dest: Path) -> None:
+            Path(dest).write_bytes(mac_zip)
+
+        def fake_fetch_deno(
+            system: str, machine: str, out: Path, version: str, pins: dict
+        ) -> None:
+            fetched_deno.append((system, machine))
+            Path(out).write_bytes(f"deno-{system}-{machine}".encode())
+
+        def fake_fetch_ytdlp(
+            system: str, machine: str, out: Path, version: str, pins: dict
+        ) -> None:
+            Path(out).write_bytes(b"yt-dlp")
+
+        def fake_fetch_ffmpeg(
+            system: str, machine: str, out: Path, pins: dict
+        ) -> None:
+            Path(out).write_bytes(b"ffmpeg")
+
+        with tempfile.TemporaryDirectory() as tmp_s:
+            pins_file = Path(tmp_s) / "pins.json"
+            with (
+                mock.patch.object(fetch_sidecars, "load_pins", return_value=pins),
+                mock.patch.object(
+                    fetch_sidecars, "load_ytdlp_version", return_value=TAG
+                ),
+                mock.patch.object(
+                    fetch_sidecars, "load_third_party", return_value="doc"
+                ),
+                mock.patch.object(
+                    fetch_sidecars, "sync_third_party_versions", side_effect=lambda t: t
+                ),
+                mock.patch.object(
+                    fetch_sidecars, "ytdlp_upstream_shasums", return_value=ytdlp_sums
+                ),
+                mock.patch.object(
+                    fetch_sidecars, "btbn_upstream_shasums", return_value=btbn_sums
+                ),
+                mock.patch.object(
+                    fetch_sidecars,
+                    "fetch_bytes",
+                    return_value=f"{mac_sha}  ffmpeg.zip\n".encode(),
+                ),
+                mock.patch.object(fetch_sidecars, "download", fake_download),
+                mock.patch.object(
+                    fetch_sidecars,
+                    "deno_upstream_shasum",
+                    lambda artifact, version=DENO_VERSION: "d" * 64,
+                ),
+                mock.patch.object(fetch_sidecars, "fetch_ytdlp", fake_fetch_ytdlp),
+                mock.patch.object(fetch_sidecars, "fetch_ffmpeg", fake_fetch_ffmpeg),
+                mock.patch.object(fetch_sidecars, "fetch_deno", fake_fetch_deno),
+                mock.patch.object(fetch_sidecars, "PINS_FILE", pins_file),
+            ):
+                fetch_sidecars.update_pins(force=False)
+
+            self.assertEqual(
+                len(fetched_deno), 5, "every shipped platform must fetch deno"
+            )
+            written = json.loads(pins_file.read_text(encoding="utf-8"))
+            self.assertEqual(written["deno_snapshot"], deno_snapshot())
+            self.assertEqual(
+                set(written["binaries"]["deno"]),
+                set(fetch_sidecars.PLATFORM_TRIPLES.values()),
+            )
+            for system, machine in fetch_sidecars.ALL_PLATFORMS:
+                key = deno_pin_key(deno_asset_name(system, machine), DENO_VERSION)
+                self.assertEqual(written["downloads"][key], "d" * 64)
+
+
 class TestNormalizeYtdlpVersion(unittest.TestCase):
     def test_pypi_form_gets_padded(self) -> None:
         self.assertEqual(normalize_ytdlp_version(PIN), TAG)
@@ -647,6 +751,7 @@ class TestThirdPartySync(TmpDirTestCase):
             "FFMPEG_MACOS_BUILD",
             "FFMPEG_MACOS_SIGNER",
             "FFMPEG_MACOS_TEAM_ID",
+            "DENO_VERSION",
         ):
             with self.subTest(constant=constant):
                 self.assertIn(f"`{getattr(fetch_sidecars, constant)}`", block)
@@ -1064,6 +1169,16 @@ class TestLoadPins(unittest.TestCase):
                         r"|yt-dlp_(macos|linux|linux_aarch64))"
                         r"@\d{4}\.\d{2}\.\d{2}$",
                         "unexpected yt-dlp pin key",
+                    )
+                elif name.startswith("deno-"):
+                    # Deno's asset names are version-independent too, so its
+                    # pin key carries the v-prefixed release tag.
+                    self.assertRegex(
+                        name,
+                        r"^deno-(aarch64-apple-darwin|x86_64-unknown-linux-gnu"
+                        r"|aarch64-unknown-linux-gnu|x86_64-pc-windows-msvc"
+                        r"|aarch64-pc-windows-msvc)\.zip@v\d+\.\d+\.\d+$",
+                        "unexpected deno pin key",
                     )
                 else:
                     # ffmpeg's names already embed the build, so theirs
@@ -1968,6 +2083,302 @@ class TestFetchFfmpegMacos(TmpDirTestCase):
             fetch_ffmpeg("Darwin", "arm64", out, load_pins())
         self.assertFalse(
             out.exists(), "rejected bytes must not stay at the sidecar path"
+        )
+
+
+class TestDenoAssets(unittest.TestCase):
+    def test_every_shipped_platform_maps_to_an_official_asset(self) -> None:
+        cases = [
+            (("Darwin", "arm64"), "deno-aarch64-apple-darwin.zip"),
+            (("Linux", "x86_64"), "deno-x86_64-unknown-linux-gnu.zip"),
+            (("Linux", "aarch64"), "deno-aarch64-unknown-linux-gnu.zip"),
+            (("Windows", "x86_64"), "deno-x86_64-pc-windows-msvc.zip"),
+            (("Windows", "ARM64"), "deno-aarch64-pc-windows-msvc.zip"),
+        ]
+        for (system, machine), asset in cases:
+            with self.subTest(platform=f"{system}/{machine}"):
+                self.assertEqual(deno_asset_name(system, machine), asset)
+                url = deno_download_url(system, machine, DENO_VERSION)
+                self.assertTrue(
+                    url.endswith(f"/download/v{DENO_VERSION}/{asset}"), url
+                )
+                self.assertEqual(
+                    deno_pin_key(asset, DENO_VERSION), f"{asset}@v{DENO_VERSION}"
+                )
+
+    def test_unsupported_platforms_are_rejected(self) -> None:
+        for system, machine in [
+            ("Darwin", "x86_64"),
+            ("Linux", "riscv64"),
+            ("Windows", "riscv32"),
+            ("FreeBSD", "x86_64"),
+        ]:
+            with self.subTest(platform=f"{system}/{machine}"):
+                with self.assertRaises(ValueError):
+                    deno_asset_name(system, machine)
+
+    def test_checksum_parser_handles_unix_and_windows_formats(self) -> None:
+        unix = "09a92f9c78ae8f6215631156dd5585f038aa81f9e20d185d6f8a7dcfe925e17f  deno-aarch64-apple-darwin.zip\n"
+        self.assertEqual(
+            fetch_sidecars.parse_deno_shasum(unix)["deno-aarch64-apple-darwin.zip"],
+            "09a92f9c78ae8f6215631156dd5585f038aa81f9e20d185d6f8a7dcfe925e17f",
+        )
+        windows = (
+            "Algorithm : SHA256\n"
+            "Hash      : EFDEB5D780FABA02B4AF2DDDAAAE6B360C188F97F0E43774DF56E0240B7AEADE\n"
+            "Path      : C:\\a\\deno\\deno\\target\\release\\deno-x86_64-pc-windows-msvc.zip\n"
+        )
+        self.assertEqual(
+            fetch_sidecars.parse_deno_shasum(windows)["deno-x86_64-pc-windows-msvc.zip"],
+            "efdeb5d780faba02b4af2dddaaae6b360c188f97f0e43774df56e0240b7aeade",
+        )
+
+
+class TestDenoCacheAnchor(TmpDirTestCase):
+    TRIPLE = "aarch64-apple-darwin"
+    RELEASE_KEY = deno_pin_key("deno-aarch64-apple-darwin.zip", DENO_VERSION)
+
+    def pins(self, release: str | None, binary: str | None = BLOB_SHA256) -> dict:
+        return {
+            "deno_snapshot": deno_snapshot(),
+            "downloads": {} if release is None else {self.RELEASE_KEY: release},
+            "binaries": {} if binary is None else {"deno": {self.TRIPLE: binary}},
+        }
+
+    def cached(self, payload: bytes = BLOB) -> Path:
+        path = self.tmpdir() / f"deno-{self.TRIPLE}"
+        path.write_bytes(payload)
+        return path
+
+    def needs_fetch(self, path: Path, pins: dict) -> bool:
+        return fetch_sidecars.deno_needs_fetch(
+            path, pins, self.TRIPLE, "Darwin", "arm64"
+        )
+
+    def test_cache_matching_the_pinned_release_is_kept(self) -> None:
+        path = self.cached()
+        self.assertFalse(self.needs_fetch(path, self.pins(BLOB_SHA256)))
+        self.assertTrue(path.exists())
+
+    def test_cache_missing_its_release_pin_is_refetched(self) -> None:
+        path = self.cached()
+        self.assertTrue(self.needs_fetch(path, self.pins(release=None)))
+        self.assertFalse(path.exists())
+
+    def test_cache_with_an_archive_pin_and_matching_binary_is_kept(self) -> None:
+        # The archive digest differs from the extracted binary digest by
+        # design; the binary pin plus the versioned archive key's presence is
+        # the cache anchor.
+        path = self.cached()
+        self.assertFalse(self.needs_fetch(path, self.pins("9" * 64)))
+        self.assertTrue(path.exists())
+
+    def test_cache_from_another_deno_snapshot_is_refetched(self) -> None:
+        path = self.cached()
+        pins = self.pins(BLOB_SHA256)
+        pins["deno_snapshot"] = {"version": "1.0.0"}
+        self.assertTrue(self.needs_fetch(path, pins))
+        self.assertFalse(path.exists())
+
+    def test_cache_without_a_deno_snapshot_is_refetched(self) -> None:
+        path = self.cached()
+        pins = self.pins(BLOB_SHA256)
+        del pins["deno_snapshot"]
+        self.assertTrue(self.needs_fetch(path, pins))
+        self.assertFalse(path.exists())
+
+    def test_cache_without_a_binary_pin_is_refetched(self) -> None:
+        path = self.cached()
+        self.assertTrue(self.needs_fetch(path, self.pins(BLOB_SHA256, binary=None)))
+        self.assertFalse(path.exists())
+
+    def test_cache_holding_other_bytes_is_refetched(self) -> None:
+        path = self.cached(b"substituted bytes")
+        self.assertTrue(self.needs_fetch(path, self.pins(BLOB_SHA256)))
+        self.assertFalse(path.exists())
+
+    def test_unsupported_platform_dies(self) -> None:
+        with self.assertRaises(SystemExit):
+            fetch_sidecars.deno_needs_fetch(
+                self.cached(), self.pins(BLOB_SHA256), self.TRIPLE, "Linux", "riscv64"
+            )
+
+    def test_windows_triple_cache_uses_its_asset_pin(self) -> None:
+        triple = "x86_64-pc-windows-msvc"
+        key = deno_pin_key("deno-x86_64-pc-windows-msvc.zip", DENO_VERSION)
+        pins = {
+            "deno_snapshot": deno_snapshot(),
+            "downloads": {key: "9" * 64},
+            "binaries": {"deno": {triple: BLOB_SHA256}},
+        }
+        path = self.tmpdir() / f"deno-{triple}.exe"
+        path.write_bytes(BLOB)
+        self.assertFalse(
+            fetch_sidecars.deno_needs_fetch(
+                path, pins, triple, "Windows", "AMD64"
+            )
+        )
+        self.assertTrue(path.exists())
+
+
+class TestDenoSnapshotAnchor(unittest.TestCase):
+    def test_repo_pins_file_matches_the_pinned_deno_snapshot(self) -> None:
+        self.assertIsNone(verify_deno_snapshot(load_pins()))
+
+    def test_missing_or_stale_snapshot_dies_with_update_instruction(self) -> None:
+        for pins in ({}, {"deno_snapshot": {"version": "1.0.0"}}):
+            with self.subTest(pins=pins):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    with self.assertRaises(SystemExit):
+                        verify_deno_snapshot(pins)
+                self.assertIn("--update-pins", err.getvalue())
+
+    def test_wellformed_snapshot_is_validated_on_load(self) -> None:
+        pins = {
+            "schema": 2,
+            "ffmpeg_snapshot": ffmpeg_snapshot(),
+            "deno_snapshot": deno_snapshot(),
+            "downloads": {},
+        }
+        path = _write_pins(json.dumps(pins))
+        self.assertEqual(load_pins(path)["deno_snapshot"], deno_snapshot())
+        bad = {
+            "schema": 2,
+            "ffmpeg_snapshot": ffmpeg_snapshot(),
+            "deno_snapshot": {"version": ""},
+            "downloads": {},
+        }
+        bad_path = _write_pins(json.dumps(bad))
+        with self.assertRaises(SystemExit):
+            load_pins(bad_path)
+
+
+class TestVerifyDenoArch(TmpDirTestCase):
+    def write(self, header: bytes) -> Path:
+        path = self.tmpdir() / "deno"
+        path.write_bytes(header)
+        return path
+
+    def test_unix_and_windows_headers_pass(self) -> None:
+        verify_deno_arch(self.write(thin_arm64_header()), "Darwin", "arm64")
+        verify_deno_arch(self.write(elf_header(0x3E)), "Linux", "x86_64")
+        verify_deno_arch(self.write(elf_header(0xB7)), "Linux", "aarch64")
+        verify_deno_arch(self.write(pe_header(0x8664)), "Windows", "AMD64")
+        verify_deno_arch(self.write(pe_header(0xAA64)), "Windows", "ARM64")
+
+    def test_wrong_arch_or_garbage_dies(self) -> None:
+        for header, system, machine in [
+            (thin_x86_64_header(), "Darwin", "arm64"),
+            (elf_header(0x3E), "Linux", "aarch64"),
+            (pe_header(0x8664), "Windows", "ARM64"),
+            (b"not a binary\n", "Linux", "x86_64"),
+        ]:
+            with self.subTest(platform=f"{system}/{machine}"):
+                with self.assertRaises(SystemExit):
+                    verify_deno_arch(self.write(header), system, machine)
+
+
+class TestFetchDeno(TmpDirTestCase):
+    def install_fake_download(
+        self, header: bytes, exe_name: str = "deno"
+    ) -> list[tuple[str, str | None]]:
+        calls: list[tuple[str, str | None]] = []
+
+        def fake_download(
+            url: str, dest: Path, pins: dict, artifact: str | None = None
+        ) -> None:
+            calls.append((url, artifact))
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as zf:
+                zf.writestr(f"deno-2.9.9/{exe_name}", header + b"\x00" * 64)
+            Path(dest).write_bytes(buf.getvalue())
+
+        original = fetch_sidecars.download_and_verify
+        fetch_sidecars.download_and_verify = fake_download
+        self.addCleanup(setattr, fetch_sidecars, "download_and_verify", original)
+        return calls
+
+    def test_downloads_extracts_and_uses_versioned_pin_key(self) -> None:
+        out = self.tmpdir() / "deno-aarch64-apple-darwin"
+        calls = self.install_fake_download(thin_arm64_header())
+        fetch_deno("Darwin", "arm64", out, DENO_VERSION, {"downloads": {}})
+        asset = "deno-aarch64-apple-darwin.zip"
+        self.assertEqual(
+            calls,
+            [
+                (
+                    deno_download_url("Darwin", "arm64", DENO_VERSION),
+                    deno_pin_key(asset, DENO_VERSION),
+                )
+            ],
+        )
+        self.assertTrue(out.read_bytes().startswith(thin_arm64_header()[:4]))
+
+    def test_windows_extracts_deno_exe(self) -> None:
+        out = self.tmpdir() / "deno-x86_64-pc-windows-msvc.exe"
+        self.install_fake_download(pe_header(0x8664), exe_name="deno.exe")
+        fetch_deno("Windows", "x86_64", out, DENO_VERSION, {"downloads": {}})
+        self.assertTrue(out.read_bytes().startswith(b"MZ"))
+
+    def test_wrong_arch_payload_is_removed(self) -> None:
+        out = self.tmpdir() / "deno-aarch64-apple-darwin"
+        self.install_fake_download(thin_x86_64_header())
+        with self.assertRaises(SystemExit):
+            fetch_deno("Darwin", "arm64", out, DENO_VERSION, {"downloads": {}})
+        self.assertFalse(out.exists())
+
+
+class TestRecordDenoPins(unittest.TestCase):
+    def test_records_versioned_keys_and_prunes_superseded_deno_state(self) -> None:
+        old_key = "deno-aarch64-apple-darwin.zip@v1.0.0"
+        pins = {
+            "downloads": {old_key: "c" * 64, "yt-dlp_linux@2026.08.19": "d" * 64},
+            "binaries": {
+                "deno": {"aarch64-apple-darwin": "e" * 64},
+                "yt-dlp": {"x86_64-unknown-linux-gnu": "d" * 64},
+            },
+        }
+        recorder = PinsRecorder(pins, False)
+
+        def fake_sum(artifact: str, version: str = DENO_VERSION) -> str:
+            return "a" * 64
+
+        with mock.patch.object(fetch_sidecars, "deno_upstream_shasum", fake_sum):
+            fetch_sidecars.record_deno_pins(pins, recorder)
+
+        downloads = pins["downloads"]
+        expected = {
+            deno_pin_key(deno_asset_name(system, machine), DENO_VERSION)
+            for system, machine in fetch_sidecars.ALL_PLATFORMS
+        }
+        self.assertTrue(expected.issubset(downloads))
+        for key in expected:
+            self.assertEqual(downloads[key], "a" * 64)
+        self.assertNotIn(old_key, downloads)
+        self.assertIn("yt-dlp_linux@2026.08.19", downloads)
+        self.assertNotIn("deno", pins["binaries"])
+        self.assertIn("yt-dlp", pins["binaries"])
+        self.assertFalse(recorder.stale)
+
+
+class TestDenoPinCoverage(unittest.TestCase):
+    def test_all_platforms_have_deno_download_and_binary_pins(self) -> None:
+        pins = load_pins()
+        expected_keys = set()
+        for (system, machine), triple in fetch_sidecars.PLATFORM_TRIPLES.items():
+            artifact = deno_asset_name(system, machine)
+            key = deno_pin_key(artifact, DENO_VERSION)
+            expected_keys.add(key)
+            with self.subTest(platform=f"{system}/{machine}"):
+                self.assertIn(key, pins["downloads"])
+                self.assertIn(triple, pins["binaries"].get("deno", {}))
+        deno_keys = {n for n in pins["downloads"] if n.startswith("deno-")}
+        self.assertEqual(deno_keys, expected_keys, "superseded deno pin keys linger")
+        self.assertEqual(
+            set(pins["binaries"].get("deno", {})),
+            set(fetch_sidecars.PLATFORM_TRIPLES.values()),
+            "every shipped target needs a binaries.deno digest",
         )
 
 

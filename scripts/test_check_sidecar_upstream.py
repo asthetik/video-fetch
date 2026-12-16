@@ -203,26 +203,29 @@ class TestCollectFindingsNetworkLayer(unittest.TestCase):
 
     def test_all_current_lists_no_findings(self) -> None:
         yt = json.dumps({"tag_name": "2026.11.23"}).encode()
+        deno = json.dumps({"tag_name": f"v{chk.DENO_VERSION}"}).encode()
         fake, calls = self.fake_fetch(
             {
                 "yt-dlp/yt-dlp/releases/latest": yt,
+                "denoland/deno/releases/latest": deno,
                 "BtBN/FFmpeg-Builds/releases?per_page": self.btbody(BTBN_ASSETS),
                 "martin-riedl": INDEX_PAGE.encode(),
             }
         )
         with mock.patch.object(chk, "fetch_bytes", fake):
             self.assertEqual(chk.collect_findings(), [])
-        self.assertEqual(len(calls), 3)
-        # Both GitHub API calls carry the headers; the plain index page does
-        # not.
-        for url, headers in calls[:2]:
+        self.assertEqual(len(calls), 4)
+        # All three GitHub API calls carry the headers; the plain index page
+        # does not.
+        for url, headers in calls[:3]:
             self.assertIn("api.github.com", url)
             self.assertIsNotNone(headers)
             self.assertIn("Accept", headers)
-        self.assertIsNone(calls[2][1])
+        self.assertIsNone(calls[3][1])
 
     def test_every_outdated_surface_reports(self) -> None:
         yt = json.dumps({"tag_name": "2026.12.01"}).encode()
+        deno = json.dumps({"tag_name": "v9.9.9"}).encode()
         moved = [
             n.replace("n9.0.2-3-ga5923073bf", "n9.1.0-1-gdeadbeef")
             for n in BTBN_ASSETS[:4]
@@ -231,15 +234,17 @@ class TestCollectFindingsNetworkLayer(unittest.TestCase):
         fake, _ = self.fake_fetch(
             {
                 "yt-dlp/yt-dlp/releases/latest": yt,
+                "denoland/deno/releases/latest": deno,
                 "BtBN/FFmpeg-Builds/releases?per_page": self.btbody(moved),
                 "martin-riedl": newer_page.encode(),
             }
         )
         with mock.patch.object(chk, "fetch_bytes", fake):
             findings = chk.collect_findings()
-        # yt-dlp, both pinned BtbN targets (linux64 + win64), and macOS.
-        self.assertEqual(len(findings), 4, findings)
+        # yt-dlp, deno, both pinned BtbN targets (linux64 + win64), and macOS.
+        self.assertEqual(len(findings), 5, findings)
         self.assertIn("yt-dlp 2026.11.23 → 2026.12.01", findings)
+        self.assertIn(f"deno v{chk.DENO_VERSION} → v9.9.9", findings)
         self.assertEqual(
             sum(1 for f in findings if "ffmpeg (Linux/Windows)" in f),
             2,
@@ -249,12 +254,14 @@ class TestCollectFindingsNetworkLayer(unittest.TestCase):
 
     def test_github_token_rides_the_api_headers(self) -> None:
         yt = json.dumps({"tag_name": "2026.11.23"}).encode()
+        deno = json.dumps({"tag_name": f"v{chk.DENO_VERSION}"}).encode()
         seen: dict[str, dict[str, str] | None] = {}
 
         def fetch(url: str, headers: dict[str, str] | None = None) -> bytes:
             seen[url] = headers
             for key, body in {
                 "yt-dlp/yt-dlp/releases/latest": yt,
+                "denoland/deno/releases/latest": deno,
                 "BtBN/FFmpeg-Builds/releases?per_page": self.btbody(BTBN_ASSETS),
                 "martin-riedl": INDEX_PAGE.encode(),
             }.items():
