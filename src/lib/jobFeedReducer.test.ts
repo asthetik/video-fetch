@@ -7,6 +7,7 @@ import {
   applyProgressPatch,
   newlyFailedIds,
   orderFailedByRecency,
+  pruneFailureRanks,
   replaceJob,
 } from "./jobFeedReducer.ts";
 import { groupQueueTasks, partitionQueueTasks } from "./queueGroups.ts";
@@ -282,6 +283,63 @@ describe("newlyFailedIds", () => {
   });
 });
 
+describe("pruneFailureRanks", () => {
+  const TTL = 60_000;
+
+  it("records the first absence without dropping the rank, then prunes at the TTL boundary", () => {
+    const recency = new Map([["a", 1]]);
+    const absentSince = new Map<string, number>();
+    pruneFailureRanks(recency, absentSince, new Set(["b"]), 1000, TTL);
+    assert.equal(recency.get("a"), 1, "the rank must survive its first absence");
+    assert.equal(absentSince.get("a"), 1000);
+
+    pruneFailureRanks(recency, absentSince, new Set(["b"]), 30_000, TTL);
+    assert.equal(recency.get("a"), 1, "still inside the undo grace window");
+    assert.equal(absentSince.get("a"), 1000, "the first absence time must not move");
+
+    pruneFailureRanks(recency, absentSince, new Set(["b"]), 61_000, TTL);
+    assert.equal(recency.has("a"), false, "absent for the full TTL: rank pruned");
+    assert.equal(absentSince.has("a"), false);
+  });
+
+  it("does not prune one millisecond before the TTL", () => {
+    const recency = new Map([["a", 1]]);
+    const absentSince = new Map([["a", 1000]]);
+    pruneFailureRanks(recency, absentSince, new Set(), 60_999, TTL);
+    assert.equal(recency.get("a"), 1);
+    assert.equal(absentSince.get("a"), 1000);
+  });
+
+  it("clears the absence marker when the row comes back (undo) and keeps its old rank", () => {
+    const recency = new Map([
+      ["a", 1],
+      ["b", 2],
+    ]);
+    const absentSince = new Map([["a", 1000]]);
+    pruneFailureRanks(recency, absentSince, new Set(["a"]), 50_000, TTL);
+    assert.equal(absentSince.has("a"), false, "present row clears its absence marker");
+    assert.equal(recency.get("a"), 1, "the restored row keeps its old rank");
+
+    // b failed after a, so b (higher rank) stays ahead; a does not jump to the top.
+    const ordered = orderFailedByRecency(
+      [job("a", "failed"), job("b", "failed")],
+      recency,
+    );
+    assert.deepEqual(
+      ordered.map((j) => j.id),
+      ["b", "a"],
+    );
+  });
+
+  it("ignores ids with no failure rank", () => {
+    const recency = new Map<string, number>();
+    const absentSince = new Map<string, number>();
+    pruneFailureRanks(recency, absentSince, new Set(["x"]), 1000, TTL);
+    assert.equal(recency.size, 0);
+    assert.equal(absentSince.size, 0);
+  });
+});
+
 // Wiring guard: the feed hook is the only queue listener surface and must
 // listen to the two download events, reload on unknown/terminal patches, and
 // force a reload on restore so a coalesced stale snapshot cannot resurrect a
@@ -303,8 +361,8 @@ describe("useJobFeed wiring", () => {
   it("reloads on an unknown id and force-reloads on a terminal patch", () => {
     assert.match(
       hook,
-      /if \(result\.kind === "unknown"\) \{[\s\S]{0,900}?if \(patch\.status === "failed"\) \{\s*markFailed\(patch\.id\);\s*\}[\s\S]{0,80}?scheduleForcedReload\(\);\s*return;/,
-      "an unseen row's event must record failed recency and schedule the coalesced forced reload",
+      /if \(result\.kind === "unknown"\) \{[\s\S]{0,900}?if \(patch\.status === "failed"\) \{\s*markFailed\(patch\.id, false\);\s*\}[\s\S]{0,80}?scheduleForcedReload\(\);\s*return;/,
+      "an unseen row's event must record failed recency without overriding a retained undo-window rank, then schedule the coalesced forced reload",
     );
     const unknownAt = hook.indexOf('if (result.kind === "unknown")');
     const unknownBlock = hook.slice(unknownAt, hook.indexOf("return;", unknownAt));
@@ -421,8 +479,13 @@ describe("useJobFeed wiring", () => {
     );
     assert.match(
       hook,
-      /const absentSince = failureAbsentSinceRef\.current;[\s\S]{0,500}?if \(failedIds\.has\(id\)\) \{\s*absentSince\.delete\(id\);\s*continue;\s*\}[\s\S]{0,300}?if \(since === undefined\) \{\s*absentSince\.set\(id, nowMs\);\s*\} else if \(nowMs - since >= FAILURE_RECENCY_ABSENCE_TTL_MS\) \{\s*recency\.delete\(id\);\s*absentSince\.delete\(id\);/,
-      "a rank must survive the undo grace window after leaving the failed set, then prune",
+      /pruneFailureRanks\(\s*recency,\s*failureAbsentSinceRef\.current,\s*failedIds,\s*nowMs,\s*FAILURE_RECENCY_ABSENCE_TTL_MS,\s*\);/,
+      "the reload must reconcile failure ranks through the undo grace window helper",
+    );
+    assert.match(
+      hook,
+      /const markFailed = useCallback\(\(id: string, refresh = true\) => \{[\s\S]{0,240}?if \(!refresh && failureRecencyRef\.current\.has\(id\)\) \{\s*return;\s*\}/,
+      "markFailed(refresh=false) must keep a rank retained for the undo window",
     );
     assert.match(
       hook,

@@ -4,7 +4,13 @@ import { api } from "../lib/tauri";
 import { loadJobsFromStore, invalidateJobListLoader } from "../lib/jobListLoader";
 import { toErrorMessage } from "../lib/asyncAction";
 import { createListenerBag } from "../lib/listenerBag";
-import { applyProgressPatch, newlyFailedIds, orderFailedByRecency, replaceJob } from "../lib/jobFeedReducer";
+import {
+  applyProgressPatch,
+  newlyFailedIds,
+  orderFailedByRecency,
+  pruneFailureRanks,
+  replaceJob,
+} from "../lib/jobFeedReducer";
 import type { DownloadProgressPayload } from "../lib/downloadProgress";
 import type { DownloadJob } from "../types";
 
@@ -66,7 +72,13 @@ export function useJobFeed(): JobFeed {
   // regardless of which surface deleted it.
   const failureAbsentSinceRef = useRef(new Map<string, number>());
 
-  const markFailed = useCallback((id: string) => {
+  const markFailed = useCallback((id: string, refresh = true) => {
+    // refresh=false keeps a rank still held for the undo grace window: an
+    // unknown-id tick (the row is absent because it was just deleted) must
+    // not promote a deleted failure above the failures that happened later.
+    if (!refresh && failureRecencyRef.current.has(id)) {
+      return;
+    }
     failureCounterRef.current += 1;
     failureRecencyRef.current.set(id, failureCounterRef.current);
   }, []);
@@ -100,29 +112,19 @@ export function useJobFeed(): JobFeed {
       for (const id of newlyFailedIds(jobsRef.current, list).reverse()) {
         markFailed(id);
       }
-      // Prune recency entries that left the failed set, after a grace window
-      // matching the backend's undo TTL: a row deleted from either surface
-      // can be restored (undo) and must get its old rank back. Retried rows
-      // drop their rank immediately in applyPatch; rows that are present
-      // again clear their absence marker here.
+      // Reconcile failure ranks: present ids clear their absence marker and
+      // keep their rank (undo grace window); missing ids prune after 60 s.
       const nowMs = Date.now();
-      const absentSince = failureAbsentSinceRef.current;
       const failedIds = new Set(
         list.filter((job) => job.status === "failed").map((job) => job.id),
       );
-      for (const id of [...recency.keys()]) {
-        if (failedIds.has(id)) {
-          absentSince.delete(id);
-          continue;
-        }
-        const since = absentSince.get(id);
-        if (since === undefined) {
-          absentSince.set(id, nowMs);
-        } else if (nowMs - since >= FAILURE_RECENCY_ABSENCE_TTL_MS) {
-          recency.delete(id);
-          absentSince.delete(id);
-        }
-      }
+      pruneFailureRanks(
+        recency,
+        failureAbsentSinceRef.current,
+        failedIds,
+        nowMs,
+        FAILURE_RECENCY_ABSENCE_TTL_MS,
+      );
       // Keep the backend's raw order here; queueGroups sorts at render time.
       const ordered = orderFailedByRecency(list, recency);
       jobsRef.current = ordered;
@@ -220,10 +222,11 @@ export function useJobFeed(): JobFeed {
         // generation on every tick would keep dropping the very reload that
         // is about to add the row. The forced reload bumps the generation
         // itself, superseding any older in-flight response. A failed row
-        // still records its failure recency so the fresh snapshot cannot drop
-        // it down the failed slice; the reload's prune step drops it if gone.
+        // records its recency only if it has none: a deleted row's rank may
+        // still be held for the undo grace window and must not be promoted by
+        // a stray tick. The reload's prune step drops it if the row is gone.
         if (patch.status === "failed") {
-          markFailed(patch.id);
+          markFailed(patch.id, false);
         }
         scheduleForcedReload();
         return;

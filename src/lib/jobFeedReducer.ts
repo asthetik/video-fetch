@@ -130,3 +130,37 @@ export function newlyFailedIds(
     )
     .map((job) => job.id);
 }
+
+/**
+ * Reconcile the session's failure ranks with a fresh failed-id set.
+ *
+ * - A present id clears its absence marker and keeps its rank (a delete
+ *   followed by undo within the grace window therefore restores the old
+ *   最近失败 slot, regardless of which surface deleted the row).
+ * - A missing id records when it was first seen missing; once it has been
+ *   absent for at least `ttlMs` (matching the backend's undo window) its rank
+ *   and marker are dropped.
+ *
+ * Mutates both maps in place.
+ */
+export function pruneFailureRanks(
+  recency: Map<string, number>,
+  absentSince: Map<string, number>,
+  failedIds: ReadonlySet<string>,
+  nowMs: number,
+  ttlMs: number,
+): void {
+  for (const id of [...recency.keys()]) {
+    if (failedIds.has(id)) {
+      absentSince.delete(id);
+      continue;
+    }
+    const since = absentSince.get(id);
+    if (since === undefined) {
+      absentSince.set(id, nowMs);
+    } else if (nowMs - since >= ttlMs) {
+      recency.delete(id);
+      absentSince.delete(id);
+    }
+  }
+}
