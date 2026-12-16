@@ -1,14 +1,15 @@
 import { useEffect, useRef, type RefObject } from "react";
 
-/** Move focus into an open modal panel, keep Tab cycling inside it while the
- * modal is open, and restore focus to the previously focused element when the
- * modal closes. */
+/** Move focus into an open modal panel, keep Tab cycling inside it and route
+ * Escape to `onEscape` while the modal is open (only the topmost entry does),
+ * and restore focus to the previously focused element when the modal closes. */
 const FOCUSABLE_SELECTOR = [
   "a[href]",
   "button:not([disabled])",
   "input:not([disabled])",
   "select:not([disabled])",
   "textarea:not([disabled])",
+  "summary",
   "[tabindex]:not([tabindex='-1'])",
 ].join(",");
 
@@ -33,9 +34,15 @@ export function useModalFocus(
   open: boolean,
   panelRef: RefObject<HTMLElement | null>,
   opener?: HTMLElement | null,
+  onEscape?: () => void,
 ) {
   const previousRef = useRef<HTMLElement | null>(null);
   const restoreTokenRef = useRef(0);
+  // The capture listener is installed once per open; read the latest callback
+  // through a ref so changing callbacks (busy toggles) never tear down the
+  // effect and its focus restore.
+  const onEscapeRef = useRef(onEscape);
+  onEscapeRef.current = onEscape;
 
   useEffect(() => {
     if (!open) {
@@ -75,6 +82,21 @@ export function useModalFocus(
     // the first control and Shift+Tab to the last. Both ends wrap.
     const onKeyDown = (e: KeyboardEvent) => {
       if (!isTop()) {
+        return;
+      }
+      // Escape rides on this document capture listener rather than each
+      // portal's React onKeyDown: a focused control that disables or unmounts
+      // drops focus to document.body, where the event no longer flows through
+      // the portal's React tree. Only the top modal consumes it; a callback
+      // that declines while busy still consumes so a nested dialog underneath
+      // stays open.
+      if (e.key === "Escape") {
+        const handler = onEscapeRef.current;
+        if (handler) {
+          e.preventDefault();
+          e.stopPropagation();
+          handler();
+        }
         return;
       }
       if (e.key !== "Tab") {

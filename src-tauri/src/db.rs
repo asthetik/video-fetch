@@ -862,6 +862,123 @@ mod tests {
     }
 
     #[test]
+    fn migrates_a_previous_release_schema_and_reopens_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("previous.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            // v0.4.10-shaped jobs table: every old column, neither batch_id nor platform.
+            conn.execute_batch(
+                "CREATE TABLE jobs (
+                    id TEXT PRIMARY KEY,
+                    url TEXT NOT NULL,
+                    video_id TEXT NOT NULL,
+                    page_index INTEGER NOT NULL,
+                    format_id TEXT NOT NULL,
+                    audio_format TEXT,
+                    thumbnail_url TEXT,
+                    duration_secs INTEGER,
+                    file_size INTEGER,
+                    title TEXT NOT NULL,
+                    uploader TEXT,
+                    output_template TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    progress REAL NOT NULL DEFAULT 0,
+                    error TEXT,
+                    output_path TEXT,
+                    output_path_exact BLOB,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO jobs (
+                    id, url, video_id, page_index, format_id, title, uploader,
+                    output_template, status, progress, file_size, created_at, updated_at
+                ) VALUES (
+                    'prev-1', 'https://www.bilibili.com/video/BV1prev', 'BV1prev', 1,
+                    '80', 'previous release', 'up', '%(title)s.%(ext)s', 'done', 1.0,
+                    4096, '2026-01-01 00:00:00', '2026-01-01 00:00:00'
+                );",
+            )
+            .unwrap();
+        }
+        let db = Db::open_with_outcome(&path).unwrap().0;
+        assert!(column_exists(&db.conn, "jobs", "batch_id").unwrap());
+        assert!(column_exists(&db.conn, "jobs", "platform").unwrap());
+
+        let loaded = db.get_job("prev-1").unwrap();
+        assert_eq!(loaded.platform, "bilibili");
+        assert_eq!(loaded.uploader, "up");
+        assert_eq!(loaded.file_size, Some(4096));
+        assert!(loaded.batch_id.is_none());
+        let listed = db.list_jobs().unwrap();
+        assert_eq!(listed.len(), 1, "list_jobs must read the migrated columns");
+        assert_eq!(listed[0].platform, "bilibili");
+        drop(db);
+
+        // Re-opening an already-migrated database must be a no-op.
+        let reopened = Db::open_with_outcome(&path).unwrap().0;
+        let again = reopened.get_job("prev-1").unwrap();
+        assert_eq!(again.platform, "bilibili");
+        assert_eq!(again.file_size, Some(4096));
+    }
+
+    #[test]
+    fn each_new_column_migrates_independently_from_a_partial_schema() {
+        for (present, missing) in [
+            ("batch_id TEXT", "platform"),
+            ("platform TEXT NOT NULL DEFAULT 'bilibili'", "batch_id"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("partial.db");
+            {
+                let conn = Connection::open(&path).unwrap();
+                conn.execute_batch(&format!(
+                    "CREATE TABLE jobs (
+                        id TEXT PRIMARY KEY,
+                        url TEXT NOT NULL,
+                        video_id TEXT NOT NULL,
+                        page_index INTEGER NOT NULL,
+                        format_id TEXT NOT NULL,
+                        audio_format TEXT,
+                        thumbnail_url TEXT,
+                        duration_secs INTEGER,
+                        file_size INTEGER,
+                        title TEXT NOT NULL,
+                        uploader TEXT,
+                        {present},
+                        output_template TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        progress REAL NOT NULL DEFAULT 0,
+                        error TEXT,
+                        output_path TEXT,
+                        output_path_exact BLOB,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    INSERT INTO jobs (
+                        id, url, video_id, page_index, format_id, title,
+                        output_template, status, progress, created_at, updated_at
+                    ) VALUES (
+                        'partial-1', 'https://www.bilibili.com/video/BV1partial', 'BV1partial',
+                        1, '80', 'partial', '%(title)s.%(ext)s', 'done', 1.0,
+                        '2026-01-01 00:00:00', '2026-01-01 00:00:00'
+                    );"
+                ))
+                .unwrap();
+            }
+            let db = Db::open_with_outcome(&path).unwrap().0;
+            assert!(
+                column_exists(&db.conn, "jobs", missing).unwrap(),
+                "missing {missing} must be added even when its sibling column is already present"
+            );
+            let loaded = db.get_job("partial-1").unwrap();
+            assert_eq!(loaded.platform, "bilibili");
+            assert!(loaded.batch_id.is_none());
+            assert_eq!(db.list_jobs().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
     fn open_purges_legacy_resolve_cache_keys() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");

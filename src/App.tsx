@@ -77,7 +77,14 @@ function App() {
       if (!primaryModifier || event.shiftKey || event.altKey || event.repeat) {
         return;
       }
-      if (event.key.toLowerCase() !== "n") {
+      // Latin layouts bind by the character (so the key labelled N works on
+      // Dvorak, and a different letter on physical KeyN does not misfire);
+      // non-Latin layouts report the layout's own character in key, so they
+      // fall back to the physical KeyN.
+      const matchesShortcut = /^[a-z]$/i.test(event.key)
+        ? event.key.toLowerCase() === "n"
+        : event.code === "KeyN";
+      if (!matchesShortcut) {
         return;
       }
       // A confirm/format dialog owns the keyboard while it is open: reusing

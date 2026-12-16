@@ -5,11 +5,12 @@
 :root {
   color-scheme: light;
   --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-    "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial,
-    sans-serif;
+    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC",
+    "Source Han Sans SC", "WenQuanYi Micro Hei", "Helvetica Neue", Helvetica,
+    Arial, sans-serif;
   --font-data: "SF Mono", "JetBrains Mono", "Fira Code", Consolas,
     "Liberation Mono", Menlo, Courier, "PingFang SC", "Microsoft YaHei",
-    monospace;
+    "Noto Sans CJK SC", "Source Han Sans SC", monospace;
   font-family: var(--font-ui);
   line-height: 1.6;
 
@@ -52,6 +53,7 @@
   --glass-hover: rgb(38 49 72 / 0.06);
   --check-mark: #ffffff;
   --seg-active: #ffffff;
+  --seg-active-ink: #0f1115;
   --on-accent: #ffffff;
   /* Controlled exception: white on --blue-hover (#7aaaff) is 2.3:1, so the
      hovered send arrow switches to dark ink (8.1:1). Consumed by the composer
@@ -87,6 +89,10 @@
   --thumb-coral: #f2596f;
   --thumb-green: #2f9e6e;
   --thumb-amber: #d98a2b;
+  /* No-thumbnail placeholder: pre-mixed rose tints (color-mix is unavailable
+     on the declared macOS 12.0 WebKit; these equal the former 14%/34% mixes). */
+  --thumb-empty-from: #feebf1;
+  --thumb-empty-to: #faccda;
 
   /* radii */
   --r-xs: 4px;
@@ -153,7 +159,11 @@ html[data-theme="dark"] {
   --glass-fill: rgb(255 255 255 / 0.06);
   --glass-hover: rgb(255 255 255 / 0.11);
   --check-mark: #0f1115;
-  --seg-active: #43454a;
+  /* Light pill with dark ink (like --btn-primary-bg/fg in dark): the old
+     #43454a fill was only 1.26:1 against the #353638 track, so the selected
+     segment was nearly invisible. */
+  --seg-active: #ebeef2;
+  --seg-active-ink: #0f1115;
   --on-accent: #0f1115;
   --on-blue-hover: #0f1115;
   --switch-off: #81858c;
@@ -181,6 +191,8 @@ html[data-theme="dark"] {
   --thumb-coral: #ff6b82;
   --thumb-green: #4bbe8b;
   --thumb-amber: #e3a04c;
+  --thumb-empty-from: #513e46;
+  --thumb-empty-to: #784a59;
   --elev-soft: 0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 4px 16px 0 rgba(0, 0, 0, 0.25),
     0 0 24px 0 rgba(0, 0, 0, 0.18);
   --elev-panel: 0 0 0 0.5px var(--border-l4), 0 3px 8px 0 rgba(0, 0, 0, 0.25),

@@ -17,19 +17,40 @@ const SETTINGS = join(
   "useSettingsDraft.ts",
 );
 const src = readFileSync(SETTINGS, "utf8");
+// Slice the final useEffect (the unmount cleanup, `}, []);`): a lazy regex
+// from the top of the file otherwise starts at the mountedRef cleanup and
+// spans across unrelated effects, so an early return that skips the flush
+// would still match.
+const unmountStart = src.lastIndexOf("useEffect(() => {");
+const unmountEnd = unmountStart >= 0 ? src.indexOf("\n  }, []);", unmountStart) : -1;
+const unmount =
+  unmountStart >= 0 && unmountEnd > unmountStart
+    ? src.slice(unmountStart, unmountEnd)
+    : "";
+assert.ok(unmount.includes("return () => {"), "the final effect must be the unmount cleanup");
+assert.doesNotMatch(
+  unmount,
+  /mountedRef\.current = true/,
+  "the slice must not start at an earlier effect",
+);
 
 test("the unmount flush reports a failed save instead of swallowing it", () => {
   assert.match(
-    src,
+    unmount,
     /settingsWriteTail\.then\(\(\) => api\.saveSettings\(pending\)\);\s*settingsWriteTail = flush\.catch\(\(err\) => \{[\s\S]*?toast\.error\(/,
     "the unmount flush must queue behind the write tail and toast a failure (it cannot setState)",
   );
 });
 
-test("the unmount flush is still attempted", () => {
+test("unmount still reads and flushes the pending write, with no early return before it", () => {
   assert.match(
-    src,
-    /return \(\) => \{[\s\S]*?pendingSettingsRef\.current[\s\S]*?api\.saveSettings\(pending\)/,
-    "unmount must still flush the pending settings write",
+    unmount,
+    /return \(\) => \{\s*if \(debounceTimerRef\.current !== null\) \{\s*clearTimeout\(debounceTimerRef\.current\);\s*debounceTimerRef\.current = null;\s*\}\s*const pending = pendingSettingsRef\.current;\s*if \(pending\) \{\s*pendingSettingsRef\.current = null;[\s\S]*?api\.saveSettings\(pending\)/,
+    "unmount must clear the debounce timer, then read and flush the pending settings write",
+  );
+  assert.doesNotMatch(
+    unmount,
+    /return;[\s\S]*?pendingSettingsRef\.current/,
+    "no early return may skip the pending flush",
   );
 });

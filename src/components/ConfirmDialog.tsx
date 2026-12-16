@@ -1,6 +1,6 @@
 import { useId, useRef } from "react";
 import { createPortal } from "react-dom";
-import { isTopModal, useModalFocus } from "../lib/useModalFocus";
+import { useModalFocus } from "../lib/useModalFocus";
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -29,7 +29,10 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
-  useModalFocus(open, panelRef);
+  // Escape stays consumed while busy so a nested dialog underneath stays open.
+  useModalFocus(open, panelRef, undefined, () => {
+    if (!busy) onCancel();
+  });
 
   if (!open) {
     return null;
@@ -43,13 +46,6 @@ export function ConfirmDialog({
       role="presentation"
       onClick={() => {
         if (!busy) onCancel();
-      }}
-      onKeyDown={(e) => {
-        // Consume Escape here even while busy so a nested dialog underneath stays open.
-        e.stopPropagation();
-        if (e.key === "Escape" && !busy && isTopModal(panelRef.current)) {
-          onCancel();
-        }
       }}
     >
       <div

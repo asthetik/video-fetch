@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { saveDirRowHint } from "./saveDirNotice.ts";
+import { saveDirRowHint, workspaceSaveDirLabel } from "./saveDirNotice.ts";
 
 // Review #161 minor 3: the "保存目录不可用" startup notice was a 4-second
 // toast in App.tsx. Miss it once and the whole session has no trace of why
@@ -21,6 +21,39 @@ test("saveDirRowHint is set iff the backend notice is set", () => {
   assert.ok(hint.includes("保存目录不可用"));
   assert.match(hint, /应用数据目录/);
   assert.match(hint, /未更改/);
+});
+
+test("workspaceSaveDirLabel reports the session fallback instead of the unusable path", () => {
+  assert.equal(
+    workspaceSaveDirLabel("/Volumes/Ext/Downloads", null),
+    "保存到 /Volumes/Ext/Downloads",
+  );
+  assert.equal(workspaceSaveDirLabel("", null), "使用默认下载目录");
+  assert.equal(workspaceSaveDirLabel("  ", undefined), "使用默认下载目录");
+  const fallback = workspaceSaveDirLabel(
+    "/Volumes/Ext/Downloads",
+    "保存目录不可用",
+  );
+  assert.match(fallback, /应用数据目录/);
+  assert.doesNotMatch(fallback, /Volumes\/Ext/);
+});
+
+test("the home workspace chip reads the save-dir notice alongside settings", () => {
+  const home = readFileSync(
+    join(import.meta.dirname, "..", "pages", "HomePage.tsx"),
+    "utf8",
+  );
+  assert.match(home, /workspaceSaveDirLabel\(saveDir, saveDirNotice\)/);
+  assert.match(
+    home,
+    /const \[settings, notice\] = await Promise\.all\(\[\s*api\.getSettings\(\),\s*api\.getSaveDirNotice\(\)/,
+    "the chip must read the fallback notice with settings, not assert the configured path blindly",
+  );
+  assert.match(
+    home,
+    /\}, \[active, settingsVersion\]\);/,
+    "the notice refresh must ride the same trigger as the settings re-read",
+  );
 });
 
 test("settings save-dir row renders the hint whenever the notice is set", () => {

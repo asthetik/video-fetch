@@ -44,11 +44,70 @@ test("the UI font stack is the system stack and MiSans is gone", () => {
   assert.doesNotMatch(tokens, /@font-face/, "no bundled UI webfont may remain");
   assert.doesNotMatch(tokens, /MiSans/, "MiSans was removed from the bundle");
   assert.match(tokens, /--font-ui:\s*-apple-system,\s*BlinkMacSystemFont/);
+  assert.match(
+    tokens,
+    /"Microsoft YaHei",\s*"Noto Sans CJK SC",\s*"Source Han Sans SC",\s*"WenQuanYi Micro Hei"/,
+    "Linux CJK fallbacks must follow the macOS/Windows CJK fonts now that MiSans is gone",
+  );
   assert.doesNotMatch(tokens, /--font-human:/);
   for (const sheet of [pages, components, base, shell, tokens]) {
     assert.doesNotMatch(sheet, /var\(--font-display\)/);
     assert.doesNotMatch(sheet, /Smiley Sans/);
   }
+});
+
+test("stylesheets avoid color-mix while the macOS floor is 12.0", () => {
+  // color-mix shipped in Safari 16.2; the declared minimumSystemVersion 12.0
+  // WebKit cannot parse it and silently drops the whole declaration.
+  for (const [name, sheet] of [
+    ["tokens.css", tokens],
+    ["pages.css", pages],
+    ["components.css", components],
+    ["shell.css", shell],
+    ["base.css", base],
+  ] as const) {
+    assert.doesNotMatch(
+      sheet,
+      /color-mix\(/,
+      `${name} must not use color-mix() (unsupported on macOS 12.0–12.4 WebKit)`,
+    );
+  }
+});
+
+test("window minimum size and narrow-width guards are pinned", () => {
+  const root = join(import.meta.dirname, "..", "..");
+  const baseConfig = JSON.parse(
+    readFileSync(join(root, "src-tauri", "tauri.conf.json"), "utf8"),
+  );
+  const macConfig = JSON.parse(
+    readFileSync(join(root, "src-tauri", "tauri.macos.conf.json"), "utf8"),
+  );
+  for (const [name, win] of [
+    ["base", baseConfig.app.windows[0]],
+    ["macos", macConfig.app.windows[0]],
+  ] as const) {
+    assert.equal(win.minWidth, 720, `${name} window must not shrink below the layout floor`);
+    assert.equal(win.minHeight, 520, `${name} window must not shrink below the layout floor`);
+  }
+  const workspace = /^\.workspace \{([^}]*)\}/m.exec(shell)?.[1] ?? "";
+  assert.match(workspace, /min-width:\s*0;/, "a long save-dir path must be allowed to shrink");
+  assert.match(workspace, /max-width:\s*100%;/, "the chip must stay inside its row");
+  const workspaceSpan = /^\.workspace > span \{([^}]*)\}/m.exec(shell)?.[1] ?? "";
+  assert.match(workspaceSpan, /min-width:\s*0;/, "the label must ellipsize instead of overflowing");
+  const logoRow = /^\.logo-row \{([^}]*)\}/m.exec(shell)?.[1] ?? "";
+  assert.match(
+    logoRow,
+    /margin:\s*0 -8px;/,
+    "the brand row must bleed over the inner padding so the macOS drag band spans the full sidebar width",
+  );
+  const railLogo = /^\.sidebar-inner\.rail \.logo-row \{([^}]*)\}/m.exec(shell)?.[1] ?? "";
+  assert.match(railLogo, /margin:\s*0 -10px;/, "the rail brand row must bleed over its padding too");
+  const mainTsx = read("main.tsx");
+  assert.match(
+    mainTsx,
+    /import "@fontsource\/jetbrains-mono\/600\.css";/,
+    "data-font rules request weight 600; the face must be bundled instead of synthesized",
+  );
 });
 
 test("both palettes define the core semantic tokens", () => {

@@ -32,7 +32,7 @@ export function BatchFormatDialog({ open, count, onCancel, onSubmit }: BatchForm
   const [confirmOpen, setConfirmOpen] = useState(false);
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
-  useModalFocus(open, panelRef);
+  useModalFocus(open, panelRef, undefined, onCancel);
 
   useEffect(() => {
     if (open) {
@@ -60,16 +60,7 @@ export function BatchFormatDialog({ open, count, onCancel, onSubmit }: BatchForm
   return (
     <>
       {open && createPortal(
-        <div
-          className="modal-backdrop"
-          onClick={onCancel}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.stopPropagation();
-              onCancel();
-            }
-          }}
-        >
+        <div className="modal-backdrop" onClick={onCancel}>
           <div
             className="modal batch-modal"
             role="dialog"

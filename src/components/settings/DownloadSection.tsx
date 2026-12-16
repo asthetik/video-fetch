@@ -118,7 +118,7 @@ export function DownloadSection({ active, draft }: DownloadSectionProps) {
                   max={CONCURRENCY_MAX}
                   step={1}
                   value={settings.concurrency}
-                  aria-label="并发下载数"
+                  aria-label="同时下载数"
                   onChange={(e) =>
                     patch({ concurrency: Number(e.target.value) }, { debounce: true })
                   }

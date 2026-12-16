@@ -93,7 +93,11 @@ html[data-theme="dark"] .sidebar {
 .logo-row {
   flex: none;
   height: 56px;
-  padding: 8px 2px 8px 8px;
+  /* Bleed over .sidebar-inner's 8px inline padding so the macOS deep drag
+     region covers the full sidebar width; the padding compensates so the
+     brand and toggle keep their original x positions. */
+  margin: 0 -8px;
+  padding: 8px 10px 8px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -344,6 +348,9 @@ html.is-macos.is-fullscreen .app > .main {
 }
 
 .sidebar-inner.rail .logo-row {
+  /* Bleed over the rail's 10px inline padding so the full header band drags;
+     the centered button keeps its original centre. */
+  margin: 0 -10px;
   padding: 0;
   justify-content: center;
 }
@@ -572,6 +579,8 @@ html.is-macos.is-fullscreen .app > .main {
   align-items: center;
   gap: 4px;
   min-height: 28px;
+  min-width: 0;
+  max-width: 100%;
   padding: 0 8px;
   border: none;
   border-radius: var(--r-sm);
@@ -589,6 +598,7 @@ html.is-macos.is-fullscreen .app > .main {
 }
 
 .workspace > span {
+  min-width: 0;
   max-width: 420px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -686,7 +696,7 @@ html.is-macos.is-fullscreen .app > .main {
   transition: background-color 0.1s ease, color 0.1s ease;
 }
 
-.send-btn:hover {
+.send-btn:hover:not(:disabled) {
   background: var(--blue-hover);
   color: var(--on-blue-hover);
 }
@@ -694,6 +704,12 @@ html.is-macos.is-fullscreen .app > .main {
 .send-btn:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+/* Loading disables the button as a mechanic, not as a dimmed control: the
+   pending dot is the only in-flight feedback while the card refreshes. */
+.send-btn.loading:disabled {
+  opacity: 1;
 }
 
 .send-btn svg {

@@ -254,7 +254,7 @@
   transition: background-color var(--micro-ms) ease, color var(--micro-ms) ease;
 }
 
-.segment-item:hover:not(:disabled) {
+.segment-item:hover:not(:disabled):not(.on) {
   color: var(--ink);
 }
 
@@ -265,7 +265,7 @@
 
 .segment-item.on {
   background: var(--seg-active);
-  color: var(--ink);
+  color: var(--seg-active-ink);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
 }
 

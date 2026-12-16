@@ -15,6 +15,8 @@ function job(partial: Partial<DownloadJob>): DownloadJob {
     output_template: "t",
     status: "done",
     progress: 1,
+    batch_id: null,
+    platform: "bilibili",
     ...partial,
   };
 }

@@ -125,8 +125,8 @@ test("the settings modal portals to document.body and gates itself on its open s
   );
   assert.match(
     settingsModal,
-    /if \(e\.key === "Escape" && isTopModal\(panelRef\.current\)\)/,
-    "Escape must close the settings modal only while it is the top modal",
+    /useModalFocus\(true, panelRef, opener, onClose\);/,
+    "Escape must close the settings modal only while it is the top modal (delegated to the shared capture listener)",
   );
 });
 

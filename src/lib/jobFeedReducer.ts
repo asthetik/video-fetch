@@ -70,3 +70,97 @@ export function replaceJob(
 ): DownloadJob[] {
   return placeJob(jobs, job);
 }
+
+/**
+ * Re-assert the session's failure recency after a fresh list_jobs snapshot.
+ * list_jobs orders rows by created_at DESC, so a job that failed just now but
+ * was created earlier would drop back down (or out of the 3-row failed slice)
+ * once the terminal forced reload lands, undoing placeJob's hoist. Rows known
+ * to have failed this session come first, newest failure first; every other
+ * row keeps the backend order in its original slot.
+ */
+export function orderFailedByRecency(
+  jobs: DownloadJob[],
+  recency: ReadonlyMap<string, number>,
+): DownloadJob[] {
+  if (recency.size === 0) {
+    return jobs;
+  }
+  const failed = jobs.filter((job) => job.status === "failed");
+  if (failed.length === 0) {
+    return jobs;
+  }
+  const known = failed
+    .filter((job) => recency.has(job.id))
+    .sort((a, b) => (recency.get(b.id) ?? 0) - (recency.get(a.id) ?? 0));
+  if (known.length === 0) {
+    return jobs;
+  }
+  const ordered = [
+    ...known,
+    ...failed.filter((job) => !recency.has(job.id)),
+  ];
+  let index = 0;
+  return jobs.map((job) =>
+    job.status === "failed" ? ordered[index++] : job,
+  );
+}
+
+/**
+ * Ids that were non-failed in the previous snapshot and are failed in the
+ * fresh one (backend list order). A reload can be the first place a failure
+ * becomes visible when the progress event lands after it, so the hook records
+ * failure recency for these transitions too. Rows absent from the previous
+ * snapshot (initial load, newly enqueued) are excluded so a first page of
+ * legacy failures never gets marked as freshly failed in reverse order.
+ */
+export function newlyFailedIds(
+  previous: DownloadJob[],
+  fresh: DownloadJob[],
+): string[] {
+  const previousStatus = new Map(
+    previous.map((job) => [job.id, job.status]),
+  );
+  return fresh
+    .filter(
+      (job) =>
+        job.status === "failed" &&
+        previousStatus.has(job.id) &&
+        previousStatus.get(job.id) !== "failed",
+    )
+    .map((job) => job.id);
+}
+
+/**
+ * Reconcile the session's failure ranks with a fresh failed-id set.
+ *
+ * - A present id clears its absence marker and keeps its rank (a delete
+ *   followed by undo within the grace window therefore restores the old
+ *   最近失败 slot, regardless of which surface deleted the row).
+ * - A missing id records when it was first seen missing; once it has been
+ *   absent for at least `ttlMs` (matching the backend's undo window) its rank
+ *   and marker are dropped.
+ *
+ * Mutates both maps in place.
+ */
+export function pruneFailureRanks(
+  recency: Map<string, number>,
+  absentSince: Map<string, number>,
+  failedIds: ReadonlySet<string>,
+  nowMs: number,
+  ttlMs: number,
+): void {
+  for (const id of [...recency.keys()]) {
+    if (failedIds.has(id)) {
+      absentSince.delete(id);
+      continue;
+    }
+    const since = absentSince.get(id);
+    if (since === undefined) {
+      absentSince.set(id, nowMs);
+    } else if (nowMs - since >= ttlMs) {
+      recency.delete(id);
+      absentSince.delete(id);
+    }
+  }
+}

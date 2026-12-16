@@ -57,11 +57,6 @@ export interface QueuePartition {
   doneJobs: DownloadJob[];
 }
 
-/** Strip a trailing " · P12" suffix so a multi-P group keeps the video title. */
-export function stripPageSuffix(title: string): string {
-  return title.replace(/\s*·\s*P\d+$/, "");
-}
-
 function bestStatus(jobs: DownloadJob[]): JobStatus {
   let best: JobStatus = "done";
   let bestRank = STATUS_PRIORITY.indexOf(best);
@@ -125,9 +120,10 @@ function sumKnownBytes(
 
 function groupTitle(jobs: DownloadJob[], sameVideo: boolean): string {
   const first = jobs[0];
-  return sameVideo
-    ? stripPageSuffix(first.title)
-    : `空间批量 · ${jobs.length} 项`;
+  // The stored title is the raw video title; the " · P<n>" suffix is only a
+  // per-row display label, so it must never be stripped here (a real title
+  // ending in "· P12" stays intact).
+  return sameVideo ? first.title : `空间批量 · ${jobs.length} 项`;
 }
 
 /**

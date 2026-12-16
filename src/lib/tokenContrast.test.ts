@@ -179,6 +179,12 @@ const CHECKS: Array<[string, string, string, number]> = [
   ["danger icon on surface", "--danger", "--surface", INDICATOR_MIN],
   ["ink-3 icon on surface", "--ink-3", "--surface", INDICATOR_MIN],
   ["ink-3 auth dot on surface-2", "--ink-3", "--surface-2", INDICATOR_MIN],
+  // Custom part checkbox boundary (pages.css .check) must clear the 3:1
+  // non-text floor on its fill and on the hovered row tint.
+  ["ink-3 checkbox border on surface-2", "--ink-3", "--surface-2", INDICATOR_MIN],
+  ["ink-3 checkbox border on hover/surface-2", "--ink-3", "--hover|--surface-2", INDICATOR_MIN],
+  // Selected segment label sits on the selected fill, not on the track.
+  ["seg-active ink on seg-active", "--seg-active-ink", "--seg-active", TEXT_MIN],
 ];
 
 /**
@@ -216,12 +222,14 @@ test("the dark block defines every themed colour token explicitly", () => {
     "--hover", "--active", "--border-l1", "--border-l2", "--border-l3", "--border-l4",
     "--ink", "--ink-2", "--ink-3", "--ink-caption", "--placeholder", "--success", "--warn", "--danger",
     "--blue", "--blue-hover", "--blue-soft", "--blue-ink", "--surface", "--surface-2", "--surface-3",
-    "--modal-bg", "--glass-fill", "--glass-hover", "--check-mark", "--seg-active", "--on-accent",
+    "--modal-bg", "--glass-fill", "--glass-hover", "--check-mark", "--seg-active",
+    "--seg-active-ink", "--on-accent",
     "--on-blue-hover", "--switch-off", "--switch-thumb", "--surface-tint", "--surface-2-hover",
     "--sk-bg", "--scroll-thumb", "--mask", "--btn-primary-bg", "--btn-primary-fg", "--btn-primary-hover",
     "--danger-ink", "--danger-soft", "--danger-hover", "--danger-msg",
     "--warn-soft", "--warn-ink", "--warn-msg", "--success-soft", "--success-ink", "--hires-soft", "--hires-ink",
     "--thumb-rose", "--thumb-coral", "--thumb-green", "--thumb-amber",
+    "--thumb-empty-from", "--thumb-empty-to",
     "--elev-soft", "--elev-panel", "--elev-prominent", "--focus-ring-shadow", "--sticky-shadow",
   ];
   for (const name of themed) {
@@ -274,7 +282,9 @@ const CONSUMER_RULES: Array<[string, string, string[]]> = [
   [shellCss, ".nav-item:hover", ["background: var(--hover)"]],
   [shellCss, ".nav-item.active", ["background: var(--hover)"]],
   [shellCss, ".send-btn", ["background: var(--blue)", "color: var(--on-accent)"]],
-  [shellCss, ".send-btn:hover", ["background: var(--blue-hover)", "color: var(--on-blue-hover)"]],
+  [shellCss, ".send-btn:hover:not(:disabled)", ["background: var(--blue-hover)", "color: var(--on-blue-hover)"]],
+  // The resolving dot's CHECKS row is only honest while the disabled fade is off.
+  [shellCss, ".send-btn.loading:disabled", ["opacity: 1"]],
   [pagesCss, ".q-chip", ["background: var(--hover)", "color: var(--ink-2)"]],
   [pagesCss, ".q-chip.running", ["background: var(--blue-soft)", "color: var(--blue-ink)"]],
   [pagesCss, ".q-chip.done", ["background: var(--success-soft)", "color: var(--success-ink)"]],
@@ -287,7 +297,7 @@ const CONSUMER_RULES: Array<[string, string, string[]]> = [
   [pagesCss, ".done-label", ["color: var(--ink)"]],
   [pagesCss, ".queue-section-label", ["color: var(--ink-2)"]],
   [pagesCss, ".done-bytes", ["color: var(--ink-2)"]],
-  [pagesCss, ".check", ["background: var(--surface-2)"]],
+  [pagesCss, ".check", ["background: var(--surface-2)", "box-shadow: inset 0 0 0 1px var(--ink-3)"]],
   [pagesCss, ".check.checked", ["background: var(--ink)"]],
   [pagesCss, ".check svg", ["stroke: var(--check-mark)"]],
   [componentsCss, ".btn-primary", ["background: var(--btn-primary-bg)", "color: var(--btn-primary-fg)"]],
@@ -299,8 +309,11 @@ const CONSUMER_RULES: Array<[string, string, string[]]> = [
   [componentsCss, ".btn.btn-ghost.danger", ["color: var(--danger-ink)"]],
   [componentsCss, ".btn.btn-ghost.danger:hover:not(:disabled)", ["background: var(--danger-hover)", "color: var(--danger-ink)"]],
   [componentsCss, ".btn.btn-outline", ["background: var(--surface-2)", "color: var(--ink)"]],
-  [componentsCss, ".segment-item.on", ["background: var(--seg-active)"]],
-  [pagesCss, ".history-toolbar .segment-item.on", ["color: var(--ink)"]],
+  [componentsCss, ".segment-item.on", ["background: var(--seg-active)", "color: var(--seg-active-ink)"]],
+  [componentsCss, ".segment-item:hover:not(:disabled):not(.on)", ["color: var(--ink)"]],
+  [pagesCss, ".mcard .segment-item.on", ["color: var(--seg-active-ink)"]],
+  [pagesCss, ".history-toolbar .segment-item.on", ["color: var(--seg-active-ink)"]],
+  [pagesCss, ".preset-chip.active:focus-visible", ["outline-offset: 2px"]],
   [componentsCss, ".switch", ["background: var(--switch-off)"]],
   [componentsCss, ".switch.on", ["background: var(--blue)"]],
   [componentsCss, ".switch-knob", ["background: var(--switch-thumb)"]],
@@ -331,6 +344,26 @@ for (const [css, selector, declarations] of CONSUMER_RULES) {
     }
   });
 }
+
+test("the dark selected segment fill separates from its track", () => {
+  // The selected pill must be distinguishable from the unselected track in
+  // dark theme: light fill + dark ink (the --btn-primary pattern), >= 3:1
+  // against the track and >= 4.5:1 for its label (label is in CHECKS).
+  const fill = resolve("--seg-active", dark);
+  const track = resolve("--neutral-60", dark);
+  const value = ratio(fill, track);
+  assert.ok(
+    value >= INDICATOR_MIN,
+    `dark --seg-active on --neutral-60 is ${value.toFixed(2)}:1 (needs ${INDICATOR_MIN}:1)`,
+  );
+  // Hovering a selected segment must not repaint its label with --ink: in
+  // dark theme that puts near-white text on the light selected pill.
+  assert.doesNotMatch(
+    componentsCss,
+    /\.segment-item:hover:not\(:disabled\)\s*\{/,
+    "the hover rule must exclude the selected segment (.on) or its dark label turns invisible",
+  );
+});
 
 test("Hi-Res tag needs no dark override (tint is a themed token)", () => {
   assert.equal(
