@@ -83,7 +83,7 @@ impl VideoPlatform for BilibiliPlatform {
             return UrlKind::InvalidSpace;
         }
         let canonical = canonicalize_video_url(url);
-        if crate::platform::detect_platform(&canonical).is_some() {
+        if is_bilibili_url(&canonical) {
             UrlKind::Video
         } else {
             UrlKind::Unknown

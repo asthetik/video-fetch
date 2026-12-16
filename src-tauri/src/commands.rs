@@ -76,14 +76,21 @@ pub struct AppState {
     /// reset history; surfaces once as a startup toast.
     pub db_notice: Option<String>,
     pub ytdlp: YtDlpConfig,
-    /// B21: the resolve orchestration's platform seam. Bilibili-owned state
-    /// (wbi keys, space info cache) lives inside the implementation; the
+    /// B21: the resolve orchestration's Bilibili platform seam. Bilibili-owned
+    /// state (wbi keys, space info cache) lives inside the implementation; the
     /// generic orchestrator sees it only through the trait.
     pub platform: std::sync::Arc<crate::platform::BilibiliPlatform>,
+    /// YouTube platform seam (v1 single-video resolve path; no fast path).
+    pub youtube_platform: std::sync::Arc<crate::platform::YoutubePlatform>,
     /// Shared bilibili API client (UA + timeouts); reqwest clones are cheap.
     pub http_client: reqwest::Client,
-    /// Latest resolve request id; stale in-flight results must not emit or write cache.
+    /// Global monotonic allocator for resolve request ids (unique across
+    /// platforms; `resolveClaim.ts` compares ids globally).
+    pub resolve_seq: AtomicU64,
+    /// Latest claimed resolve request id per platform; stale in-flight results
+    /// must not emit or write cache. A Bilibili resolve never supersedes YouTube.
     pub active_resolve_id: AtomicU64,
+    pub active_youtube_resolve_id: AtomicU64,
     /// Local activity log writer (files under app_dir/logs).
     pub activity_log: crate::activity_log::ActivityLog,
     /// Window theme pinned by the UI; System follows the OS. Windows created
@@ -129,7 +136,32 @@ pub fn allocate_resolve_id(active: &AtomicU64) -> u64 {
 /// a crafted id to `resolve_url` (see `allocate_resolve_id`).
 #[tauri::command]
 pub fn next_resolve_id(state: State<'_, AppState>) -> u64 {
-    allocate_resolve_id(&state.active_resolve_id)
+    allocate_resolve_id(&state.resolve_seq)
+}
+
+/// Make a claimed/allocated request id the active one for its platform bucket.
+///
+/// Ids come from the global `seq` counter. A caller-supplied id above the
+/// highest allocated value (a forged `u64::MAX`) or older than the bucket's
+/// current id is never stored: it cannot lower or poison the bucket and its
+/// `is_resolve_current` check fails. Returns whether `request_id` is now the
+/// bucket's active id.
+fn claim_resolve_id(active: &AtomicU64, seq: &AtomicU64, request_id: u64) -> bool {
+    if request_id == 0 || request_id > seq.load(Ordering::SeqCst) {
+        return false;
+    }
+    loop {
+        let current = active.load(Ordering::SeqCst);
+        if request_id <= current {
+            return is_resolve_current(current, request_id);
+        }
+        if active
+            .compare_exchange(current, request_id, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            return true;
+        }
+    }
 }
 
 /// Event contract for `resolve_url`: once formats are known, the request must
@@ -251,6 +283,14 @@ pub struct CheckConflictArgs {
     pub title: String,
     #[serde(default)]
     pub uploader: String,
+    /// Missing on older callers (Bilibili default); YouTube callers send
+    /// `"youtube"` so same-id histories never collide across platforms.
+    #[serde(default)]
+    pub platform: Option<String>,
+    /// Authoritative canonical source URL when supplied; the backend derives
+    /// the platform from it instead of trusting the frontend's label.
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 #[tauri::command]
@@ -271,8 +311,38 @@ pub fn check_download_conflict(
         .lock()
         .map_err(|_| AppError::Message("settings lock poisoned".into()))?
         .clone();
-    let title = if args.title.is_empty() {
+    let (platform, canonical_url) = if let Some(raw_url) = args.url.as_deref() {
+        let canonical =
+            platform::require_supported(raw_url).map_err(|e| AppError::Message(e.into()))?;
+        let platform = platform::platform_for_url(&canonical)
+            .ok_or_else(|| AppError::Message("暂不支持该链接".into()))?;
+        (platform, Some(canonical))
+    } else {
+        let platform = match args.platform.as_deref() {
+            None => platform::Platform::Bilibili,
+            Some(value) => platform::Platform::parse(value)
+                .ok_or_else(|| AppError::Message(format!("不支持的平台: {value}")))?,
+        };
+        (platform, None)
+    };
+    if platform == platform::Platform::YouTube && args.page_indexes.iter().any(|&index| index != 1)
+    {
+        return Err(AppError::Message("YouTube 视频暂仅支持单页下载".into()));
+    }
+    let video_id = if platform == platform::Platform::YouTube {
+        let canonical_id = canonical_url
+            .as_deref()
+            .and_then(platform::canonical_video_id)
+            .ok_or_else(|| AppError::Message("缺少有效的 YouTube 视频链接".into()))?;
+        if !args.video_id.is_empty() && args.video_id != canonical_id {
+            return Err(AppError::Message("视频信息与链接不匹配，请重新解析".into()));
+        }
+        canonical_id
+    } else {
         args.video_id.clone()
+    };
+    let title = if args.title.is_empty() {
+        video_id.clone()
     } else {
         args.title.clone()
     };
@@ -283,10 +353,15 @@ pub fn check_download_conflict(
         None => None,
     };
     let multi_page = args.page_indexes.len() > 1;
-    let template = ensure_playlist_index_template(&settings.filename_template, multi_page);
+    let template = if platform == platform::Platform::Bilibili {
+        ensure_playlist_index_template(&settings.filename_template, multi_page)
+    } else {
+        settings.filename_template.clone()
+    };
 
     state.downloads.check_conflict(
-        &args.video_id,
+        platform.as_str(),
+        &video_id,
         &args.page_indexes,
         &args.format_id,
         audio_format.as_deref(),
@@ -465,10 +540,15 @@ fn tauri_cookie_to_app(c: &tauri::webview::Cookie<'_>) -> Cookie {
 }
 
 /// Pure URL classification, no network. Space URLs enter the list view;
-/// everything else keeps the existing resolve flow (and its errors).
+/// YouTube single-video URLs are Videos; everything else keeps the existing
+/// resolve flow (and its errors).
 #[tauri::command]
 pub fn detect_url(state: State<'_, AppState>, url: String) -> models::UrlKind {
-    state.platform.classify_url(&url)
+    if platform::platform_for_url(&url) == Some(platform::Platform::YouTube) {
+        state.youtube_platform.classify_url(&url)
+    } else {
+        state.platform.classify_url(&url)
+    }
 }
 
 /// The resolve orchestration's production event sink: the Tauri app handle.
@@ -508,22 +588,39 @@ pub async fn resolve_url(
 ) -> AppResult<VideoMeta> {
     let force = force.unwrap_or(false);
     let url = platform::require_supported(&url).map_err(|e| AppError::Message(e.into()))?;
+    let kind = platform::platform_for_url(&url)
+        .ok_or_else(|| AppError::Message("暂不支持该链接".into()))?;
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
-    // Load cookies once: the same snapshot feeds the yt-dlp fallback file and the
-    // playurl/nav Cookie header (avoids two cookie-file reads per resolve).
-    let stored_cookies = state.auth.cookies()?;
-    let cookies = state
-        .auth
-        .materialize_cookies_file_from(stored_cookies.as_deref())?;
-    let cookie_header = stored_cookies
-        .as_deref()
-        .map(cookies::cookie_header_for_bilibili)
-        .filter(|s| !s.is_empty());
+    // Cookies are a Bilibili-only capability in v1: YouTube never reads,
+    // materializes, or sends the Bilibili cookie jar.
+    let (cookies, cookie_header) = if kind == platform::Platform::Bilibili {
+        // Load cookies once: the same snapshot feeds the yt-dlp fallback file and the
+        // playurl/nav Cookie header (avoids two cookie-file reads per resolve).
+        let stored_cookies = state.auth.cookies()?;
+        let cookies = state
+            .auth
+            .materialize_cookies_file_from(stored_cookies.as_deref())?;
+        let cookie_header = stored_cookies
+            .as_deref()
+            .map(cookies::cookie_header_for_bilibili)
+            .filter(|s| !s.is_empty());
+        (cookies, cookie_header)
+    } else {
+        (None, None)
+    };
+    let platform_impl: &dyn platform::VideoPlatform = match kind {
+        platform::Platform::Bilibili => state.platform.as_ref(),
+        platform::Platform::YouTube => state.youtube_platform.as_ref(),
+    };
+    let active = match kind {
+        platform::Platform::Bilibili => &state.active_resolve_id,
+        platform::Platform::YouTube => &state.active_youtube_resolve_id,
+    };
 
     // Same builder settings as the shared client (UA + 8s timeouts), so the
     // clone is behavior-identical to the private build this used to do per
@@ -536,10 +633,12 @@ pub async fn resolve_url(
     };
     let events = TauriResolveEvents { app };
     run_resolve(ResolveTask {
-        platform: state.platform.as_ref(),
+        platform: platform_impl,
+        kind,
         events: &events,
         downloads: &state.downloads,
-        active: &state.active_resolve_id,
+        active,
+        seq: &state.resolve_seq,
         ytdlp_cfg: &state.ytdlp,
         cookies_path: cookies.as_deref(),
         ctx: &ctx,
@@ -566,9 +665,11 @@ pub async fn resolve_url(
 /// eleven-parameter function.
 struct ResolveTask<'a> {
     platform: &'a dyn platform::VideoPlatform,
+    kind: platform::Platform,
     events: &'a dyn platform::ResolveEvents,
     downloads: &'a DownloadManager,
     active: &'a AtomicU64,
+    seq: &'a AtomicU64,
     ytdlp_cfg: &'a YtDlpConfig,
     cookies_path: Option<&'a std::path::Path>,
     ctx: &'a platform::ResolveCtx<'a>,
@@ -581,9 +682,11 @@ struct ResolveTask<'a> {
 async fn run_resolve(task: ResolveTask<'_>) -> AppResult<VideoMeta> {
     let ResolveTask {
         platform,
+        kind,
         events,
         downloads,
         active,
+        seq,
         ytdlp_cfg,
         cookies_path,
         ctx,
@@ -613,14 +716,26 @@ async fn run_resolve(task: ResolveTask<'_>) -> AppResult<VideoMeta> {
         }
     }
 
-    let request_id = request_id.unwrap_or_else(|| allocate_resolve_id(active));
+    let request_id = match request_id {
+        Some(id) => {
+            // Superseded/forged ids are left in place; `is_current` below
+            // rejects them without poisoning the bucket.
+            let _ = claim_resolve_id(active, seq, id);
+            id
+        }
+        None => {
+            let id = allocate_resolve_id(seq);
+            active.store(id, Ordering::SeqCst);
+            id
+        }
+    };
 
     // A new resolve supersedes the in-flight one: kill its full yt-dlp parse
     // instead of letting the most expensive call in the app run to
     // completion for a consumer that is already gone. (The fast view/playurl
     // path is HTTP-only and cheap; the is_current guards already discard its
     // stale results.)
-    crate::ytdlp::kill_stale_resolves(downloads.child_registry()).await;
+    crate::ytdlp::kill_stale_resolves(downloads.child_registry(), Some(kind.as_str())).await;
 
     let is_current = || is_resolve_current(active.load(Ordering::SeqCst), request_id);
 
@@ -672,8 +787,14 @@ async fn run_resolve(task: ResolveTask<'_>) -> AppResult<VideoMeta> {
         }
         fast => {
             // Fallback: the existing full yt-dlp path.
-            match ytdlp::resolve_meta(downloads.child_registry(), ytdlp_cfg, &url, cookies_path)
-                .await
+            match ytdlp::resolve_meta(
+                downloads.child_registry(),
+                ytdlp_cfg,
+                &url,
+                cookies_path,
+                kind,
+            )
+            .await
             {
                 Ok(ytdlp_meta) => match fast.map(|f| f.meta) {
                     Some(partial) => platform.merge_fallback(partial, ytdlp_meta),
@@ -867,9 +988,22 @@ async fn enqueue_download_impl(state: &AppState, args: EnqueueArgs) -> AppResult
         platform::require_supported(&args.url).map_err(|e| AppError::Message(e.into()))?;
     // Derived from the canonical URL the backend validated, never from
     // frontend input, so the queue can trust the source label.
-    let platform_name = platform::detect_platform(&base_url)
-        .ok_or_else(|| AppError::Message("暂不支持该链接，当前版本仅支持 B 站".into()))?
-        .to_string();
+    let kind = platform::platform_for_url(&base_url)
+        .ok_or_else(|| AppError::Message("暂不支持该链接".into()))?;
+    let platform_name = kind.as_str().to_string();
+    if kind == platform::Platform::YouTube && args.page_indexes.iter().any(|&index| index != 1) {
+        return Err(AppError::Message("YouTube 视频暂仅支持单页下载".into()));
+    }
+    let video_id = if kind == platform::Platform::YouTube {
+        let canonical_id = platform::canonical_video_id(&base_url)
+            .ok_or_else(|| AppError::Message("请输入有效的 YouTube 视频链接".into()))?;
+        if !args.video_id.is_empty() && args.video_id != canonical_id {
+            return Err(AppError::Message("视频信息与链接不匹配，请重新解析".into()));
+        }
+        canonical_id
+    } else {
+        args.video_id.clone()
+    };
 
     let settings = state
         .settings
@@ -887,6 +1021,11 @@ async fn enqueue_download_impl(state: &AppState, args: EnqueueArgs) -> AppResult
         None if args.format_id.starts_with("bestaudio") => Some("m4a".into()),
         None => None,
     };
+    if kind == platform::Platform::YouTube && audio_format.as_deref() == Some("flac") {
+        return Err(AppError::Message(
+            "YouTube 没有 Hi-Res 无损音源，无法下载 FLAC".into(),
+        ));
+    }
     // FLAC is only real on the uncapped Hi-Res tier; a capped tier would
     // silently upsample a lossy stream into a "lossless" file.
     if audio_format.as_deref() == Some("flac")
@@ -894,16 +1033,26 @@ async fn enqueue_download_impl(state: &AppState, args: EnqueueArgs) -> AppResult
     {
         return Err(AppError::Message("FLAC 仅支持 Hi-Res 无损档位".into()));
     }
-    let multi_page = args.page_indexes.len() > 1;
-    let batch_id = batch_id_for_pages(args.page_indexes.len());
-    let template = ensure_playlist_index_template(base_template, multi_page);
+    let multi_page = kind == platform::Platform::Bilibili && args.page_indexes.len() > 1;
+    let batch_id = if multi_page {
+        batch_id_for_pages(args.page_indexes.len())
+    } else {
+        None
+    };
+    let template = if kind == platform::Platform::Bilibili {
+        ensure_playlist_index_template(base_template, multi_page)
+    } else {
+        base_template.to_string()
+    };
     let title = if args.title.is_empty() {
-        args.video_id.clone()
+        video_id.clone()
     } else {
         args.title.clone()
     };
 
-    let _ = rematerialize_cookies(state)?;
+    if kind == platform::Platform::Bilibili {
+        let _ = rematerialize_cookies(state)?;
+    }
 
     let save_as_copy = args.save_as_copy;
     let uploader = args.uploader;
@@ -919,7 +1068,7 @@ async fn enqueue_download_impl(state: &AppState, args: EnqueueArgs) -> AppResult
                 &save_dir,
                 &template,
                 &title,
-                &args.video_id,
+                &video_id,
                 &uploader,
                 page_index,
                 audio_format.as_deref(),
@@ -930,8 +1079,12 @@ async fn enqueue_download_impl(state: &AppState, args: EnqueueArgs) -> AppResult
 
         let job = DownloadJob {
             id: String::new(),
-            url: page_url(&base_url, page_index),
-            video_id: args.video_id.clone(),
+            url: if kind == platform::Platform::Bilibili {
+                page_url(&base_url, page_index)
+            } else {
+                base_url.clone()
+            },
+            video_id: video_id.clone(),
             page_index,
             format_id: args.format_id.clone(),
             audio_format: audio_format.clone(),
@@ -955,7 +1108,7 @@ async fn enqueue_download_impl(state: &AppState, args: EnqueueArgs) -> AppResult
                 .enqueue(job, save_as_copy)
                 .inspect_err(|e| {
                     warn_cmd(
-                        &format!("download: 入队失败（{} P{page_index}）", args.video_id),
+                        &format!("download: 入队失败（{} P{page_index}）", video_id),
                         e,
                     );
                 })?,
@@ -965,7 +1118,7 @@ async fn enqueue_download_impl(state: &AppState, args: EnqueueArgs) -> AppResult
         target: "core",
         "download: 入队 {}（{}，格式 {}，{} P{}）",
         crate::activity_log::clean_log_message(&title),
-        args.video_id,
+        video_id,
         args.format_id,
         page_count,
         if save_as_copy { "，另存副本" } else { "" }
@@ -1047,9 +1200,7 @@ pub(crate) fn batch_item_to_job(
     };
     let url = format!("https://www.bilibili.com/video/{}", item.bvid);
     // Space batches only ever build Bilibili video URLs.
-    let platform_name = platform::detect_platform(&url)
-        .unwrap_or("bilibili")
-        .to_string();
+    let platform_name = platform::Platform::Bilibili.as_str().to_string();
     DownloadJob {
         id: String::new(),
         url,
@@ -2288,8 +2439,11 @@ pub fn build_app_state(app: &AppHandle) -> AppResult<AppState> {
         db_notice,
         ytdlp,
         platform: std::sync::Arc::new(crate::platform::BilibiliPlatform::new()),
+        youtube_platform: std::sync::Arc::new(crate::platform::YoutubePlatform::new()),
         http_client,
         active_resolve_id: AtomicU64::new(0),
+        resolve_seq: AtomicU64::new(0),
+        active_youtube_resolve_id: AtomicU64::new(0),
         activity_log,
         window_theme: std::sync::Mutex::new(WindowTheme::System),
         openable_roots_cache: OpenableRootsCache::default(),
@@ -3025,6 +3179,46 @@ mod tests {
         assert!(is_resolve_current(active.load(Ordering::SeqCst), 6));
     }
 
+    #[test]
+    fn claimed_ids_are_global_and_platform_buckets_stay_isolated() {
+        let seq = AtomicU64::new(0);
+        let bili = AtomicU64::new(0);
+        let youtube = AtomicU64::new(0);
+
+        let first = allocate_resolve_id(&seq);
+        assert_eq!(first, 1);
+        assert!(claim_resolve_id(&bili, &seq, first));
+
+        let second = allocate_resolve_id(&seq);
+        assert_eq!(second, 2, "ids are globally unique across platforms");
+        assert!(claim_resolve_id(&youtube, &seq, second));
+
+        // Claiming YouTube did not supersede Bilibili's active id.
+        assert_eq!(bili.load(Ordering::SeqCst), 1);
+        assert_eq!(youtube.load(Ordering::SeqCst), 2);
+
+        // A forged id above the allocator is rejected without poisoning the bucket.
+        assert!(!claim_resolve_id(&bili, &seq, u64::MAX));
+        assert_eq!(bili.load(Ordering::SeqCst), 1);
+
+        // A newer Bilibili id supersedes the old one; YouTube is untouched.
+        let third = allocate_resolve_id(&seq);
+        assert!(claim_resolve_id(&bili, &seq, third));
+        assert!(!claim_resolve_id(&bili, &seq, first));
+        assert_eq!(youtube.load(Ordering::SeqCst), 2);
+        assert_eq!(bili.load(Ordering::SeqCst), third);
+    }
+
+    #[test]
+    fn claim_rejects_zero_and_older_ids_without_lowering_the_bucket() {
+        let seq = AtomicU64::new(10);
+        let active = AtomicU64::new(7);
+        assert!(!claim_resolve_id(&active, &seq, 0));
+        assert!(!claim_resolve_id(&active, &seq, 5));
+        assert_eq!(active.load(Ordering::SeqCst), 7);
+        assert!(claim_resolve_id(&active, &seq, 7));
+    }
+
     /// Event contract: a cache-write failure must end the request in a
     /// `formats_failed` emission before the Err propagates. Returning Err with
     /// no event (the pre-fix `?`) left a card already rendered from a partial
@@ -3195,8 +3389,11 @@ mod openable_roots_delete_tests {
                 deno_path: None,
             },
             platform: std::sync::Arc::new(crate::platform::BilibiliPlatform::new()),
+            youtube_platform: std::sync::Arc::new(crate::platform::YoutubePlatform::new()),
             http_client: reqwest::Client::new(),
             active_resolve_id: AtomicU64::new(0),
+            resolve_seq: AtomicU64::new(0),
+            active_youtube_resolve_id: AtomicU64::new(0),
             activity_log: crate::activity_log::ActivityLog::disabled(root.path().join("logs")),
             window_theme: Mutex::new(WindowTheme::System),
             openable_roots_cache: OpenableRootsCache::default(),
@@ -3468,6 +3665,42 @@ mod space_batch_tests {
         let rows = state.downloads.list().unwrap();
         assert_eq!(rows.len(), 1);
         assert!(rows[0].batch_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn enqueue_youtube_canonicalizes_single_video_and_sets_platform() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let mut args = enqueue_args("dQw4w9WgXcQ", vec![1]);
+        args.url = "https://youtu.be/dQw4w9WgXcQ?t=42&list=PL1".into();
+        let job = enqueue_download_impl(&state, args).await.unwrap();
+        assert_eq!(job.platform, "youtube");
+        assert_eq!(job.url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert!(job.batch_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn enqueue_youtube_rejects_multi_page_and_flac() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let mut multi = enqueue_args("dQw4w9WgXcQ", vec![1, 2]);
+        multi.url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into();
+        let err = enqueue_download_impl(&state, multi).await.unwrap_err();
+        assert!(err.to_string().contains("单页"), "got: {err}");
+
+        let mut flac = enqueue_args("dQw4w9WgXcQ", vec![1]);
+        flac.url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into();
+        flac.format_id = "bestaudio".into();
+        flac.audio_format = Some("flac".into());
+        let err = enqueue_download_impl(&state, flac).await.unwrap_err();
+        assert!(err.to_string().contains("没有 Hi-Res"), "got: {err}");
+    }
+
+    #[tokio::test]
+    async fn enqueue_youtube_rejects_mismatched_video_id() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let mut args = enqueue_args("wrongid1234", vec![1]);
+        args.url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into();
+        let err = enqueue_download_impl(&state, args).await.unwrap_err();
+        assert!(err.to_string().contains("不匹配"), "got: {err}");
     }
 
     #[tokio::test]
@@ -3852,8 +4085,11 @@ mod restart_cookie_tests {
                 deno_path: None,
             },
             platform: std::sync::Arc::new(crate::platform::BilibiliPlatform::new()),
+            youtube_platform: std::sync::Arc::new(crate::platform::YoutubePlatform::new()),
             http_client: reqwest::Client::new(),
             active_resolve_id: AtomicU64::new(0),
+            resolve_seq: AtomicU64::new(0),
+            active_youtube_resolve_id: AtomicU64::new(0),
             activity_log: crate::activity_log::ActivityLog::disabled(root.path().join("logs")),
             window_theme: Mutex::new(WindowTheme::System),
         };
@@ -4419,6 +4655,7 @@ mod resolve_orchestrator_tests {
         downloads: DownloadManager,
         events: CapturedEvents,
         active: Arc<AtomicU64>,
+        seq: Arc<AtomicU64>,
         ytdlp_cfg: YtDlpConfig,
         _root: tempfile::TempDir,
     }
@@ -4446,6 +4683,7 @@ mod resolve_orchestrator_tests {
             downloads,
             events: CapturedEvents::new(),
             active: Arc::new(AtomicU64::new(0)),
+            seq: Arc::new(AtomicU64::new(0)),
             ytdlp_cfg: YtDlpConfig {
                 yt_dlp_path: root.path().join("no-such-yt-dlp"),
                 ffmpeg_path: None,
@@ -4468,9 +4706,11 @@ mod resolve_orchestrator_tests {
         };
         run_resolve(ResolveTask {
             platform,
+            kind: platform::Platform::Bilibili,
             events: &harness.events,
             downloads: &harness.downloads,
             active: harness.active.as_ref(),
+            seq: harness.seq.as_ref(),
             ytdlp_cfg: &harness.ytdlp_cfg,
             cookies_path: None,
             ctx: &ctx,
