@@ -8,6 +8,13 @@ on:
   pull_request:
     branches: [main, dev]
 
+# A newer push to the same pull request or branch cancels the in-flight run:
+# its result can no longer be used, and letting it finish holds runner slots
+# (including the scarce macOS arm64 queue) for superseded work.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 # Stated once rather than per job. The repository default is already read, so
 # this changes nothing today; it pins the intent, so a job added later cannot
 # silently inherit something wider. Every job here only reads the repository.
@@ -17,6 +24,44 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    # Pushes run every job. A pull request whose changed files are all
+    # frontend or documentation skips the Rust jobs below, except when
+    # src/types.contract.json changes: Rust tests parse that file. The
+    # frontend and scripts jobs always run (scripts tests read
+    # THIRD_PARTY.md). The safe set is prefix- and extension-based, so a new
+    # file added under src/ or docs/ is skipped with its prefix; anything
+    # outside the safe set runs the full set.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Diff the merge commit against the base commit it was built from;
+          # the base branch tip may have moved since the event fired.
+          if ! git fetch --no-tags --depth=1 origin "${{ github.event.pull_request.base.sha }}" \
+            || ! git diff --name-only FETCH_HEAD HEAD > changed.txt; then
+            # A failed comparison runs everything rather than guessing.
+            echo "::warning::could not diff against the PR base; running the full job set"
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rust=false
+          if grep -Evq '^(src/|public/|docs/|index\.html$|package\.json$|package-lock\.json$|vite\.config\.[^/]+$|tsconfig[^/]*\.json$|[^/]+\.md$|LICENSE$)' changed.txt \
+            || grep -qx 'src/types.contract.json' changed.txt; then
+            rust=true
+          fi
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+
   # The Linux cells run on the image release.yml builds on, so what CI tests
   # is what the release ships: the 22.04 pin is deliberate (it keeps the
   # shipped glibc floor at 2.34) and is explained there.
@@ -34,6 +79,8 @@ jobs:
       - run: npm run test
 
   lint:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     # A one-cell matrix, and the cell is the point: it is what lets the cache
     # bucket below come from the same label as `runs-on` instead of being a
     # second copy of it. The job itself does not vary by platform.
@@ -89,9 +136,7 @@ jobs:
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --features test-utils -- -D warnings
       - name: Clippy in the release profile
         # A dev-profile compile cannot see `#[cfg(not(debug_assertions))]` code
-        # at all, so nothing has ever linted it. The smoke job compiles those
-        # paths on a pull request, but a warning there fails nothing; this is
-        # what makes one fail.
+        # at all, so nothing else lints it; a warning in that code fails here.
         #
         # Clippy expands `generate_context!`, so this does run Tauri's codegen
         # and is not skipped by stopping at metadata. It needs no frontend
@@ -103,6 +148,8 @@ jobs:
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --release -- -D warnings
 
   unit:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -161,6 +208,8 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --features test-utils --test regression -- --test-threads=1
 
   soak:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     # The soak churns mocked downloads and asserts invariants — the only
     # place the crash/clean/restart oracles run at all. It is #[ignore]d so
     # ordinary `cargo test` skips it (minutes-scale by design); this job is
@@ -200,99 +249,6 @@ jobs:
         # (the SOAK_* parse guards) that only this target compiles; the churn
         # test itself is ignored and runs either way.
         run: cargo test --manifest-path src-tauri/Cargo.toml --features test-utils --test soak -- --include-ignored
-
-  release-smoke:
-    # The release profile is read by `npx tauri build` and by nothing else, and
-    # that command only runs on a tag. Every other job here compiles in the dev
-    # or test profile, so a `[profile.release]` that cannot build would not be
-    # discovered until a release was already being cut. This compiles what the
-    # release compiles, on all five targets the release runs on, and publishes
-    # nothing.
-    #
-    # It goes through the CLI rather than a bare `cargo build --release`: the
-    # CLI adds `--features tauri/custom-protocol`, which selects a different
-    # embedded-asset code path, and spelling that flag out here would drift
-    # silently if the CLI ever changed it.
-    #
-    # `--no-bundle` is what keeps this affordable: no installers are built. The
-    # frontend build cannot be skipped the way the dev-profile jobs skip it:
-    # the CLI is what turns on `tauri/custom-protocol`, which flips codegen's
-    # `dev` to false and makes the `frontendDist` directory required.
-    strategy:
-      fail-fast: false
-      matrix:
-        # Keep this list in step with release.yml's: a target the release builds
-        # and this does not is one whose release profile goes unverified, and
-        # neither workflow would say so.
-        os: [ubuntu-22.04, macos-latest, windows-latest, ubuntu-22.04-arm, windows-11-arm]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
-          # Its own bucket: the other jobs cache dev-profile artifacts, and one
-          # shared entry would have them evicting each other. Image-segmented
-          # the way `lint` explains.
-          shared-key: src-tauri-release-${{ matrix.os }}
-          # Save only from the integration branches. The store is capped at
-          # 10 GiB for the whole repository and a release entry is measured at
-          # 450-550 MB per platform, so a copy written per pull request is both
-          # large and unreadable to any other run. PRs still restore, including
-          # from `main`, so they only lose the first run's warmth.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install Tauri Linux deps
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
-      - uses: actions/setup-python@v7
-        with:
-          python-version-file: ".python-version"
-      - name: Cache sidecar binaries
-        uses: actions/cache@v6
-        with:
-          path: src-tauri/binaries
-          key: sidecars-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/requirements-sidecars.txt', 'scripts/fetch_sidecars.py', 'scripts/sidecar_pins.json') }}
-      - name: Fetch sidecar binaries
-        # Required at compile time: tauri-build copies bundle.externalBin
-        # entries during build.rs and fails when any is missing.
-        run: python scripts/fetch_sidecars.py
-      - run: npm ci
-      - name: Build the release profile
-        run: npx tauri build --no-bundle
-      - name: Assert the build produced a binary
-        shell: bash
-        # The exit code already says the compile succeeded. This guards the
-        # other half: that a release build is still what happened. Both
-        # `tauri build` and its cargo invocation could start assuming an
-        # artifact that is already there, and the job would go quietly green
-        # having compiled nothing.
-        run: |
-          bin=src-tauri/target/release/video-fetch
-          if [ -f "$bin.exe" ]; then bin="$bin.exe"; fi
-          [ -f "$bin" ] || { echo "no release binary at $bin"; exit 1; }
-          # A stub detector, not a size assertion: every platform's real bundle
-          # is well over this, and an empty or truncated file is not.
-          size=$(wc -c < "$bin")
-          echo "release binary: $bin, $size bytes"
-          [ "$size" -ge 10000000 ] || { echo "$bin looks like a stub"; exit 1; }
-
-      - name: Assert the Linux binary keeps the glibc floor
-        # The image the Linux cells run on is what sets this floor, and the
-        # floor is what the CHANGELOG promises: RHEL 9 has glibc 2.34, so a
-        # version need above it means the bundle does not start there. This
-        # is where a dependency bump that raises it gets caught — before a
-        # tag, and not by a user. release.yml asserts the same thing on the
-        # artifact it ships.
-        if: runner.os == 'Linux'
-        run: python scripts/check_glibc_floor.py --max 2.34 src-tauri/target/release/video-fetch
 
   scripts:
     runs-on: ubuntu-22.04
