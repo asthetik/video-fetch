@@ -93,6 +93,12 @@ test("section switching does not flush or unmount the modal body", () => {
     "AboutSection",
   ]) {
     assert.match(modal, new RegExp(`<${section}\\b`), `${section} must render in the modal body`);
+    const id = section.replace("Section", "").toLowerCase();
+    assert.match(
+      modal,
+      new RegExp(`<${section}\\b[^>]*active=\\{section === "${id}"\\}`),
+      `${section} must be gated on its own section id`,
+    );
   }
   assert.doesNotMatch(
     modal,
@@ -134,13 +140,17 @@ test("a non-debounced patch flushes immediately and clears pending work", () => 
 });
 
 test("closing the modal flushes a pending debounced save with an error toast", () => {
+  const unmountStart = hook.lastIndexOf("useEffect(() => {");
+  const unmountEnd = hook.indexOf("\n  }, []);", unmountStart);
+  const unmount = hook.slice(unmountStart, unmountEnd > unmountStart ? unmountEnd : undefined);
+  assert.ok(unmount.includes("return () => {"), "the final effect must be the unmount cleanup");
   assert.match(
-    hook,
-    /return \(\) => \{[\s\S]*?pendingSettingsRef\.current[\s\S]*?settingsWriteTail\.then\(\(\) => api\.saveSettings\(pending\)\)/,
-    "unmount must flush the pending settings write behind queued persists",
+    unmount,
+    /return \(\) => \{[\s\S]*?const pending = pendingSettingsRef\.current;\s*if \(pending\) \{[\s\S]*?settingsWriteTail\.then\(\(\) => api\.saveSettings\(pending\)\)/,
+    "unmount must flush the pending settings write behind queued persists (inside the unmount cleanup, not an earlier effect)",
   );
   assert.match(
-    hook,
+    unmount,
     /const flush = settingsWriteTail\.then\(\(\) => api\.saveSettings\(pending\)\);\s*settingsWriteTail = flush\.catch\(\(err\) => \{[\s\S]*?toast\.error\(/,
     "the flush must queue behind the tail (never race an earlier persist) and surface its failure in a toast",
   );
@@ -164,7 +174,7 @@ test("settings writes are chained and a stale load cannot overwrite a newer draf
   );
   assert.match(
     hook,
-    /await settingsWriteTail;/,
+    /await settingsWriteTail;\s*if \(seq !== loadSeqRef\.current \|\| !mountedRef\.current\) \{\s*return;\s*\}\s*const next = await toLoadState\(\(\) => api\.getSettings\(\)\);/,
     "loadSettings must wait for pending writes before reading settings",
   );
   assert.match(
@@ -172,10 +182,10 @@ test("settings writes are chained and a stale load cannot overwrite a newer draf
     /const seq = \+\+loadSeqRef\.current;/,
     "loads need a generation counter for StrictMode's double effect",
   );
-  assert.match(
-    hook,
-    /if \(seq !== loadSeqRef\.current \|\| !mountedRef\.current\) \{\s*return;\s*\}/,
-    "stale or unmounted load responses must be dropped",
+  assert.equal(
+    (hook.match(/if \(seq !== loadSeqRef\.current \|\| !mountedRef\.current\) \{\s*return;\s*\}/g) ?? []).length,
+    2,
+    "both awaits (the write tail and the IPC read) need their own stale/unmounted guard",
   );
   assert.match(
     hook,
@@ -199,7 +209,7 @@ test("opening settings passes the trigger as the explicit focus opener", () => {
     /<SettingsModal[\s\S]*?opener=\{settingsOpenerRef\.current\}/,
     "the modal must receive the opener captured at open time",
   );
-  assert.match(modal, /useModalFocus\(true, panelRef, opener\);/);
+  assert.match(modal, /useModalFocus\(true, panelRef, opener, onClose\);/);
   const sidebar = readFileSync(
     join(import.meta.dirname, "..", "components", "Sidebar.tsx"),
     "utf8",
@@ -243,6 +253,26 @@ test("changing section resets the options scroll position", () => {
   );
 });
 
+test("the concurrency slider's accessible name matches its visible label", () => {
+  const download = readFileSync(
+    join(
+      import.meta.dirname,
+      "..",
+      "components",
+      "settings",
+      "DownloadSection.tsx",
+    ),
+    "utf8",
+  );
+  assert.match(download, /<div className="set-name">同时下载数<\/div>/);
+  assert.match(
+    download,
+    /aria-label="同时下载数"/,
+    "aria-label must match the visible label word-for-word (WCAG 2.5.3)",
+  );
+  assert.doesNotMatch(download, /并发下载数/);
+});
+
 test("the Home save-dir chip refreshes when the settings modal closes", () => {
   const app = readFileSync(
     join(import.meta.dirname, "..", "App.tsx"),
@@ -258,8 +288,13 @@ test("the Home save-dir chip refreshes when the settings modal closes", () => {
   );
   assert.match(
     app,
-    /setSettingsVersion\(\(n\) => n \+ 1\);/,
-    "closing the modal must bump the settings version surfaces mirror",
+    /const closeSettings = useCallback\(\(\) => \{[\s\S]{0,300}?setSettingsModal\(\(prev\) => \(\{ \.\.\.prev, open: false \}\)\);[\s\S]{0,400}?setSettingsVersion\(\(n\) => n \+ 1\);[\s\S]{0,80}?\}, \[\]\);/,
+    "closing the modal must bump the settings version surfaces mirror, inside closeSettings itself (not at open time)",
+  );
+  assert.match(
+    app,
+    /<SettingsModal[\s\S]{0,400}?onClose=\{closeSettings\}/,
+    "closeSettings must be wired as the modal's onClose so the bump runs on every close path",
   );
   assert.match(
     app,
@@ -283,7 +318,7 @@ test("the Home save-dir chip refreshes when the settings modal closes", () => {
   );
   assert.match(
     home,
-    /await whenSettingsWritesSettled\(\);[\s\S]{0,160}?api\.getSettings\(\)/,
+    /await whenSettingsWritesSettled\(\);[\s\S]{0,400}?const \[settings, notice\] = await Promise\.all\(\[\s*api\.getSettings\(\),/,
     "the chip must wait for the modal's queued flush before reading settings",
   );
 });

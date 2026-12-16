@@ -67,6 +67,7 @@ export function DownloadQueue({
     error: loadError,
     reload,
     applyPatch,
+    removeJob,
     retry,
   } = useJobFeed();
   const [pendingDelete, setPendingDelete] = useState<DownloadJob | null>(null);
@@ -265,37 +266,58 @@ export function DownloadQueue({
     setBulkBusy(true);
     let ok = 0;
     let failed = 0;
+    let ended = 0;
     try {
       for (const job of groupTargets(group, op)) {
         try {
-          let changed = true;
+          let outcome: "ok" | "failed" | "ended" = "ok";
           switch (op) {
             case "pause": {
               const updated = await api.pauseJob(job.id);
               applyPatch(updated);
               // A job that finished before the pause landed comes back
-              // unchanged: not a pause, so do not count it as a success.
-              changed = updated.status === "paused";
+              // unchanged: there is nothing to pause, and nothing failed.
+              if (updated.status === "done" || updated.status === "failed") {
+                outcome = "ended";
+              } else if (updated.status !== "paused") {
+                outcome = "failed";
+              }
               break;
             }
             case "resume": {
               const updated = await api.resumeJob(job.id);
               applyPatch(updated);
-              changed = updated.status === "pending" || updated.status === "running";
+              outcome =
+                updated.status === "pending" || updated.status === "running"
+                  ? "ok"
+                  : "failed";
               break;
             }
             case "cancel": {
               const updated = await api.cancelJob(job.id);
               applyPatch(updated);
-              changed = updated.status === "failed";
+              // cancel_job returns the row unchanged once it already reached
+              // Done; that is not a cancel failure either.
+              if (updated.status === "failed") {
+                outcome = "ok";
+              } else if (updated.status === "done") {
+                outcome = "ended";
+              } else {
+                outcome = "failed";
+              }
               break;
             }
             case "delete":
               await api.deleteJob(job.id, false);
+              // Drop the row at once so the list never keeps actionable
+              // controls for a record the backend already removed.
+              removeJob(job.id);
               break;
           }
-          if (changed) {
+          if (outcome === "ok") {
             ok += 1;
+          } else if (outcome === "ended") {
+            ended += 1;
           } else {
             failed += 1;
           }
@@ -308,7 +330,12 @@ export function DownloadQueue({
           );
         }
       }
-      const summary = `成功 ${ok} 项，失败 ${failed} 项`;
+      const parts = [`成功 ${ok} 项`];
+      if (ended > 0) {
+        parts.push(`已结束 ${ended} 项`);
+      }
+      parts.push(`失败 ${failed} 项`);
+      const summary = parts.join("，");
       if (failed > 0) {
         toast.warning(summary);
       } else {
@@ -329,6 +356,9 @@ export function DownloadQueue({
 
     try {
       await api.deleteJob(job.id, choice === "record_and_file");
+      // Remove the row locally right away: a failed or slow follow-up reload
+      // must not leave a phantom, still-actionable row for a deleted record.
+      removeJob(job.id);
       if (choice === "record" && !isActiveStatus(job.status)) {
         // Only a record-only delete of a terminal row is undoable; the
         // backend keeps the row for the undo window (RecentDeletedJobs,

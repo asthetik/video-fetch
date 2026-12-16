@@ -93,8 +93,8 @@ test("nested dialogs share a modal stack: only the top entry traps Tab and resto
   );
   assert.match(
     src,
-    /if \(!isTop\(\)\) \{\s*return;\s*\}[\s\S]{0,120}?if \(e\.key !== "Tab"\)/,
-    "only the top modal may consume Tab; lower dialogs must ignore the event",
+    /if \(!isTop\(\)\) \{\s*return;\s*\}[\s\S]{0,900}?if \(e\.key === "Escape"\) \{[\s\S]{0,200}?e\.stopPropagation\(\);[\s\S]{0,80}?handler\(\);[\s\S]{0,200}?if \(e\.key !== "Tab"\)/,
+    "only the top modal may consume Escape or Tab; lower dialogs must ignore the event",
   );
   assert.match(
     src,
@@ -164,11 +164,34 @@ test("explicit opener capture survives the inert commit and feeds isTopModal", (
   );
 });
 
-test("Escape handlers only fire on the top modal", () => {
+test("the focusable selector includes summary controls", () => {
+  assert.match(
+    src,
+    /"summary",/,
+    "summary is natively focusable; omitting it makes a closed <details> toggle unreachable while the trap overrides Tab",
+  );
+  assert.match(
+    src,
+    /const FOCUSABLE_SELECTOR = \[[\s\S]*?summary[\s\S]*?\]\.join\(","\);/,
+    "summary must be part of the selector passed to querySelectorAll",
+  );
+});
+
+test("Escape handlers only fire on the top modal, regardless of where focus sits", () => {
   assert.match(
     src,
     /export function isTopModal\(panel: HTMLElement \| null\): boolean \{/,
-    "ConfirmDialog and SettingsModal need the shared top-of-stack guard",
+    "dialogs need the shared top-of-stack predicate",
+  );
+  assert.match(
+    src,
+    /if \(e\.key === "Escape"\) \{\s*const handler = onEscapeRef\.current;\s*if \(handler\) \{\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);\s*handler\(\);/,
+    "Escape must ride on the document capture listener so it still fires when a disabled focused control dropped focus to body",
+  );
+  assert.match(
+    src,
+    /onEscapeRef\.current = onEscape;/,
+    "the latest callback must be read through a ref so busy toggles never re-run the effect and its focus restore",
   );
   const confirm = readFileSync(
     join(import.meta.dirname, "..", "components", "ConfirmDialog.tsx"),
@@ -176,7 +199,26 @@ test("Escape handlers only fire on the top modal", () => {
   );
   assert.match(
     confirm,
-    /e\.key === "Escape" && !busy && isTopModal\(panelRef\.current\)/,
-    "a nested ConfirmDialog must cancel only when it is the top modal",
+    /useModalFocus\(open, panelRef, undefined, \(\) => \{\s*if \(!busy\) onCancel\(\);\s*\}\);/,
+    "a busy ConfirmDialog must still consume Escape without cancelling, so a nested dialog underneath stays open",
+  );
+  assert.doesNotMatch(
+    confirm,
+    /isTopModal\(/,
+    "ConfirmDialog must not keep a second, portal-bound Escape handler",
+  );
+  const settingsModal = readFileSync(
+    join(import.meta.dirname, "..", "components", "settings", "SettingsModal.tsx"),
+    "utf8",
+  );
+  assert.match(
+    settingsModal,
+    /useModalFocus\(true, panelRef, opener, onClose\);/,
+    "SettingsModal must delegate Escape to the shared capture listener",
+  );
+  assert.doesNotMatch(
+    settingsModal,
+    /e\.key === "Escape"/,
+    "SettingsModal must not keep a portal-bound Escape handler that dies when focus sits on body",
   );
 });

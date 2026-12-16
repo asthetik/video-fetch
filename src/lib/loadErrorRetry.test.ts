@@ -67,7 +67,7 @@ test("history renders a persistent load-error state with retry", () => {
 test("both load paths clear the error right where the load succeeds", () => {
   assert.match(
     feed,
-    /setJobs\(list\);\n\s+setError\(null\);/,
+    /const ordered = orderFailedByRecency\(list, recency\);\n\s+jobsRef\.current = ordered;\n\s+setJobs\(ordered\);\n\s+setError\(null\);/,
     "the queue feed must clear the error on the success path itself, not in some retry handler",
   );
   assert.match(

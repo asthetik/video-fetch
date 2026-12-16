@@ -5,7 +5,6 @@ import {
   RECENT_FAILED_LIMIT,
   groupQueueTasks,
   partitionQueueTasks,
-  stripPageSuffix,
 } from "./queueGroups.ts";
 
 function job(
@@ -36,18 +35,31 @@ function kindAndId(tasks: ReturnType<typeof groupQueueTasks>): string[] {
   return tasks.map((t) => (t.kind === "group" ? `group:${t.batchId}` : t.id));
 }
 
-describe("stripPageSuffix", () => {
-  it("removes a trailing page suffix only", () => {
-    assert.equal(stripPageSuffix("合集 · P12"), "合集");
-    assert.equal(stripPageSuffix("合集·P3"), "合集");
-    assert.equal(stripPageSuffix("合集"), "合集");
-    assert.equal(stripPageSuffix("合集 P12"), "合集 P12");
-  });
-});
-
 describe("groupQueueTasks", () => {
   it("returns an empty list for an empty input", () => {
     assert.deepEqual(groupQueueTasks([]), []);
+  });
+
+  it("keeps a stored title ending in '· P<n>' verbatim", () => {
+    const jobs = [
+      job("p1", "pending", {
+        batch_id: "b",
+        title: "某教程 · P12",
+        page_index: 1,
+      }),
+      job("p2", "pending", {
+        batch_id: "b",
+        title: "某教程 · P12",
+        page_index: 2,
+      }),
+    ];
+    const [group] = groupQueueTasks(jobs);
+    if (group.kind !== "group") return assert.fail("expected group");
+    assert.equal(
+      group.title,
+      "某教程 · P12",
+      "the raw title is stored without a page suffix; stripping would eat real title text",
+    );
   });
 
   it("keeps single jobs ungrouped and groups by batch_id", () => {
@@ -214,11 +226,17 @@ describe("groupQueueTasks", () => {
   });
 
   it("treats a legacy null/absent batch_id as a standalone row", () => {
-    const jobs = [
-      job("legacy", "done", { batch_id: null }),
-      job("missing", "done"),
-    ];
-    const tasks = groupQueueTasks(jobs);
+    const legacy = job("legacy", "done", { batch_id: null });
+    const missing = job("missing", "done");
+    // The helper always seeds batch_id: null; delete the key so this case
+    // really exercises an undefined batch_id (legacy/older wire payloads).
+    delete (missing as Partial<typeof missing>).batch_id;
+    assert.equal(
+      Object.hasOwn(missing, "batch_id"),
+      false,
+      "the absent case must actually omit the key",
+    );
+    const tasks = groupQueueTasks([legacy, missing]);
     assert.deepEqual(kindAndId(tasks), ["legacy", "missing"]);
   });
 });

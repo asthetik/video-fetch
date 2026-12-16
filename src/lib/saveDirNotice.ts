@@ -15,3 +15,18 @@ export function saveDirRowHint(notice: string | null | undefined): string | null
   if (!notice) return null;
   return `${notice}，本次下载暂存至应用数据目录，设置中的保存路径未更改`;
 }
+
+/**
+ * Label for the home page's workspace chip. While the session fallback notice
+ * is active the configured path is not where downloads land, so the chip must
+ * say so instead of asserting the unusable directory.
+ */
+export function workspaceSaveDirLabel(
+  saveDir: string,
+  notice: string | null | undefined,
+): string {
+  if (notice) {
+    return "保存目录不可用，暂存至应用数据目录";
+  }
+  return saveDir.trim() ? `保存到 ${saveDir}` : "使用默认下载目录";
+}

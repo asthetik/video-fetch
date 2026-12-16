@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import type { DownloadJob, JobStatus } from "../types";
 import {
   applyProgressPatch,
+  orderFailedByRecency,
   replaceJob,
 } from "./jobFeedReducer.ts";
 import { groupQueueTasks, partitionQueueTasks } from "./queueGroups.ts";
@@ -177,6 +178,73 @@ describe("replaceJob", () => {
   });
 });
 
+describe("orderFailedByRecency", () => {
+  it("leaves the backend order untouched when nothing failed this session", () => {
+    const jobs = [job("f1", "failed"), job("r", "running"), job("f2", "failed")];
+    const ordered = orderFailedByRecency(jobs, new Map());
+    assert.equal(ordered, jobs, "no session failures: keep the snapshot as-is");
+  });
+
+  it("re-asserts failure recency so a just-failed old row stays first after reload", () => {
+    // list_jobs orders by created_at DESC: the row created later sits first,
+    // while the long-running row that just failed sits last. The session
+    // recency map must hoist it back to the front of the failed block so the
+    // 3-row recent-failed slice cannot drop it.
+    const snapshot = [
+      job("f-created-later", "failed"),
+      job("still-running", "running"),
+      job("long-running", "failed"),
+    ];
+    const ordered = orderFailedByRecency(
+      snapshot,
+      new Map([["long-running", 1]]),
+    );
+    assert.deepEqual(
+      ordered.map((j) => j.id),
+      ["long-running", "still-running", "f-created-later"],
+    );
+    const part = partitionQueueTasks(groupQueueTasks(ordered));
+    assert.deepEqual(
+      part.failed.map((t) => t.id),
+      ["long-running", "f-created-later"],
+    );
+  });
+
+  it("orders multiple session failures newest-failure-first", () => {
+    const snapshot = [
+      job("a", "failed"),
+      job("b", "failed"),
+      job("c", "failed"),
+    ];
+    const ordered = orderFailedByRecency(
+      snapshot,
+      new Map([
+        ["a", 1],
+        ["c", 2],
+      ]),
+    );
+    assert.deepEqual(
+      ordered.map((j) => j.id),
+      ["c", "a", "b"],
+    );
+  });
+
+  it("ignores recency entries for rows that are no longer failed", () => {
+    const snapshot = [job("retried", "pending"), job("f", "failed")];
+    const ordered = orderFailedByRecency(
+      snapshot,
+      new Map([
+        ["retried", 5],
+        ["f", 1],
+      ]),
+    );
+    assert.deepEqual(
+      ordered.map((j) => j.id),
+      ["retried", "f"],
+    );
+  });
+});
+
 // Wiring guard: the feed hook is the only queue listener surface and must
 // listen to the two download events, reload on unknown/terminal patches, and
 // force a reload on restore so a coalesced stale snapshot cannot resurrect a
@@ -186,21 +254,69 @@ const hook = readFileSync(HOOK, "utf8");
 
 describe("useJobFeed wiring", () => {
   it("listens only to download://progress and download://restored", () => {
-    const events = [...hook.matchAll(/listen<[^>]*>\("([^"]+)"/g)].map((m) => m[1]);
+    const events = [...hook.matchAll(/listen(?:<[^>]*>)?\("([^"]+)"/g)].map((m) => m[1]);
     assert.deepEqual(events, ["download://progress", "download://restored"]);
+    assert.equal(
+      (hook.match(/\.then\(listeners\.track\)/g) ?? []).length,
+      events.length,
+      "every listener must be tracked by the bag",
+    );
   });
 
   it("reloads on an unknown id and force-reloads on a terminal patch", () => {
-    assert.match(hook, /if \(result\.kind === "unknown"\) \{[\s\S]{0,200}?void reload\(\);/);
     assert.match(
       hook,
-      /if \(result\.terminal\) \{[\s\S]{0,1000}?requestSeqRef\.current \+= 1;[\s\S]{0,160}?invalidateJobListLoader\(\);[\s\S]{0,400}?if \(terminalTimerRef\.current === null\) \{[\s\S]{0,120}?terminalTimerRef\.current = setTimeout\(\(\) => \{[\s\S]{0,200}?void reload\(\{ force: true \}\);/,
-      "a terminal patch must invalidate older in-flight reloads and the loader slot, then force-reload through one guarded coalescing timer",
+      /if \(result\.kind === "unknown"\) \{[\s\S]{0,240}?void reload\(\{ force: true \}\);/,
+      "an unknown id must fetch fresh instead of attaching to a possibly pre-event in-flight snapshot",
+    );
+    assert.match(
+      hook,
+      /const invalidateInFlightReload = useCallback\(\(\) => \{[\s\S]{0,120}?requestSeqRef\.current \+= 1;[\s\S]{0,80}?invalidateJobListLoader\(\);/,
+      "one helper must bump the generation and drop the loader's coalescing slot",
+    );
+    assert.match(
+      hook,
+      /const scheduleForcedReload = useCallback\(\(\) => \{[\s\S]{0,200}?if \(terminalTimerRef\.current === null\) \{[\s\S]{0,160}?terminalTimerRef\.current = setTimeout\(\(\) => \{[\s\S]{0,120}?terminalTimerRef\.current = null;[\s\S]{0,120}?void reload\(\{ force: true \}\);/,
+      "the coalescing timer must reset its ref before firing the forced reload, or it wedges after the first terminal event",
+    );
+    assert.match(
+      hook,
+      /if \(result\.terminal\) \{[\s\S]{0,900}?invalidateInFlightReload\(\);[\s\S]{0,120}?scheduleForcedReload\(\);/,
+      "a terminal patch must drop older in-flight reloads and schedule the coalesced forced reload",
     );
     assert.match(
       hook,
       /return \(\) => \{[\s\S]{0,200}?clearTimeout\(terminalTimerRef\.current\);[\s\S]{0,120}?listeners\.dispose\(\);/,
       "the coalescing timer must be cleared when the feed unmounts",
+    );
+  });
+
+  it("mutation patches invalidate in-flight reloads and schedule a forced reload", () => {
+    assert.match(
+      hook,
+      /const applyPatch = useCallback\(\(job: DownloadJob\) => \{[\s\S]{0,700}?invalidateInFlightReload\(\);[\s\S]{0,120}?const next = replaceJob\(jobsRef\.current, job\);[\s\S]{0,200}?scheduleForcedReload\(\);/,
+      "a mutation response must win over a pre-mutation in-flight snapshot and be reconciled by the trailing forced reload",
+    );
+    assert.equal(
+      (hook.match(/replaceJob\(jobsRef\.current, job\)/g) ?? []).length,
+      1,
+      "the mutation patch must still go through replaceJob once",
+    );
+  });
+
+  it("removeJob drops the row locally and invalidates in-flight reloads", () => {
+    assert.match(
+      hook,
+      /const removeJob = useCallback\(\(id: string\) => \{[\s\S]{0,200}?invalidateInFlightReload\(\);[\s\S]{0,220}?const next = jobsRef\.current\.filter\(\(job\) => job\.id !== id\);[\s\S]{0,120}?setJobs\(next\);/,
+      "a deleted row must leave the snapshot immediately and never be resurrected by an in-flight reload",
+    );
+  });
+
+  it("loads the list on mount", () => {
+    assert.match(
+      hook,
+      /useEffect\(\(\) => \{\s*void reload\(\);\s*\}, \[reload\]\);/,
+      "the feed must issue its initial non-forced load on mount",
     );
   });
 
@@ -233,6 +349,32 @@ describe("useJobFeed wiring", () => {
 
   it("stores backend raw order (no sortJobs in the feed) and exposes the contract", () => {
     assert.equal(hook.includes("sortJobs("), false, "sorting belongs to the consumer");
-    assert.match(hook, /return \{ jobs, loading, error, reload, applyPatch, retry \};/);
+    assert.match(
+      hook,
+      /return \{ jobs, loading, error, reload, applyPatch, removeJob, retry \};/,
+    );
+  });
+
+  it("re-asserts session failure recency on every reload snapshot", () => {
+    assert.match(
+      hook,
+      /const ordered = orderFailedByRecency\(list, recency\);[\s\S]{0,80}?jobsRef\.current = ordered;[\s\S]{0,80}?setJobs\(ordered\);/,
+      "a fresh list_jobs snapshot must go through the recency ordering before it lands",
+    );
+    assert.match(
+      hook,
+      /const recency = failureRecencyRef\.current;[\s\S]{0,500}?if \(!failedIds\.has\(id\)\) \{\s*recency\.delete\(id\);/,
+      "recency entries must be pruned when a row leaves the failed set",
+    );
+    assert.match(
+      hook,
+      /if \(\s*result\.terminal &&\s*patch\.status === "failed" &&\s*previous\?\.status !== "failed"\s*\) \{\s*markFailed\(patch\.id\);/,
+      "a live transition into failed must record its failure recency",
+    );
+    assert.match(
+      hook,
+      /if \(job\.status === "failed" && previous\?\.status !== "failed"\) \{\s*markFailed\(job\.id\);/,
+      "a mutation result that lands a row in failed must record its failure recency too",
+    );
   });
 });

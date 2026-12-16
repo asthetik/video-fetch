@@ -14,8 +14,13 @@ test("history rows render a labeled status badge", () => {
   assert.match(src, /className=\{`h-status \$\{statusClass\}`\}/);
   assert.match(
     src,
-    /role="img"\s+aria-label=\{STATUS_LABEL\[job\.status\]\}\s+title=\{STATUS_LABEL\[job\.status\]\}/,
+    /role="img"\s+aria-label=\{statusLabel\}\s+title=\{statusLabel\}/,
     "the status badge must keep its label for assistive tech and a tooltip for sighted users",
+  );
+  assert.match(
+    src,
+    /const statusLabel =\s*job\.status === "running"\s*\?\s*`\$\{STATUS_LABEL\[job\.status\]\} \$\{pct\}%`\s*:\s*STATUS_LABEL\[job\.status\];/,
+    "the running percentage must ride on the badge label because the visible chip is aria-hidden",
   );
   assert.match(
     src,

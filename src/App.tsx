@@ -77,7 +77,11 @@ function App() {
       if (!primaryModifier || event.shiftKey || event.altKey || event.repeat) {
         return;
       }
-      if (event.key.toLowerCase() !== "n") {
+      // Match the physical key as well as the layout character: on a
+      // non-Latin layout event.key is the layout's character while code stays
+      // KeyN, and on Dvorak the key labelled N reports key "n" with code
+      // KeyL — accepting either keeps the shortcut alive on both.
+      if (event.code !== "KeyN" && event.key.toLowerCase() !== "n") {
         return;
       }
       // A confirm/format dialog owns the keyboard while it is open: reusing

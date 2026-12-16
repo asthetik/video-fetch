@@ -8,7 +8,7 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import { isTopModal, useModalFocus } from "../../lib/useModalFocus";
+import { useModalFocus } from "../../lib/useModalFocus";
 import { AboutSection } from "./AboutSection";
 import { DownloadSection } from "./DownloadSection";
 import { LoginSection } from "./LoginSection";
@@ -93,7 +93,7 @@ function SettingsModalBody({
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const optionsRef = useRef<HTMLDivElement>(null);
-  useModalFocus(true, panelRef, opener);
+  useModalFocus(true, panelRef, opener, onClose);
   // One draft controller for the whole modal: sections are never gated on
   // separate copies, so switching tabs neither flushes nor loses edits.
   const draft = useSettingsDraft();
@@ -102,13 +102,6 @@ function SettingsModalBody({
     <div
       className="settings-overlay"
       role="presentation"
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && isTopModal(panelRef.current)) {
-          e.preventDefault();
-          e.stopPropagation();
-          onClose();
-        }
-      }}
     >
       <div
         className="settings-mask"

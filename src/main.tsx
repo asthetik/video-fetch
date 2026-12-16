@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "@fontsource/jetbrains-mono/400.css";
 import "@fontsource/jetbrains-mono/500.css";
+import "@fontsource/jetbrains-mono/600.css";
 import App from "./App";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { initActivityLog, logUi } from "./lib/activityLog";

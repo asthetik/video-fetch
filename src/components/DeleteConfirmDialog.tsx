@@ -23,7 +23,7 @@ export function DeleteConfirmDialog({
 }: DeleteConfirmDialogProps) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
-  useModalFocus(open, panelRef);
+  useModalFocus(open, panelRef, undefined, () => onChoose("cancel"));
 
   if (!open) {
     return null;
@@ -34,20 +34,13 @@ export function DeleteConfirmDialog({
   // Portal to document.body: keeps dialogs out of any transformed/filtered
   // ancestor stacking context.
   return createPortal(
+    // No Enter-to-confirm here: the dialog offers three outcomes, one of them
+    // destructive file deletion, so a default for a stray Enter would answer
+    // a three-way question the user never focused.
     <div
       className="modal-backdrop"
       role="presentation"
       onClick={() => onChoose("cancel")}
-      onKeyDown={(e) => {
-        // Same Escape contract as ConfirmDialog. No Enter-to-confirm here:
-        // the dialog offers three outcomes, one of them destructive file
-        // deletion, so a default for a stray Enter would answer a three-way
-        // question the user never focused.
-        e.stopPropagation();
-        if (e.key === "Escape") {
-          onChoose("cancel");
-        }
-      }}
     >
       <div
         className="modal"

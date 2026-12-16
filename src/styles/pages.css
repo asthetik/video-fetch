@@ -34,8 +34,8 @@
 .video-thumb-empty {
   background: linear-gradient(
     135deg,
-    color-mix(in srgb, var(--thumb-rose) 14%, var(--surface-2)) 0%,
-    color-mix(in srgb, var(--thumb-rose) 34%, var(--surface-3)) 100%
+    var(--thumb-empty-from) 0%,
+    var(--thumb-empty-to) 100%
   );
 }
 
@@ -216,7 +216,7 @@
   height: 16px;
   border-radius: var(--r-xs);
   background: var(--surface-2);
-  box-shadow: inset 0 0 0 0.5px var(--border-l4);
+  box-shadow: inset 0 0 0 1px var(--ink-3);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1115,6 +1115,12 @@
   outline-offset: -2px;
 }
 
+/* The active chip is a light pill in dark theme: an inset ring sits only
+   2.23:1 against it, so the active chip's ring moves outside the pill. */
+.preset-chip.active:focus-visible {
+  outline-offset: 2px;
+}
+
 .custom-template summary {
   cursor: pointer;
   font-size: 13px;
@@ -1183,7 +1189,7 @@
 }
 
 .mcard .segment-item.on {
-  color: var(--ink);
+  color: var(--seg-active-ink);
 }
 
 .auth-settings {
@@ -1986,7 +1992,7 @@
 }
 
 .history-toolbar .segment-item.on {
-  color: var(--ink);
+  color: var(--seg-active-ink);
 }
 
 .history-group {

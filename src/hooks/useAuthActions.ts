@@ -11,7 +11,7 @@ import {
 import type { AuthStatus as AuthStatusType } from "../types";
 
 const LOGIN_HINT =
-  "未获取到登录凭证。请完成网页登录，或到设置 → 高级导入 cookies.txt。";
+  "未获取到登录凭证。请完成网页登录，或在设置 → B 站登录 导入 cookies.txt。";
 
 /**
  * Shared auth state + actions for auth controls: initial fetch,

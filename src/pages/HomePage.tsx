@@ -16,6 +16,7 @@ import {
 } from "../lib/resolveStatus";
 import { createListenerBag } from "../lib/listenerBag";
 import { claimSurvivesDiscard } from "../lib/resolveClaim";
+import { workspaceSaveDirLabel } from "../lib/saveDirNotice";
 import { AuthChip } from "../components/AuthChip";
 import { DownloadQueue } from "../components/DownloadQueue";
 import { whenSettingsWritesSettled } from "../components/settings/useSettingsDraft";
@@ -57,6 +58,7 @@ export function HomePage({
     useState<ResolveStatus>(initialResolveStatus);
   const [authStatus, setAuthStatus] = useState<AuthStatusType>("logged_out");
   const [saveDir, setSaveDir] = useState("");
+  const [saveDirNotice, setSaveDirNotice] = useState<string | null>(null);
   const [focusToken, setFocusToken] = useState(0);
   const [pendingFocus, setPendingFocus] = useState(false);
   const lastNewDownloadRef = useRef(newDownloadSignal);
@@ -214,9 +216,15 @@ export function HomePage({
       if (cancelled) {
         return;
       }
-      const settings = await api.getSettings();
+      // The chip must not assert a configured directory that this session
+      // redirected to the app-data fallback: read the notice alongside.
+      const [settings, notice] = await Promise.all([
+        api.getSettings(),
+        api.getSaveDirNotice().catch(() => null),
+      ]);
       if (!cancelled) {
         setSaveDir(settings.save_dir ?? "");
+        setSaveDirNotice(notice ?? null);
       }
     })().catch(() => {
       // A failed read leaves the chip on "使用默认下载目录"; downloads still run.
@@ -349,7 +357,7 @@ export function HomePage({
     }
   }
 
-  const saveDirLabel = saveDir.trim() ? `保存到 ${saveDir}` : "使用默认下载目录";
+  const saveDirLabel = workspaceSaveDirLabel(saveDir, saveDirNotice);
 
   return (
     <section
@@ -365,7 +373,7 @@ export function HomePage({
             <button
               type="button"
               className="workspace"
-              title="更改保存目录"
+              title={saveDirNotice ?? "更改保存目录"}
               onClick={(e) => onOpenSettings(e.currentTarget)}
             >
               <Folder size={16} strokeWidth={1.75} aria-hidden="true" />

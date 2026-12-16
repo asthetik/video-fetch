@@ -20,6 +20,14 @@ test("the progress listener registers through the bag", () => {
     /\.then\(listeners\.track\)/,
     "registration must go through the bag",
   );
+  const tracked = (src.match(/\.then\(listeners\.track\)/g) ?? []).length;
+  const listens = (src.match(/\blisten(?:<[^>]*>)?\("/g) ?? []).length;
+  assert.equal(listens, 2, "the feed registers the progress and restored listeners");
+  assert.equal(
+    tracked,
+    listens,
+    "every listen() registration (including an untyped one) must be tracked by the bag",
+  );
   assert.match(
     src,
     /const listeners = createListenerBag\(\);/,

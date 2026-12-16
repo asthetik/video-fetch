@@ -53,6 +53,8 @@ const FOOT_NAV: {
 const IS_MAC =
   typeof navigator !== "undefined" && isMacUserAgent(navigator.userAgent);
 const SHORTCUT_LABEL = IS_MAC ? "⌘N" : "Ctrl+N";
+/** aria-keyshortcuts takes WAI-ARIA key tokens, not the displayed glyph. */
+const SHORTCUT_KEYS = IS_MAC ? "Meta+N" : "Control+N";
 
 /** Wide-content fade-out length; the rail layout swaps in at settle, halfway
  * through the 300ms sidebar slide. */
@@ -217,7 +219,7 @@ export function Sidebar({
             type="button"
             className="new-task"
             aria-label="新建下载"
-            aria-keyshortcuts="Meta+N Control+N"
+            aria-keyshortcuts={SHORTCUT_KEYS}
             title="新建下载"
             onClick={onNewDownload}
           >

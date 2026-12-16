@@ -38,7 +38,6 @@ export function QueuePanel({
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
     () => new Set(),
   );
-  const [doneExpanded, setDoneExpanded] = useState(false);
 
   function toggleGroup(groupId: string) {
     setCollapsedGroups((prev) => {
@@ -99,8 +98,6 @@ export function QueuePanel({
       {doneJobs.length > 0 && (
         <QueueDoneFooter
           doneJobs={doneJobs}
-          expanded={doneExpanded}
-          onToggle={() => setDoneExpanded((v) => !v)}
           onClear={onClearFinished}
           busy={busy}
           actions={actions}

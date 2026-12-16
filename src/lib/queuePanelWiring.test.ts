@@ -46,22 +46,32 @@ test("group actions walk children in order through the single-job APIs", () => {
   }
   assert.match(
     queue,
-    /const summary = `成功 \$\{ok\} 项，失败 \$\{failed\} 项`;/,
-    "the aggregated toast must report the exact success/failure split",
+    /const parts = \[`成功 \$\{ok\} 项`\];\s*if \(ended > 0\) \{\s*parts\.push\(`已结束 \$\{ended\} 项`\);\s*\}\s*parts\.push\(`失败 \$\{failed\} 项`\);\s*const summary = parts\.join\("，"\);/,
+    "the aggregated toast must report success, naturally-ended and failed splits",
   );
   assert.match(
     queue,
-    /changed = updated\.status === "paused";/,
-    "a pause that landed on an already-finished row is not a success",
+    /await api\.deleteJob\(job\.id, false\);\n\s+\/\/ Drop the row at once[\s\S]{0,140}?removeJob\(job\.id\);/,
+    "each successful group delete must drop the row locally, not wait for the end-of-op reload",
   );
   assert.match(
     queue,
-    /changed = updated\.status === "failed";/,
-    "a cancel that landed on an already-done row is not a success",
+    /await api\.deleteJob\(job\.id, choice === "record_and_file"\);\n\s+\/\/ Remove the row locally right away:[\s\S]{0,160}?removeJob\(job\.id\);/,
+    "applyDelete must remove the row optimistically so a failed follow-up reload cannot leave a phantom row",
   );
   assert.match(
     queue,
-    /changed = updated\.status === "pending" \|\| updated\.status === "running";/,
+    /if \(updated\.status === "done" \|\| updated\.status === "failed"\) \{\s*outcome = "ended";\s*\} else if \(updated\.status !== "paused"\) \{\s*outcome = "failed";/,
+    "a pause that landed on an already-finished row counts as ended, neither success nor failure",
+  );
+  assert.match(
+    queue,
+    /if \(updated\.status === "failed"\) \{\s*outcome = "ok";\s*\} else if \(updated\.status === "done"\) \{\s*outcome = "ended";\s*\} else \{\s*outcome = "failed";/,
+    "a cancel that landed on an already-done row counts as ended, not a failure",
+  );
+  assert.match(
+    queue,
+    /outcome =\s*updated\.status === "pending" \|\| updated\.status === "running"\s*\? "ok"\s*: "failed";/,
     "a resume must land in pending/running to count as a success",
   );
   for (const fn of ["handleCancel", "handleRetry", "handlePause", "handleResume"]) {
@@ -119,7 +129,23 @@ test("clear-finished confirms and warns that history done/failed rows are cleare
 });
 
 test("done footer is sticky, folded by default, and guarded against zero-byte copy", () => {
-  assert.match(panel, /const \[doneExpanded, setDoneExpanded\] = useState\(false\);/);
+  assert.match(
+    footer,
+    /const \[expanded, setExpanded\] = useState\(false\);/,
+    "the footer itself owns the folded default so a remount after clearing resets it",
+  );
+  assert.doesNotMatch(
+    panel,
+    /doneExpanded/,
+    "the panel must not hold the completed-list expansion: it survives the footer unmounting",
+  );
+  const doneSummary = /\.done-summary \{([\s\S]*?)\n\}/.exec(styles)?.[1] ?? "";
+  assert.match(
+    doneSummary,
+    /position: sticky;/,
+    "the completed footer must stay pinned while the expanded done list scrolls",
+  );
+  assert.match(doneSummary, /bottom: 0;/, "the sticky footer must pin to the bottom edge");
   assert.match(panel, /const \[collapsedGroups, setCollapsedGroups\] = useState<Set<string>>\(\n    \(\) => new Set\(\),\n  \);/, "active groups start expanded");
   assert.match(footer, /aria-expanded=\{expanded\}/);
   assert.match(footer, /aria-controls=\{expanded \? "queue-done-children" : undefined\}/);

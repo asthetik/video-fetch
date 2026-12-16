@@ -9,8 +9,6 @@ const DONE_RENDER_LIMIT = 100;
 
 interface QueueDoneFooterProps {
   doneJobs: DownloadJob[];
-  expanded: boolean;
-  onToggle: () => void;
   onClear: () => void;
   busy: boolean;
   actions: QueueRowActions;
@@ -22,12 +20,13 @@ interface QueueDoneFooterProps {
  */
 export function QueueDoneFooter({
   doneJobs,
-  expanded,
-  onToggle,
   onClear,
   busy,
   actions,
 }: QueueDoneFooterProps) {
+  // Local to the footer so the folded default also comes back after the
+  // footer unmounts with an empty done list and remounts on the next finish.
+  const [expanded, setExpanded] = useState(false);
   const [limit, setLimit] = useState(DONE_RENDER_LIMIT);
   const groupRef = useRef<HTMLDivElement>(null);
   const focusGroupRef = useRef(false);
@@ -93,7 +92,7 @@ export function QueueDoneFooter({
           aria-controls={expanded ? "queue-done-children" : undefined}
           aria-label={`${expanded ? "收起已完成" : "展开已完成"} ${doneJobs.length} 项`}
           title={expanded ? "收起已完成" : "展开已完成"}
-          onClick={onToggle}
+          onClick={() => setExpanded((value) => !value)}
         >
           <ChevronRight size={14} strokeWidth={2} />
         </button>

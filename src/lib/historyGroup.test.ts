@@ -31,7 +31,9 @@ function job(id: string, createdAt: string | null): DownloadJob {
     status: "done",
     progress: 1,
     created_at: createdAt,
-  } as DownloadJob;
+    batch_id: null,
+    platform: "bilibili",
+  };
 }
 
 test("groups by local date: today / yesterday / recent week", () => {

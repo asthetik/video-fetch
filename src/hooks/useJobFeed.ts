@@ -4,7 +4,7 @@ import { api } from "../lib/tauri";
 import { loadJobsFromStore, invalidateJobListLoader } from "../lib/jobListLoader";
 import { toErrorMessage } from "../lib/asyncAction";
 import { createListenerBag } from "../lib/listenerBag";
-import { applyProgressPatch, replaceJob } from "../lib/jobFeedReducer";
+import { applyProgressPatch, orderFailedByRecency, replaceJob } from "../lib/jobFeedReducer";
 import type { DownloadProgressPayload } from "../lib/downloadProgress";
 import type { DownloadJob } from "../types";
 
@@ -19,6 +19,8 @@ export interface JobFeed {
   reload: (options?: { force?: boolean }) => Promise<void>;
   /** Merge a job returned by a mutation without re-sorting the snapshot. */
   applyPatch: (job: DownloadJob) => void;
+  /** Drop a row the backend just deleted so an in-flight reload cannot resurrect it. */
+  removeJob: (id: string) => void;
   /** Manual retry: resets loading first so clicks cannot stack concurrent loads. */
   retry: () => void;
 }
@@ -42,8 +44,27 @@ export function useJobFeed(): JobFeed {
   // Generation of the newest reload: a slow non-forced response that settles
   // after a forced reload must not overwrite the fresher snapshot or error.
   const requestSeqRef = useRef(0);
-  // Trailing timer that coalesces a finishing batch's terminal reloads.
+  // Trailing timer that coalesces forced reloads (terminal patches and
+  // mutation patches) behind one fresh list_jobs call.
   const terminalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Session failure recency (job id -> monotonic failure order). A forced
+  // reload returns created_at order, which would otherwise undo the
+  // newest-failed-first placement the live patch gave the failed section.
+  const failureRecencyRef = useRef(new Map<string, number>());
+  const failureCounterRef = useRef(0);
+
+  const markFailed = useCallback((id: string) => {
+    failureCounterRef.current += 1;
+    failureRecencyRef.current.set(id, failureCounterRef.current);
+  }, []);
+
+  // Drop an in-flight reload response and the loader's coalescing slot, so a
+  // snapshot taken before the state change behind it cannot land afterwards
+  // (or be attached to by the next non-forced load).
+  const invalidateInFlightReload = useCallback(() => {
+    requestSeqRef.current += 1;
+    invalidateJobListLoader();
+  }, []);
 
   const reload = useCallback(async (options: { force?: boolean } = {}) => {
     const seq = ++requestSeqRef.current;
@@ -59,9 +80,22 @@ export function useJobFeed(): JobFeed {
       if (seq !== requestSeqRef.current) {
         return;
       }
+      // Prune recency entries that left the failed set (deleted, retried,
+      // restored), then re-assert the surviving failure order on the fresh
+      // snapshot.
+      const recency = failureRecencyRef.current;
+      const failedIds = new Set(
+        list.filter((job) => job.status === "failed").map((job) => job.id),
+      );
+      for (const id of [...recency.keys()]) {
+        if (!failedIds.has(id)) {
+          recency.delete(id);
+        }
+      }
       // Keep the backend's raw order here; queueGroups sorts at render time.
-      jobsRef.current = list;
-      setJobs(list);
+      const ordered = orderFailedByRecency(list, recency);
+      jobsRef.current = ordered;
+      setJobs(ordered);
       setError(null);
     } catch (err) {
       if (seq !== requestSeqRef.current) {
@@ -81,11 +115,43 @@ export function useJobFeed(): JobFeed {
     void reload();
   }, [reload]);
 
+  // One trailing forced reload coalesces every invalidation in a burst
+  // (terminal patches and mutation patches): it starts after the writes, so it
+  // can never join a pre-write snapshot.
+  const scheduleForcedReload = useCallback(() => {
+    if (terminalTimerRef.current === null) {
+      terminalTimerRef.current = setTimeout(() => {
+        terminalTimerRef.current = null;
+        void reload({ force: true });
+      }, TERMINAL_RELOAD_MS);
+    }
+  }, [reload]);
+
   const applyPatch = useCallback((job: DownloadJob) => {
+    const previous = jobsRef.current.find((existing) => existing.id === job.id);
+    if (job.status === "failed" && previous?.status !== "failed") {
+      markFailed(job.id);
+    }
+    // The mutation's returned row is authoritative, but a reload started
+    // before the mutation still holds a pre-mutation snapshot: drop it and
+    // schedule one trailing forced reload (also picking up persisted
+    // metadata and reconciling rows the patch does not touch).
+    invalidateInFlightReload();
     const next = replaceJob(jobsRef.current, job);
     jobsRef.current = next;
     setJobs(next);
-  }, []);
+    scheduleForcedReload();
+  }, [invalidateInFlightReload, markFailed, scheduleForcedReload]);
+
+  const removeJob = useCallback((id: string) => {
+    // An in-flight reload started before the delete carries the row: drop it
+    // so the deleted row cannot be resurrected when it lands.
+    invalidateInFlightReload();
+    failureRecencyRef.current.delete(id);
+    const next = jobsRef.current.filter((job) => job.id !== id);
+    jobsRef.current = next;
+    setJobs(next);
+  }, [invalidateInFlightReload]);
 
   const retry = useCallback(() => {
     setLoading(true);
@@ -97,15 +163,24 @@ export function useJobFeed(): JobFeed {
 
     void listen<DownloadProgressPayload>("download://progress", (event) => {
       const patch = event.payload;
+      const previous = jobsRef.current.find((job) => job.id === patch.id);
       const result = applyProgressPatch(jobsRef.current, patch);
       if (result.kind === "unknown") {
-        // A row the snapshot has never seen: fetch the full list (coalesced
-        // with any in-flight load).
-        void reload();
+        // A row the snapshot has never seen (or a terminal event whose
+        // snapshot lacks it): fetch fresh instead of coalescing into an
+        // in-flight pre-event snapshot.
+        void reload({ force: true });
         return;
       }
       jobsRef.current = result.jobs;
       setJobs(result.jobs);
+      if (
+        result.terminal &&
+        patch.status === "failed" &&
+        previous?.status !== "failed"
+      ) {
+        markFailed(patch.id);
+      }
       if (result.terminal) {
         // Terminal rows pick up persisted metadata (output_path, file_size)
         // the live event payload does not carry. Force: a reload started
@@ -116,14 +191,8 @@ export function useJobFeed(): JobFeed {
         // overwrite this patch with a pre-terminal snapshot. Also drop the
         // loader's coalescing slot so a non-forced reload started during the
         // window cannot attach to that pre-terminal request with a newer seq.
-        requestSeqRef.current += 1;
-        invalidateJobListLoader();
-        if (terminalTimerRef.current === null) {
-          terminalTimerRef.current = setTimeout(() => {
-            terminalTimerRef.current = null;
-            void reload({ force: true });
-          }, TERMINAL_RELOAD_MS);
-        }
+        invalidateInFlightReload();
+        scheduleForcedReload();
       }
     }).then(listeners.track);
 
@@ -143,5 +212,5 @@ export function useJobFeed(): JobFeed {
     };
   }, [reload]);
 
-  return { jobs, loading, error, reload, applyPatch, retry };
+  return { jobs, loading, error, reload, applyPatch, removeJob, retry };
 }

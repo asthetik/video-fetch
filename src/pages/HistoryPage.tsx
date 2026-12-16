@@ -327,6 +327,12 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
 
   function renderRow(job: DownloadJob, active: boolean) {
     const pct = Math.round(job.progress * 100);
+    // The visible active chip is aria-hidden to avoid repeating the status,
+    // so its percentage rides on the status badge's label instead.
+    const statusLabel =
+      job.status === "running"
+        ? `${STATUS_LABEL[job.status]} ${pct}%`
+        : STATUS_LABEL[job.status];
     const statusClass =
       job.status === "done"
         ? "done"
@@ -348,8 +354,8 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
         <span
           className={`h-status ${statusClass}`}
           role="img"
-          aria-label={STATUS_LABEL[job.status]}
-          title={STATUS_LABEL[job.status]}
+          aria-label={statusLabel}
+          title={statusLabel}
         >
           {statusIcon}
         </span>

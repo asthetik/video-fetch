@@ -135,3 +135,22 @@ test("Sidebar exposes aria-expanded and a focus target for both states", () => {
     "the handoff effect must react to the settle flip as well as the state toggle",
   );
 });
+
+test("the shortcut hint, aria-keyshortcuts and handler agree per platform", () => {
+  assert.match(
+    sidebar,
+    /const SHORTCUT_KEYS = IS_MAC \? "Meta\+N" : "Control\+N";/,
+    "aria-keyshortcuts must advertise only the modifier the handler accepts",
+  );
+  assert.match(sidebar, /aria-keyshortcuts=\{SHORTCUT_KEYS\}/);
+  assert.doesNotMatch(
+    sidebar,
+    /aria-keyshortcuts="Meta\+N Control\+N"/,
+    "the static double modifier contradicts App's platform-exclusive primaryModifier guard",
+  );
+  assert.match(
+    app,
+    /if \(event\.code !== "KeyN" && event\.key\.toLowerCase\(\) !== "n"\) \{\s*return;\s*\}/,
+    "the shortcut must match the physical KeyN as well as the layout's n so non-Latin layouts keep working",
+  );
+});

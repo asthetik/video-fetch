@@ -70,3 +70,38 @@ export function replaceJob(
 ): DownloadJob[] {
   return placeJob(jobs, job);
 }
+
+/**
+ * Re-assert the session's failure recency after a fresh list_jobs snapshot.
+ * list_jobs orders rows by created_at DESC, so a job that failed just now but
+ * was created earlier would drop back down (or out of the 3-row failed slice)
+ * once the terminal forced reload lands, undoing placeJob's hoist. Rows known
+ * to have failed this session come first, newest failure first; every other
+ * row keeps the backend order in its original slot.
+ */
+export function orderFailedByRecency(
+  jobs: DownloadJob[],
+  recency: ReadonlyMap<string, number>,
+): DownloadJob[] {
+  if (recency.size === 0) {
+    return jobs;
+  }
+  const failed = jobs.filter((job) => job.status === "failed");
+  if (failed.length === 0) {
+    return jobs;
+  }
+  const known = failed
+    .filter((job) => recency.has(job.id))
+    .sort((a, b) => (recency.get(b.id) ?? 0) - (recency.get(a.id) ?? 0));
+  if (known.length === 0) {
+    return jobs;
+  }
+  const ordered = [
+    ...known,
+    ...failed.filter((job) => !recency.has(job.id)),
+  ];
+  let index = 0;
+  return jobs.map((job) =>
+    job.status === "failed" ? ordered[index++] : job,
+  );
+}
