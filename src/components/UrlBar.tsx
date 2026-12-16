@@ -1,4 +1,3 @@
-import { ArrowDown } from "lucide-react";
 import { useCallback, useEffect, useRef } from "react";
 import { BiliGlyph } from "./BiliGlyph";
 import {
@@ -75,19 +74,8 @@ export function UrlBar({
     [onResolve],
   );
 
-  const scheduleResolve = useCallback(
+  const handleSkippedSchedule = useCallback(
     (nextUrl: string) => {
-      if (debounceRef.current) {
-        clearTimeout(debounceRef.current);
-      }
-      const { schedule, gate } = gateInputChange(gateRef.current, nextUrl);
-      gateRef.current = gate;
-      if (schedule) {
-        debounceRef.current = setTimeout(() => {
-          runResolve(nextUrl.trim());
-        }, 300);
-        return;
-      }
       switch (gateSkipAction(nextUrl, pendingRef.current, resultShownRef.current)) {
         case "rerun":
           // The display moved away from the remembered URL (an in-flight or
@@ -108,6 +96,24 @@ export function UrlBar({
       }
     },
     [onDiscard, runResolve],
+  );
+
+  const scheduleResolve = useCallback(
+    (nextUrl: string) => {
+      if (debounceRef.current) {
+        clearTimeout(debounceRef.current);
+      }
+      const { schedule, gate } = gateInputChange(gateRef.current, nextUrl);
+      gateRef.current = gate;
+      if (schedule) {
+        debounceRef.current = setTimeout(() => {
+          runResolve(nextUrl.trim());
+        }, 300);
+        return;
+      }
+      handleSkippedSchedule(nextUrl);
+    },
+    [handleSkippedSchedule, runResolve],
   );
 
   useEffect(() => {
@@ -169,7 +175,16 @@ export function UrlBar({
       clearTimeout(debounceRef.current);
       debounceRef.current = null;
     }
-    runResolve(trimmed);
+    // Same gate as the debounced path: Enter flushes a pending resolve now,
+    // retries after a failure, and does nothing while the remembered URL's
+    // result is already on screen (resolving again would only blank the card).
+    const { schedule, gate } = gateInputChange(gateRef.current, trimmed);
+    gateRef.current = gate;
+    if (schedule) {
+      runResolve(trimmed);
+      return;
+    }
+    handleSkippedSchedule(trimmed);
   }
 
   return (
@@ -185,6 +200,12 @@ export function UrlBar({
             placeholder="粘贴哔哩哔哩视频链接或 UP 主空间地址…"
             value={url}
             onChange={(e) => handleChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                handleSubmit();
+              }
+            }}
             onFocus={(e) => {
               if (url.trim()) {
                 e.currentTarget.select();
@@ -197,23 +218,12 @@ export function UrlBar({
             }}
           />
         </div>
-        <div className="composer-row">
-          <div className="tools" />
-          <div className="trailing">
-            <button
-              type="button"
-              className={loading ? "send-btn loading" : "send-btn"}
-              data-action="resolve"
-              aria-label={loading ? "正在解析…" : "解析链接"}
-              aria-busy={loading || undefined}
-              disabled={loading || !url.trim()}
-              onClick={handleSubmit}
-            >
-              <ArrowDown size={16} strokeWidth={2} aria-hidden="true" />
-            </button>
-          </div>
-        </div>
       </div>
+      {loading && (
+        <p className="url-hint" role="status">
+          正在解析链接…
+        </p>
+      )}
       {error && !loading && (
         <p className="url-hint error">
           {error}

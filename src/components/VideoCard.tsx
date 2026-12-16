@@ -245,6 +245,7 @@ export function VideoCard({
         <IconButton
           icon={RefreshCw}
           label="刷新"
+          busy={refreshing}
           disabled={refreshing || downloading}
           onClick={handleRefresh}
         />

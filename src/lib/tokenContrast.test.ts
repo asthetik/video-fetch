@@ -7,8 +7,7 @@ import { join } from "node:path";
 // that fall below WCAG AA, and pins the consumer rules to the semantic tokens
 // they must use. Values are read from tokens.css, so drift fails loudly.
 // Text pairs are checked at 4.5:1 and icon/dot pairs at 3:1 on the actual
-// backdrops they use. --on-blue-hover is consumed by the composer send control
-// and pinned below.
+// backdrops they use.
 
 const TOKENS_CSS = join(import.meta.dirname, "..", "styles", "tokens.css");
 
@@ -174,7 +173,6 @@ const CHECKS: Array<[string, string, string, number]> = [
   ["danger hover label on danger-ink", "--btn-primary-fg", "--danger-ink", TEXT_MIN],
   // Non-text indicators (3:1 floor).
   ["on-accent on blue", "--on-accent", "--blue", INDICATOR_MIN],
-  ["on-blue-hover on blue-hover", "--on-blue-hover", "--blue-hover", INDICATOR_MIN],
   ["check-mark on ink fill", "--check-mark", "--ink", INDICATOR_MIN],
   ["switch thumb on switch-off", "--switch-thumb", "--switch-off", INDICATOR_MIN],
   ["danger icon on surface", "--danger", "--surface", INDICATOR_MIN],
@@ -222,10 +220,10 @@ test("the dark block defines every themed colour token explicitly", () => {
     "--bg-base", "--sidebar-fill", "--neutral-60", "--neutral-75", "--neutral-100",
     "--hover", "--active", "--border-l1", "--border-l2", "--border-l3", "--border-l4",
     "--ink", "--ink-2", "--ink-3", "--ink-caption", "--placeholder", "--success", "--warn", "--danger",
-    "--blue", "--blue-hover", "--blue-soft", "--blue-ink", "--surface", "--surface-2", "--surface-3",
+    "--blue", "--blue-soft", "--blue-ink", "--surface", "--surface-2", "--surface-3",
     "--modal-bg", "--glass-fill", "--glass-hover", "--check-mark", "--seg-active",
     "--seg-active-ink", "--on-accent",
-    "--on-blue-hover", "--switch-off", "--switch-thumb", "--surface-tint", "--surface-2-hover",
+    "--switch-off", "--switch-thumb", "--surface-tint", "--surface-2-hover",
     "--sk-bg", "--scroll-thumb", "--mask", "--btn-primary-bg", "--btn-primary-fg", "--btn-primary-hover",
     "--danger-ink", "--danger-soft", "--danger-hover", "--danger-msg",
     "--warn-soft", "--warn-ink", "--warn-msg", "--success-soft", "--success-ink", "--hires-soft", "--hires-ink",
@@ -282,10 +280,6 @@ const CONSUMER_RULES: Array<[string, string, string[]]> = [
   [shellCss, ".nav-item", ["color: var(--ink)"]],
   [shellCss, ".nav-item:hover", ["background: var(--hover)"]],
   [shellCss, ".nav-item.active", ["background: var(--hover)"]],
-  [shellCss, ".send-btn", ["background: var(--blue)", "color: var(--on-accent)"]],
-  [shellCss, ".send-btn:hover:not(:disabled)", ["background: var(--blue-hover)", "color: var(--on-blue-hover)"]],
-  // The resolving dot's CHECKS row is only honest while the disabled fade is off.
-  [shellCss, ".send-btn.loading:disabled", ["opacity: 1"]],
   [pagesCss, ".q-chip", ["background: var(--hover)", "color: var(--ink-2)"]],
   [pagesCss, ".q-chip.running", ["background: var(--blue-soft)", "color: var(--blue-ink)"]],
   [pagesCss, ".q-chip.done", ["background: var(--success-soft)", "color: var(--success-ink)"]],
