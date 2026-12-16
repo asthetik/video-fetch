@@ -22,8 +22,9 @@ const pages = readFileSync(PAGES, "utf8");
 // Comment-free, selector-aware top-level rule lookup (same grammar as
 // tokenContrast.test.ts): a prefix override such as `html[data-theme="dark"]
 // .about-row {` or a commented-out duplicate can never satisfy a pin.
-function cssBlock(selector: string): string {
+function cssBlocks(selector: string): string[] {
   const css = pages.replace(/\/\*[\s\S]*?\*\//g, "");
+  const blocks: string[] = [];
   let depth = 0;
   let ruleStart = 0;
   for (let i = 0; i < css.length; i++) {
@@ -45,14 +46,27 @@ function cssBlock(selector: string): string {
         end++;
       }
       assert.equal(inner, 0, `unterminated ${selector} block`);
-      return css.slice(i + 1, end - 1);
+      blocks.push(css.slice(i + 1, end - 1));
+      continue;
     }
     if (ch === "}") {
       depth--;
       if (depth === 0) ruleStart = i + 1;
     }
   }
-  throw new Error(`no top-level ${selector} rule in pages.css`);
+  return blocks;
+}
+
+/** The sole top-level rule for `selector`; duplicate later rules would win the
+ *  cascade, so pinning the first copy alone would let an override slip by. */
+function cssBlock(selector: string): string {
+  const blocks = cssBlocks(selector);
+  assert.equal(
+    blocks.length,
+    1,
+    `expected exactly one top-level ${selector} rule in pages.css`,
+  );
+  return blocks[0];
 }
 
 /** Last declaration value for `property` inside a rule block (last one wins). */
@@ -222,6 +236,32 @@ test("about CSS keeps the compact row metrics, states and 16px text column", () 
   const note = cssBlock(".about-note");
   assert.equal(lastValue(note, "padding"), "0 16px");
   assert.equal(lastValue(note, "color"), "var(--ink-2)");
+});
+
+test("settings cards use the deepseek-light hairline material, not a filled slab", () => {
+  const mcard = cssBlock(".mcard");
+  assert.equal(
+    lastValue(mcard, "background"),
+    "var(--modal-bg)",
+    "the card shares the modal panel fill",
+  );
+  assert.equal(
+    lastValue(mcard, "border"),
+    "0.5px solid var(--border-l4)",
+    "the card is defined by a hairline border-l4 stroke",
+  );
+  assert.equal(lastValue(mcard, "border-radius"), "var(--r-xl)");
+  assert.equal(lastValue(mcard, "padding"), "0 16px");
+  assert.equal(
+    lastValue(cssBlock(".set-row"), "border-bottom"),
+    "0.5px solid var(--border-l2)",
+    "row separators are 0.5px hairlines, not 1px rules",
+  );
+  assert.equal(
+    lastValue(cssBlock(".preset-chip"), "box-shadow"),
+    "inset 0 0 0 0.5px var(--border-l4)",
+    "white-on-white in-card chips keep the same hairline as the card and inputs",
+  );
 });
 
 test("About CSS drops the old card layout and keeps the tighter section rhythm", () => {

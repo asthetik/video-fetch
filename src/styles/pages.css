@@ -963,9 +963,11 @@
   font-weight: 500;
 }
 
+/* deepseek-harness settings-card material: the card shares the panel fill and
+   is outlined by a 0.5px border-l4 hairline (not a filled surface-3 slab). */
 .mcard {
-  background: var(--surface-3);
-  border: 1px solid var(--border-l3);
+  background: var(--modal-bg);
+  border: 0.5px solid var(--border-l4);
   border-radius: var(--r-xl);
   padding: 0 16px;
 }
@@ -976,7 +978,7 @@
   justify-content: space-between;
   gap: 20px;
   padding: 14px 16px;
-  border-bottom: 1px solid var(--border-l2);
+  border-bottom: 0.5px solid var(--border-l2);
 }
 
 .set-row:last-child {
@@ -1090,7 +1092,7 @@
   font-size: 12.5px;
   color: var(--ink-2);
   background: var(--surface-2);
-  box-shadow: inset 0 0 0 0.5px var(--border-l3);
+  box-shadow: inset 0 0 0 0.5px var(--border-l4);
   cursor: pointer;
 }
 
