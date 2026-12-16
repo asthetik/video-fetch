@@ -829,6 +829,31 @@ fn cfg_command(cfg: &YtDlpConfig, cookies_path: Option<&Path>) -> Command {
     cmd
 }
 
+/// Canonicalize platform URLs strictly, but leave non-platform loopback URLs
+/// intact for the lower-level yt-dlp entry points (integration/soak fixtures
+/// serve local HLS URLs here; production commands gate with
+/// `platform::require_supported` before reaching this layer).
+fn canonicalize_for_ytdlp(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if crate::platform::platform_for_url(trimmed).is_some() {
+        return canonicalize_video_url(trimmed).map_err(|e| AppError::Message(e.into()));
+    }
+    #[cfg(any(test, feature = "test-utils"))]
+    {
+        if let Ok(url) = url::Url::parse(trimmed) {
+            let loopback = url
+                .host_str()
+                .is_some_and(|host| matches!(host, "127.0.0.1" | "localhost" | "[::1]"));
+            if loopback {
+                return Ok(trimmed.to_string());
+            }
+        }
+    }
+    Err(AppError::Message(
+        "暂不支持该链接，当前版本支持哔哩哔哩（B 站）和 YouTube".into(),
+    ))
+}
+
 pub async fn resolve_meta(
     children: &DownloadChildren,
     cfg: &YtDlpConfig,
@@ -843,7 +868,7 @@ pub async fn resolve_meta(
         ensure_js_runtime_ready(cfg)?;
     }
 
-    let url = canonicalize_video_url(url).map_err(|e| AppError::Message(e.into()))?;
+    let url = canonicalize_for_ytdlp(url)?;
 
     let mut cmd = cfg_command(cfg, cookies_path);
     // Keep playlist entries so Bilibili multi-P `pages` can be mapped.
@@ -1542,7 +1567,7 @@ pub async fn download(
         }
     }
 
-    let url = canonicalize_video_url(url).map_err(|e| AppError::Message(e.into()))?;
+    let url = canonicalize_for_ytdlp(url)?;
 
     let output_spec = output_dir.join(output_template);
     let mut plan = download_format_plan(format_id, audio_format);
