@@ -24,7 +24,7 @@ Video Fetch（影取）在发版包中捆绑以下独立可执行文件与字体
 | **用途** | yt-dlp 解析 YouTube 时执行 JavaScript challenge 求解脚本（EJS）的运行时 |
 | **上游仓库** | https://github.com/denoland/deno |
 | **许可证** | [MIT](https://github.com/denoland/deno/blob/main/LICENSE.md) |
-| **本仓库获取方式** | GitHub Releases 固定版本（版本固定于 `scripts/fetch_sidecars.py` 的 `DENO_VERSION`，手动升级；按需求下载完整 `deno` 可执行文件，而非 `denort`）：<br>• macOS arm64：`deno-aarch64-apple-darwin.zip`<br>• Linux x86_64：`deno-x86_64-unknown-linux-gnu.zip`<br>• Linux arm64：`deno-aarch64-unknown-linux-gnu.zip`<br>• Windows x64：`deno-x86_64-pc-windows-msvc.zip`<br>• Windows arm64：`deno-aarch64-pc-windows-msvc.zip` |
+| **本仓库获取方式** | GitHub Releases 固定版本（版本固定于 `scripts/fetch_sidecars.py` 的 `DENO_VERSION`，手动升级；按需求下载完整 `deno` 可执行文件，而非 `denort`；仅随包分发以下五个目标平台）：<br>• macOS arm64：`deno-aarch64-apple-darwin.zip`<br>• Linux x86_64：`deno-x86_64-unknown-linux-gnu.zip`<br>• Linux arm64：`deno-aarch64-unknown-linux-gnu.zip`<br>• Windows x64：`deno-x86_64-pc-windows-msvc.zip`<br>• Windows arm64：`deno-aarch64-pc-windows-msvc.zip` |
 
 ---
 

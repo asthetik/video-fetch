@@ -78,7 +78,7 @@ impl VideoPlatform for BilibiliPlatform {
             return UrlKind::Space { mid };
         }
         if let Ok(parsed) = Url::parse(url.trim())
-            && parsed.host_str() == Some("space.bilibili.com")
+            && normalized_host(&parsed) == "space.bilibili.com"
         {
             return UrlKind::InvalidSpace;
         }
@@ -243,11 +243,18 @@ pub(crate) async fn multi_page_playurl_formats(
         .then_some((observed_video, observed_audio))
 }
 
+fn normalized_host(url: &Url) -> String {
+    url.host_str()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
 pub fn is_bilibili_url(raw: &str) -> bool {
     let Ok(u) = Url::parse(raw.trim()) else {
         return false;
     };
-    let host = u.host_str().unwrap_or("").to_ascii_lowercase();
+    let host = normalized_host(&u);
     matches!(
         host.as_str(),
         "www.bilibili.com" | "bilibili.com" | "m.bilibili.com" | "b23.tv" | "www.b23.tv"
@@ -258,7 +265,7 @@ pub fn is_bilibili_url(raw: &str) -> bool {
 /// strings (spm_id_from=…) and sub-paths (/video, /uploads/video, /search).
 pub fn parse_space_mid(url: &str) -> Option<u64> {
     let parsed = Url::parse(url.trim()).ok()?;
-    if parsed.host_str()? != "space.bilibili.com" {
+    if normalized_host(&parsed) != "space.bilibili.com" {
         return None;
     }
     let first = parsed.path_segments()?.next()?;
@@ -280,7 +287,7 @@ pub fn canonicalize_video_url(raw: &str) -> String {
         return trimmed.to_string();
     };
 
-    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let host = normalized_host(&parsed);
     if !matches!(
         host.as_str(),
         "www.bilibili.com" | "bilibili.com" | "m.bilibili.com"
@@ -288,13 +295,26 @@ pub fn canonicalize_video_url(raw: &str) -> String {
         return trimmed.to_string();
     }
 
+    // Keep every host canonical (lowercased, no trailing root dot) so the URL
+    // handed to yt-dlp and cache lookups match the allowlist form.
+    let clean = if parsed.host_str().is_some_and(|h| h.ends_with('.')) {
+        let mut normalized = parsed.clone();
+        if normalized.set_host(Some(&host)).is_ok() {
+            normalized.to_string()
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        trimmed.to_string()
+    };
+
     let path = parsed.path();
     let is_list_context = path.starts_with("/list/")
         || path.starts_with("/medialist/")
         || path == "/watchlater"
         || path.starts_with("/watchlater/");
     if !is_list_context {
-        return trimmed.to_string();
+        return clean;
     }
 
     let Some(bvid) = query_bvid(&parsed) else {
@@ -348,6 +368,29 @@ mod tests {
     #[test]
     fn detects_b23_short_link() {
         assert!(is_bilibili_url("https://b23.tv/abcdef"));
+    }
+
+    #[test]
+    fn accepts_trailing_dot_host_suffix_like_the_frontend() {
+        assert!(is_bilibili_url(
+            "https://www.bilibili.com./video/BV1xx411c7mD"
+        ));
+        assert_eq!(
+            parse_space_mid("https://space.bilibili.com./470995011/video"),
+            Some(470995011)
+        );
+        assert_eq!(
+            canonicalize_video_url("https://www.bilibili.com./list/watchlater?bvid=BV1xx411c7mD"),
+            "https://www.bilibili.com/video/BV1xx411c7mD"
+        );
+        assert_eq!(
+            canonicalize_video_url("https://www.bilibili.com./video/BV1xx411c7mD?p=2"),
+            "https://www.bilibili.com/video/BV1xx411c7mD?p=2"
+        );
+        assert_eq!(
+            super::super::canonical_video_id("https://www.bilibili.com./video/BV1xx411c7mD"),
+            Some("BV1xx411c7mD".to_string())
+        );
     }
 
     #[test]

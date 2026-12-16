@@ -4,6 +4,7 @@ import {
   SOURCE_CONFIGS,
   SOURCE_IDS,
   SOURCE_NAV,
+  bumpSourceSignal,
   isSourcePage,
   sourceIdForUrl,
   sourceRejectionForUrl,
@@ -29,6 +30,15 @@ test("YouTube is registered as a no-auth source with its own copy", () => {
   assert.ok(youtube);
   assert.equal(youtube.hasAuth, false);
   assert.match(youtube.placeholder, /YouTube/);
+});
+
+test("new-download reset signal only bumps its target source", () => {
+  const initial = { bilibili: 0, youtube: 0 };
+  const afterYoutube = bumpSourceSignal(initial, "youtube");
+  assert.deepEqual(afterYoutube, { bilibili: 0, youtube: 1 });
+  assert.deepEqual(initial, { bilibili: 0, youtube: 0 });
+  const afterBilibili = bumpSourceSignal(afterYoutube, "bilibili");
+  assert.deepEqual(afterBilibili, { bilibili: 1, youtube: 1 });
 });
 
 test("isSourcePage accepts only enabled sources", () => {

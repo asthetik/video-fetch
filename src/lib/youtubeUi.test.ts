@@ -30,6 +30,13 @@ test("composer accepts per-source placeholder and glyph from config", () => {
 });
 
 
+test("new-download signal is scoped to the target source page only", () => {
+  const app = readFileSync(join(SRC, "App.tsx"), "utf8");
+  assert.match(app, /newDownloadSignal=\{newDownloadSignals\[id\]\}/);
+  assert.match(app, /bumpSourceSignal\(signals, target\)/);
+  assert.ok(!app.includes("newDownloadSignal={newDownloadSignal}"));
+});
+
 test("source pages reject links owned by another source or unknown hosts", () => {
   assert.match(home, /const rejection = sourceRejectionForUrl\(runtime\.id, nextUrl\);/);
   assert.match(home, /if \(rejection\)/);

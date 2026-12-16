@@ -668,6 +668,8 @@ fn parse_youtube_audio_formats(v: &serde_json::Value) -> Vec<FormatOption> {
 }
 
 /// Highest resolution first, then highest bitrate within the same height.
+/// Format id is the deterministic tie-break (audio options come from a
+/// HashMap, so equal-bitrate entries would otherwise land in random order).
 fn sort_formats_by_quality(formats: &mut [FormatOption]) {
     formats.sort_by(|a, b| {
         let height = b.height.unwrap_or(0).cmp(&a.height.unwrap_or(0));
@@ -678,6 +680,7 @@ fn sort_formats_by_quality(formats: &mut [FormatOption]) {
             .unwrap_or(0.0)
             .partial_cmp(&a.tbr.unwrap_or(0.0))
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.format_id.cmp(&b.format_id))
     });
 }
 
@@ -1144,14 +1147,22 @@ pub fn base_command(ytdlp_path: &Path, cookies_path: Option<&Path>) -> Command {
 
 /// [`base_command`] plus the ffmpeg location from the resolved config, for the
 /// invocations that work from a [`YtDlpConfig`] rather than a bare path.
-fn cfg_command(cfg: &YtDlpConfig, cookies_path: Option<&Path>) -> Command {
+/// `include_js_runtime` is true only for YouTube (Bilibili must keep working
+/// with older yt-dlp overrides that do not know `--js-runtimes`).
+fn cfg_command(
+    cfg: &YtDlpConfig,
+    cookies_path: Option<&Path>,
+    include_js_runtime: bool,
+) -> Command {
     let mut cmd = base_command(&cfg.yt_dlp_path, cookies_path);
     if let Some(path) = cfg.ffmpeg_path.as_ref() {
         cmd.arg("--ffmpeg-location").arg(path);
     }
-    if let Some(path) = cfg.deno_path.as_ref() {
-        cmd.arg("--js-runtimes")
-            .arg(format!("deno:{}", path.to_string_lossy()));
+    if include_js_runtime && let Some(path) = cfg.deno_path.as_ref() {
+        // Build the prefixed value as OsString so non-UTF-8 paths survive.
+        let mut runtime = std::ffi::OsString::from("deno:");
+        runtime.push(path);
+        cmd.arg("--js-runtimes").arg(runtime);
     }
     cmd
 }
@@ -1200,7 +1211,7 @@ pub async fn resolve_meta(
 
     let url = canonicalize_for_ytdlp(url)?;
 
-    let mut cmd = cfg_command(cfg, cookies_path);
+    let mut cmd = cfg_command(cfg, cookies_path, platform == Platform::YouTube);
     // Keep playlist entries so Bilibili multi-P `pages` can be mapped.
     cmd.arg("-J");
     if platform == Platform::YouTube {
@@ -1302,7 +1313,14 @@ pub(crate) fn explain_youtube_failure(message: &str) -> Option<String> {
     ]) {
         return Some("该视频在当前地区不可用".into());
     }
-    if has(&["is a playlist", "youtube:tab", "playlist"]) {
+    if has(&[
+        "is a playlist",
+        "youtube:tab",
+        "playlist does not exist",
+        "playlist is private",
+        "playlist is not available",
+        "this playlist",
+    ]) {
         return Some("当前版本仅支持单个 YouTube 视频，暂不支持播放列表或频道".into());
     }
     if has(&[
@@ -1316,7 +1334,13 @@ pub(crate) fn explain_youtube_failure(message: &str) -> Option<String> {
     ]) {
         return Some("该 YouTube 视频尚未开始首播，暂不支持下载".into());
     }
-    if has(&["is live", "live event", "live stream", "premiered live"]) {
+    if has(&[
+        "video is live",
+        "stream is live",
+        "is currently live",
+        "is a live stream",
+        "premiered live",
+    ]) {
         return Some("暂不支持下载正在直播的 YouTube 视频".into());
     }
     if has(&["this video is private", "private video", "video is private"]) {
@@ -1344,6 +1368,8 @@ pub(crate) fn explain_youtube_failure(message: &str) -> Option<String> {
         "has been removed",
         "account associated with this video has been terminated",
         "video has been removed",
+        "live stream has ended",
+        "live event has ended",
     ]) {
         return Some("该视频不可用、已删除或受地区限制".into());
     }
@@ -1603,8 +1629,9 @@ async fn fetch_json_for_url(
     url: &str,
     cookies_path: Option<&Path>,
     purpose: &str,
+    include_js_runtime: bool,
 ) -> Option<serde_json::Value> {
-    let mut cmd = cfg_command(cfg, cookies_path);
+    let mut cmd = cfg_command(cfg, cookies_path, include_js_runtime);
     cmd.arg("-J").arg("--no-playlist");
     arg_url(&mut cmd, url);
 
@@ -1625,9 +1652,16 @@ async fn fetch_formats_for_url(
     platform: Platform,
 ) -> Option<Vec<FormatOption>> {
     let purpose = format!("probe:{}", platform.as_str());
-    fetch_json_for_url(children, cfg, url, cookies_path, &purpose)
-        .await
-        .map(|v| parse_formats(&v))
+    fetch_json_for_url(
+        children,
+        cfg,
+        url,
+        cookies_path,
+        &purpose,
+        platform == Platform::YouTube,
+    )
+    .await
+    .map(|v| parse_formats(&v))
 }
 
 /// Inputs for a single yt-dlp download spawn.
@@ -1869,6 +1903,7 @@ struct Attempt<'a> {
     selector: &'a str,
     extract_audio: Option<&'a str>,
     format_sort: bool,
+    include_js_runtime: bool,
     output_spec: &'a Path,
     output_dir: &'a Path,
     cookies_path: Option<&'a Path>,
@@ -2052,8 +2087,15 @@ pub async fn download(
     let wants_flac = audio_format == Some("flac");
     if plan.extract_audio.is_some()
         && (audio_tier_cap(format_id).is_some() || wants_flac)
-        && let Some(json) =
-            fetch_json_for_url(children, cfg, &url, cookies_path, "probe:download").await
+        && let Some(json) = fetch_json_for_url(
+            children,
+            cfg,
+            &url,
+            cookies_path,
+            "probe:download",
+            platform == Platform::YouTube,
+        )
+        .await
     {
         if wants_flac {
             // Never upsample a lossy source into a "lossless" FLAC.
@@ -2083,6 +2125,7 @@ pub async fn download(
         selector: &plan.selector,
         extract_audio: plan.extract_audio.as_deref(),
         format_sort: should_apply_format_sort(platform, &plan.selector),
+        include_js_runtime: platform == Platform::YouTube,
         output_spec: &output_spec,
         output_dir,
         cookies_path,
@@ -2170,13 +2213,14 @@ async fn download_once<F: Fn(ProgressUpdate) + Send>(
         selector,
         extract_audio,
         format_sort,
+        include_js_runtime,
         output_spec,
         output_dir,
         cookies_path,
         children,
         stop_flags,
     } = *attempt;
-    let mut cmd = cfg_command(cfg, cookies_path);
+    let mut cmd = cfg_command(cfg, cookies_path, include_js_runtime);
     cmd.arg("-f").arg(selector);
     // Bilibili DASH selectors resolve through bestvideo[...]; sort by
     // resolution then bitrate. YouTube selectors are already exact/fallback
@@ -2688,6 +2732,7 @@ mod tests {
                 deno_path: None,
             },
             None,
+            false,
         );
         for (label, cmd) in [("base_command", direct), ("cfg_command", via_cfg)] {
             let args = command_args(&cmd);
@@ -2715,7 +2760,7 @@ mod tests {
             ffmpeg_path: None,
             deno_path: Some(deno.clone()),
         };
-        let args = command_args(&cfg_command(&cfg, None));
+        let args = command_args(&cfg_command(&cfg, None, true));
         let pos = args
             .iter()
             .position(|a| a == "--js-runtimes")
@@ -2731,7 +2776,55 @@ mod tests {
             ffmpeg_path: None,
             deno_path: None,
         };
-        let args = command_args(&cfg_command(&cfg, None));
+        let args = command_args(&cfg_command(&cfg, None, true));
+        assert!(!args.iter().any(|a| a == "--js-runtimes"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cfg_command_preserves_non_utf8_deno_path() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let raw = b"/tmp/deno-\xff".to_vec();
+        let path = PathBuf::from(std::ffi::OsString::from_vec(raw.clone()));
+        let cfg = YtDlpConfig {
+            yt_dlp_path: PathBuf::from("/nonexistent/yt-dlp"),
+            ffmpeg_path: None,
+            deno_path: Some(path),
+        };
+        let cmd = cfg_command(&cfg, None, true);
+        let mut args = cmd.as_std().get_args();
+        let flag = args.by_ref().find(|a| a.as_bytes() == b"--js-runtimes");
+        assert!(flag.is_some());
+        let runtime = args.next().expect("runtime value");
+        let mut expected = b"deno:".to_vec();
+        expected.extend_from_slice(&raw);
+        assert_eq!(runtime.as_bytes(), expected.as_slice());
+    }
+
+    #[test]
+    fn sort_formats_breaks_equal_tbr_ties_by_format_id() {
+        let make = |id: &str| FormatOption {
+            format_id: id.into(),
+            label: id.into(),
+            height: None,
+            fps: None,
+            tbr: Some(128.0),
+            hires: false,
+        };
+        let mut formats = vec![make("b"), make("a"), make("c")];
+        sort_formats_by_quality(&mut formats);
+        let ids: Vec<&str> = formats.iter().map(|f| f.format_id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn cfg_command_omits_js_runtime_for_bilibili_even_with_deno_configured() {
+        let cfg = YtDlpConfig {
+            yt_dlp_path: PathBuf::from("/nonexistent/yt-dlp"),
+            ffmpeg_path: None,
+            deno_path: Some(PathBuf::from("/bundled/deno")),
+        };
+        let args = command_args(&cfg_command(&cfg, None, false));
         assert!(!args.iter().any(|a| a == "--js-runtimes"));
     }
 
@@ -2743,7 +2836,7 @@ mod tests {
             ffmpeg_path: None,
             deno_path: Some(deno.clone()),
         };
-        let args = command_args(&cfg_command(&cfg, None));
+        let args = command_args(&cfg_command(&cfg, None, true));
         let pos = args
             .iter()
             .position(|a| a == "--js-runtimes")
@@ -3111,11 +3204,23 @@ mod tests {
                 "ERROR: The uploader has not made this video available in your country",
                 "地区",
             ),
+            (
+                "ERROR: This live event has ended. Video unavailable",
+                "不可用",
+            ),
+            ("ERROR: This playlist is private", "播放列表"),
+            ("ERROR: Playlist is not available", "播放列表"),
+            ("ERROR: This video is a live stream", "直播"),
+            ("ERROR: This live stream has ended.", "不可用"),
         ] {
             let mapped = explain_youtube_failure(raw).expect("should map");
             assert!(mapped.contains(expected), "raw={raw} mapped={mapped}");
         }
         assert!(explain_youtube_failure("ERROR: some brand new failure").is_none());
+        assert!(
+            explain_youtube_failure("ERROR: network error fetching playlist metadata").is_none(),
+            "a stray 'playlist' word in an unrelated error must not claim playlist-only support"
+        );
         let generic =
             youtube_error_message("ERROR: some brand new failure https://secret.example/x");
         assert!(generic.contains("YouTube"), "got: {generic}");
@@ -3296,11 +3401,13 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+        let deno = dir.path().join("deno");
+        std::fs::write(&deno, b"x").unwrap();
         let children: DownloadChildren = Arc::new(ChildRegistry::new());
         let cfg = YtDlpConfig {
             yt_dlp_path: script,
             ffmpeg_path: None,
-            deno_path: None,
+            deno_path: Some(deno),
         };
         let meta = resolve_meta(
             &children,

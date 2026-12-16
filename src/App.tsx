@@ -7,7 +7,12 @@ import { Sidebar } from "./components/Sidebar";
 import { useTheme } from "./hooks/useTheme";
 import { readSidebarPref, writeSidebarPref } from "./lib/sidebarPref";
 import { api } from "./lib/tauri";
-import { SOURCE_IDS, isSourcePage, type EnabledSourceId } from "./lib/sources";
+import {
+  SOURCE_IDS,
+  bumpSourceSignal,
+  isSourcePage,
+  type EnabledSourceId,
+} from "./lib/sources";
 import { SOURCE_RUNTIMES } from "./lib/sourceRuntimes";
 import { HistoryPage } from "./pages/HistoryPage";
 import { HomePage } from "./pages/HomePage";
@@ -63,7 +68,9 @@ function App() {
     setSidebarCollapsed(collapsed);
     writeSidebarPref(collapsed ? "collapsed" : "expanded");
   }, []);
-  const [newDownloadSignal, setNewDownloadSignal] = useState(0);
+  const [newDownloadSignals, setNewDownloadSignals] = useState<
+    Record<EnabledSourceId, number>
+  >(() => Object.fromEntries(SOURCE_IDS.map((id) => [id, 0])) as Record<EnabledSourceId, number>);
   const lastSourceRef = useRef<EnabledSourceId>("bilibili");
   useEffect(() => {
     if (isSourcePage(page)) {
@@ -71,8 +78,11 @@ function App() {
     }
   }, [page]);
   const handleNewDownload = useCallback(() => {
-    setPage(lastSourceRef.current);
-    setNewDownloadSignal((n) => n + 1);
+    const target = lastSourceRef.current;
+    setPage(target);
+    // Reset only the target source's composer; the other mounted source page
+    // keeps its draft and resolved result untouched.
+    setNewDownloadSignals((signals) => bumpSourceSignal(signals, target));
   }, []);
 
   // ⌘N / Ctrl+N: new download on the current source page (clears the
@@ -207,7 +217,7 @@ function App() {
                     runtime={SOURCE_RUNTIMES[id]}
                     onQueueRefresh={bumpQueueRefresh}
                     onOpenSettings={(opener) => openSettings("download", opener)}
-                    newDownloadSignal={newDownloadSignal}
+                    newDownloadSignal={newDownloadSignals[id]}
                     settingsVersion={settingsVersion}
                     active={active}
                     otherSourceActive={otherSourceActive}

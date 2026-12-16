@@ -76,6 +76,12 @@ pub enum OpenOutcome {
     Recovered,
 }
 
+/// Leading exact format id of a YouTube selector chain (`299+.../...` → `299`).
+fn youtube_format_key(format_id: &str) -> &str {
+    let end = format_id.find(['+', '/']).unwrap_or(format_id.len());
+    &format_id[..end]
+}
+
 impl Db {
     /// Open, classifying the outcome for the startup notice: opened as-is,
     /// or recovered from a quarantined corrupt file.
@@ -438,6 +444,12 @@ impl Db {
     }
 
     /// Prefer active (pending/running) over done when both exist.
+    ///
+    /// YouTube's `format_id` is a backend-built selector chain (e.g.
+    /// `299+bestaudio[ext=m4a]/299+bestaudio/...`); its fallback tail can
+    /// change between resolves while the chosen stream stays the same. Compare
+    /// the leading exact format id instead of the whole chain so quality
+    /// choice still distinguishes conflicts but fallback drift does not.
     pub fn find_job_conflict(
         &self,
         platform: &str,
@@ -446,23 +458,50 @@ impl Db {
         format_id: &str,
         audio_format: Option<&str>,
     ) -> AppResult<JobConflict> {
-        let status: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT status FROM jobs
+        let status: Option<String> = if platform == "youtube" {
+            let requested_key = youtube_format_key(format_id);
+            let mut stmt = self.conn.prepare(
+                "SELECT status, format_id FROM jobs
                  WHERE platform = ?1 AND video_id = ?2 AND page_index = ?3
-                   AND format_id = ?4 AND audio_format IS ?5
+                   AND audio_format IS ?4
                    AND status IN ('pending', 'running', 'done')
                  ORDER BY CASE status
                    WHEN 'running' THEN 0
                    WHEN 'pending' THEN 1
                    WHEN 'done' THEN 2
-                 END
-                 LIMIT 1",
-                params![platform, video_id, page_index, format_id, audio_format],
-                |row| row.get(0),
-            )
-            .optional()?;
+                 END",
+            )?;
+            let rows = stmt.query_map(
+                params![platform, video_id, page_index, audio_format],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )?;
+            let mut matched = None;
+            for row in rows {
+                let (status, stored) = row?;
+                if youtube_format_key(&stored) == requested_key {
+                    matched = Some(status);
+                    break;
+                }
+            }
+            matched
+        } else {
+            self.conn
+                .query_row(
+                    "SELECT status FROM jobs
+                     WHERE platform = ?1 AND video_id = ?2 AND page_index = ?3
+                       AND format_id = ?4 AND audio_format IS ?5
+                       AND status IN ('pending', 'running', 'done')
+                     ORDER BY CASE status
+                       WHEN 'running' THEN 0
+                       WHEN 'pending' THEN 1
+                       WHEN 'done' THEN 2
+                     END
+                     LIMIT 1",
+                    params![platform, video_id, page_index, format_id, audio_format],
+                    |row| row.get(0),
+                )
+                .optional()?
+        };
 
         Ok(match status.as_deref() {
             Some("pending") | Some("running") => JobConflict::Active,
@@ -1457,6 +1496,52 @@ mod tests {
         assert!(
             db.has_active_job("bilibili", "BV1xx", 1, Some("m4a"))
                 .unwrap()
+        );
+    }
+
+    #[test]
+    fn youtube_conflict_tolerates_selector_drift_but_not_quality_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        let mut done = sample_job_for_db("yt-done");
+        done.video_id = "dQw4w9WgXcQ".into();
+        done.platform = "youtube".into();
+        done.format_id = "299+bestaudio[ext=m4a]/299+bestaudio".into();
+        done.status = JobStatus::Done;
+        done.output_path = Some("virtual/yt.mp4".into());
+        db.insert_job(&done).unwrap();
+
+        assert_eq!(
+            db.find_job_conflict(
+                "youtube",
+                "dQw4w9WgXcQ",
+                1,
+                "299+bestaudio/299+bestaudio/bestvideo[height<=1080]+bestaudio",
+                None,
+            )
+            .unwrap(),
+            JobConflict::Done,
+            "selector fallback drift for the same leading format must still conflict"
+        );
+        assert_eq!(
+            db.find_job_conflict(
+                "youtube",
+                "dQw4w9WgXcQ",
+                1,
+                "616+bestaudio[ext=m4a]/616+bestaudio",
+                None,
+            )
+            .unwrap(),
+            JobConflict::None,
+            "a different video quality/format must stay distinct"
+        );
+        assert_eq!(
+            db.find_job_conflict("youtube", "dQw4w9WgXcQ", 1, "251", Some("m4a"))
+                .unwrap(),
+            JobConflict::None,
+            "video vs audio stays distinct"
         );
     }
 
