@@ -1,29 +1,92 @@
 mod bilibili;
+mod youtube;
 
-pub use bilibili::{BilibiliPlatform, canonicalize_video_url, is_bilibili_url};
+pub use bilibili::{BilibiliPlatform, is_bilibili_url};
+pub use youtube::YoutubePlatform;
 
 use crate::models::{FormatOption, UrlKind, VideoMeta};
 
-pub fn detect_platform(url: &str) -> Option<&'static str> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Platform {
+    Bilibili,
+    YouTube,
+}
+
+impl Platform {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bilibili => "bilibili",
+            Self::YouTube => "youtube",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "bilibili" => Some(Self::Bilibili),
+            "youtube" => Some(Self::YouTube),
+            _ => None,
+        }
+    }
+}
+
+/// Platform selected by the URL host alone (before single-video validation).
+pub fn platform_for_url(url: &str) -> Option<Platform> {
     if is_bilibili_url(url) {
-        Some("bilibili")
+        Some(Platform::Bilibili)
+    } else if youtube::is_youtube_host(url) {
+        Some(Platform::YouTube)
     } else {
         None
     }
 }
 
-/// Canonicalize `url` and refuse anything that is not a supported video page.
-///
-/// Every path that hands a URL to the downloader goes through this. Enqueue
-/// used to skip it and pass the frontend's raw string to yt-dlp as a
-/// positional argument, where a leading `-` is read as an option
-/// (`yt-dlp -J "--version"` prints the version) and any host is fetched.
-pub fn require_supported(url: &str) -> Result<String, &'static str> {
-    let canonical = canonicalize_video_url(url);
-    if detect_platform(&canonical).is_none() {
-        return Err("暂不支持该链接，当前版本仅支持 B 站");
+pub fn detect_platform(url: &str) -> Option<&'static str> {
+    platform_for_url(url).map(Platform::as_str)
+}
+
+/// Canonical single-video id for the URL's platform (Bilibili BV id or
+/// YouTube's 11-character id). Used to validate that an enqueue/conflict
+/// payload's video_id matches the authoritative canonical URL.
+pub fn canonical_video_id(url: &str) -> Option<String> {
+    if is_bilibili_url(url) {
+        crate::resolve_cache::extract_bilibili_id(url)
+    } else if youtube::is_youtube_host(url) {
+        youtube::extract_video_id(url)
+    } else {
+        None
     }
-    Ok(canonical)
+}
+
+/// Canonicalize a supported single-video URL, fail-closed on everything else.
+///
+/// Every path that hands a URL to the downloader must go through this (or
+/// `require_supported`, which shares it). Invalid YouTube links on an
+/// allowlisted host — playlists, channels, malformed ids — are refused rather
+/// than passed through, so a new call site cannot accidentally feed yt-dlp a
+/// collection URL.
+pub fn canonicalize_video_url(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if is_bilibili_url(trimmed) {
+        let canonical = bilibili::canonicalize_video_url(trimmed);
+        if is_bilibili_url(&canonical) {
+            return Ok(canonical);
+        }
+        return Err("请输入有效的视频链接");
+    }
+    if youtube::is_youtube_host(trimmed) {
+        return youtube::canonicalize_url(trimmed).map_err(youtube::YoutubeUrlError::message);
+    }
+    Err("暂不支持该链接，当前版本支持哔哩哔哩（B 站）和 YouTube")
+}
+
+/// Canonicalize `url` and refuse anything that is not a supported single-video
+/// page. Every path that hands a URL to the downloader goes through this.
+///
+/// Playlist/channel/search YouTube links get a specific rejection; unknown
+/// hosts get the generic supported-platforms message. A leading `-` can never
+/// reach yt-dlp as an option because parsing fails as an invalid URL first.
+pub fn require_supported(url: &str) -> Result<String, &'static str> {
+    canonicalize_video_url(url)
 }
 
 /// Generic dependencies of the resolve orchestrator — everything a platform
@@ -50,11 +113,10 @@ pub(crate) struct FastResolve {
     pub formats: Option<(Vec<FormatOption>, Vec<FormatOption>)>,
 }
 
-/// B21: the resolve orchestration's platform seam. Single production
-/// implementation (bilibili) plus a test fake — deliberately no registry,
-/// discovery, or plugin machinery: a second platform is not on the roadmap,
-/// and the trait exists so the orchestrator can be tested without HTTP and
-/// so bilibili-specific detail has exactly one home.
+/// B21: the resolve orchestration's platform seam. Two explicit production
+/// implementations (bilibili, youtube) plus a test fake — deliberately no
+/// registry, discovery, or plugin machinery; the trait keeps platform-specific
+/// detail in one home and lets the orchestrator run without HTTP.
 #[async_trait::async_trait]
 pub(crate) trait VideoPlatform: Send + Sync {
     /// detect_url's classification. The bilibili implementation includes
@@ -108,6 +170,37 @@ mod tests {
             "https://www.bilibili.com/video/BV1xx411c7mD"
         );
         assert!(require_supported("https://b23.tv/abc").is_ok());
+    }
+
+    #[test]
+    fn youtube_single_video_url_is_canonicalized() {
+        assert_eq!(
+            require_supported("https://youtu.be/dQw4w9WgXcQ?t=42&list=PL123&si=abc").unwrap(),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
+        assert_eq!(
+            require_supported("https://www.youtube.com/shorts/dQw4w9WgXcQ").unwrap(),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
+        assert_eq!(
+            require_supported("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL1").unwrap(),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
+    }
+
+    #[test]
+    fn youtube_collections_are_refused_with_a_specific_reason() {
+        for url in [
+            "https://www.youtube.com/playlist?list=PL123",
+            "https://www.youtube.com/channel/UCabc",
+            "https://www.youtube.com/@handle",
+            "https://www.youtube.com/results?search_query=rust",
+        ] {
+            let message = require_supported(url).unwrap_err();
+            assert!(message.contains("单个 YouTube 视频"), "got: {message}");
+        }
+        let invalid = require_supported("https://www.youtube.com/watch?v=short").unwrap_err();
+        assert!(invalid.contains("有效的 YouTube"), "got: {invalid}");
     }
 
     /// The URL becomes an argv entry for yt-dlp, so an unvalidated one is both

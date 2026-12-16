@@ -10,7 +10,7 @@ use tokio::process::Command;
 use crate::download::{StopFlags, StopKind, stop_kind_of, stop_message};
 use crate::error::{AppError, AppResult};
 use crate::models::{FormatOption, PageItem, VideoMeta};
-use crate::platform::{canonicalize_video_url, detect_platform};
+use crate::platform::{Platform, canonicalize_video_url, detect_platform};
 
 #[derive(Debug, Clone)]
 pub struct YtDlpConfig {
@@ -748,7 +748,6 @@ fn missing_yt_dlp_message() -> String {
     }
 }
 
-#[allow(dead_code)] // wired into YouTube routing in sub-plan 2
 fn missing_deno_message() -> String {
     if cfg!(debug_assertions) {
         "缺少 Deno 运行时（YouTube 解析需要），请运行 python3 scripts/fetch_sidecars.py".into()
@@ -760,7 +759,6 @@ fn missing_deno_message() -> String {
 /// Verify the configured Deno runtime is present and passed its digest gate.
 /// Called before YouTube resolve/download; Bilibili invocations never depend
 /// on it.
-#[allow(dead_code)] // wired into YouTube routing in sub-plan 2
 pub(crate) fn ensure_js_runtime_ready(cfg: &YtDlpConfig) -> AppResult<()> {
     match cfg.deno_path.as_ref() {
         Some(path) if path.exists() => {
@@ -831,26 +829,59 @@ fn cfg_command(cfg: &YtDlpConfig, cookies_path: Option<&Path>) -> Command {
     cmd
 }
 
+/// Canonicalize platform URLs strictly, but leave non-platform loopback URLs
+/// intact for the lower-level yt-dlp entry points (integration/soak fixtures
+/// serve local HLS URLs here; production commands gate with
+/// `platform::require_supported` before reaching this layer).
+fn canonicalize_for_ytdlp(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if crate::platform::platform_for_url(trimmed).is_some() {
+        return canonicalize_video_url(trimmed).map_err(|e| AppError::Message(e.into()));
+    }
+    #[cfg(any(test, feature = "test-utils"))]
+    {
+        if let Ok(url) = url::Url::parse(trimmed) {
+            let loopback = url
+                .host_str()
+                .is_some_and(|host| matches!(host, "127.0.0.1" | "localhost" | "[::1]"));
+            if loopback {
+                return Ok(trimmed.to_string());
+            }
+        }
+    }
+    Err(AppError::Message(
+        "暂不支持该链接，当前版本支持哔哩哔哩（B 站）和 YouTube".into(),
+    ))
+}
+
 pub async fn resolve_meta(
     children: &DownloadChildren,
     cfg: &YtDlpConfig,
     url: &str,
     cookies_path: Option<&Path>,
+    platform: Platform,
 ) -> AppResult<VideoMeta> {
     if !cfg.yt_dlp_path.exists() {
         return Err(AppError::Message(missing_yt_dlp_message()));
     }
+    if platform == Platform::YouTube {
+        ensure_js_runtime_ready(cfg)?;
+    }
 
-    let url = canonicalize_video_url(url);
+    let url = canonicalize_for_ytdlp(url)?;
 
     let mut cmd = cfg_command(cfg, cookies_path);
     // Keep playlist entries so Bilibili multi-P `pages` can be mapped.
     cmd.arg("-J");
+    if platform == Platform::YouTube {
+        cmd.arg("--no-playlist");
+    }
 
     arg_url(&mut cmd, &url);
 
+    let purpose = format!("resolve:{}", platform.as_str());
     let output =
-        run_registered_output(children, "resolve", cmd, METADATA_TIMEOUT, WAIT_EXIT_GRACE).await?;
+        run_registered_output(children, &purpose, cmd, METADATA_TIMEOUT, WAIT_EXIT_GRACE).await?;
 
     if !output.status.success() {
         return Err(resolve_failed_message(&output.stderr));
@@ -860,8 +891,9 @@ pub async fn resolve_meta(
         .map_err(|e| AppError::Message(format!("yt-dlp 输出不是有效 JSON: {e}")))?;
 
     let mut meta = video_meta_from_yt_dlp_json(&v)?;
-    if meta.pages.len() > 1 {
-        enrich_multi_page_formats_by_sampling(children, cfg, cookies_path, &mut meta).await?;
+    if platform == Platform::Bilibili && meta.pages.len() > 1 {
+        enrich_multi_page_formats_by_sampling(children, cfg, cookies_path, &mut meta, platform)
+            .await?;
     }
     Ok(meta)
 }
@@ -904,6 +936,7 @@ async fn enrich_multi_page_formats_by_sampling(
     cfg: &YtDlpConfig,
     cookies_path: Option<&Path>,
     meta: &mut VideoMeta,
+    platform: Platform,
 ) -> AppResult<()> {
     let kids = Arc::clone(children);
     let cfg = cfg.clone();
@@ -912,7 +945,9 @@ async fn enrich_multi_page_formats_by_sampling(
         let kids = Arc::clone(&kids);
         let cfg = cfg.clone();
         let cookies = cookies.clone();
-        async move { fetch_formats_for_url(&kids, &cfg, &page_url, cookies.as_deref()).await }
+        async move {
+            fetch_formats_for_url(&kids, &cfg, &page_url, cookies.as_deref(), platform).await
+        }
     })
     .await
 }
@@ -1115,12 +1150,13 @@ async fn fetch_json_for_url(
     cfg: &YtDlpConfig,
     url: &str,
     cookies_path: Option<&Path>,
+    purpose: &str,
 ) -> Option<serde_json::Value> {
     let mut cmd = cfg_command(cfg, cookies_path);
     cmd.arg("-J").arg("--no-playlist");
     arg_url(&mut cmd, url);
 
-    let output = run_registered_output(children, "probe", cmd, SAMPLE_TIMEOUT, WAIT_EXIT_GRACE)
+    let output = run_registered_output(children, purpose, cmd, SAMPLE_TIMEOUT, WAIT_EXIT_GRACE)
         .await
         .ok()?;
     if !output.status.success() {
@@ -1134,8 +1170,10 @@ async fn fetch_formats_for_url(
     cfg: &YtDlpConfig,
     url: &str,
     cookies_path: Option<&Path>,
+    platform: Platform,
 ) -> Option<Vec<FormatOption>> {
-    fetch_json_for_url(children, cfg, url, cookies_path)
+    let purpose = format!("probe:{}", platform.as_str());
+    fetch_json_for_url(children, cfg, url, cookies_path, &purpose)
         .await
         .map(|v| parse_formats(&v))
 }
@@ -1143,6 +1181,7 @@ async fn fetch_formats_for_url(
 /// Inputs for a single yt-dlp download spawn.
 pub struct DownloadRequest<'a> {
     pub cfg: &'a YtDlpConfig,
+    pub platform: &'a str,
     pub job_id: &'a str,
     /// The run's registration token (the manager's runner token): the only
     /// identity under which this run may take or kill its child, and the
@@ -1499,6 +1538,7 @@ pub async fn download(
         .map_err(crate::error::AppError::Message)?;
     let DownloadRequest {
         cfg,
+        platform,
         job_id,
         token,
         url,
@@ -1514,6 +1554,9 @@ pub async fn download(
     if !cfg.yt_dlp_path.exists() {
         return Err(AppError::Message(missing_yt_dlp_message()));
     }
+    if Platform::parse(platform) == Some(Platform::YouTube) {
+        ensure_js_runtime_ready(cfg)?;
+    }
 
     #[cfg(not(debug_assertions))]
     {
@@ -1524,7 +1567,7 @@ pub async fn download(
         }
     }
 
-    let url = canonicalize_video_url(url);
+    let url = canonicalize_for_ytdlp(url)?;
 
     let output_spec = output_dir.join(output_template);
     let mut plan = download_format_plan(format_id, audio_format);
@@ -1537,7 +1580,8 @@ pub async fn download(
     let wants_flac = audio_format == Some("flac");
     if plan.extract_audio.is_some()
         && (audio_tier_cap(format_id).is_some() || wants_flac)
-        && let Some(json) = fetch_json_for_url(children, cfg, &url, cookies_path).await
+        && let Some(json) =
+            fetch_json_for_url(children, cfg, &url, cookies_path, "probe:download").await
     {
         if wants_flac {
             // Never upsample a lossy source into a "lossless" FLAC.
@@ -1902,14 +1946,26 @@ pub(crate) fn register_child(
     Ok(())
 }
 
-/// Kill every in-flight resolve child registration — the whole `meta:*`
-/// family that `run_registered_output` registers (`meta:resolve:{seq}` full
-/// parses and `meta:probe:{seq}` page samplings). Called when a new resolve
-/// supersedes the in-flight one: the full yt-dlp parse is the most expensive
-/// call in the app, and letting a superseded request run to completion burns
-/// CPU/bandwidth for a result whose consumer is already gone. Token is
-/// always 0 for these registrations.
-pub(crate) async fn kill_stale_resolves(children: &DownloadChildren) -> usize {
+/// Kill in-flight resolve child registrations for `platform` (or the whole
+/// `meta:*` family when `None`, used by tests). Production purpose strings are
+/// `resolve:<platform>` and `probe:<platform>` (`meta:resolve:<platform>:<seq>`
+/// / `meta:probe:<platform>:<seq>`); a new resolve only sweeps its own
+/// platform's registrations so Bilibili and YouTube never cancel each other.
+/// The full yt-dlp parse is the most expensive call in the app, and letting a
+/// superseded request run to completion burns CPU/bandwidth for a result whose
+/// consumer is already gone. Token is always 0 for these registrations.
+pub(crate) async fn kill_stale_resolves(
+    children: &DownloadChildren,
+    platform: Option<&str>,
+) -> usize {
+    let prefixes: Option<Vec<String>> = platform.map(|name| {
+        // Purpose strings registered by `resolve_meta` / metadata probes:
+        // `resolve:<platform>` and `probe:<platform>`.
+        vec![
+            format!("meta:resolve:{name}:"),
+            format!("meta:probe:{name}:"),
+        ]
+    });
     let victims: Vec<RegisteredChild> = {
         // Poison recovery, same rule as kill_download: a panicked writer must
         // not leave a superseded parse running.
@@ -1919,7 +1975,10 @@ pub(crate) async fn kill_stale_resolves(children: &DownloadChildren) -> usize {
         };
         let keys: Vec<String> = guard
             .keys()
-            .filter(|k| k.starts_with("meta:"))
+            .filter(|k| match prefixes.as_deref() {
+                Some(prefixes) => prefixes.iter().any(|prefix| k.starts_with(prefix)),
+                None => k.starts_with("meta:"),
+            })
             .cloned()
             .collect();
         keys.into_iter().filter_map(|k| guard.remove(&k)).collect()
@@ -2332,6 +2391,130 @@ mod tests {
         assert!(!meta.formats.is_empty());
         assert_eq!(meta.formats[0].format_id, "80");
         assert_eq!(meta.formats[0].label, "1080p");
+    }
+
+    #[test]
+    fn maps_youtube_json_sets_platform_youtube() {
+        let v = serde_json::json!({
+            "id": "dQw4w9WgXcQ",
+            "title": "demo",
+            "webpage_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "formats": []
+        });
+        let meta = video_meta_from_yt_dlp_json(&v).unwrap();
+        assert_eq!(meta.platform, "youtube");
+        assert_eq!(meta.id, "dQw4w9WgXcQ");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn resolve_meta_youtube_passes_no_playlist_and_explicit_runtime() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp");
+        let args_file = dir.path().join("args.txt");
+        let deno = dir.path().join("deno");
+        std::fs::write(&deno, b"x").unwrap();
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n\
+                 printf '%s' '{{\"id\":\"dQw4w9WgXcQ\",\"title\":\"demo\",\
+                 \"webpage_url\":\"https://www.youtube.com/watch?v=dQw4w9WgXcQ\",\"formats\":[]}}'\n",
+                args_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let cfg = YtDlpConfig {
+            yt_dlp_path: script,
+            ffmpeg_path: None,
+            deno_path: Some(deno.clone()),
+        };
+        let meta = resolve_meta(
+            &children,
+            &cfg,
+            "https://youtu.be/dQw4w9WgXcQ?t=42&list=PL1",
+            None,
+            Platform::YouTube,
+        )
+        .await
+        .unwrap();
+        assert_eq!(meta.platform, "youtube");
+        let recorded = std::fs::read_to_string(&args_file).unwrap();
+        let args: Vec<&str> = recorded.lines().collect();
+        assert!(args.contains(&"-J"));
+        assert!(args.contains(&"--no-playlist"));
+        let js_pos = args.iter().position(|a| *a == "--js-runtimes").unwrap();
+        assert_eq!(args[js_pos + 1], format!("deno:{}", deno.display()));
+        assert!(args.contains(&"https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(!args.contains(&"--cookies"));
+
+        let missing = YtDlpConfig {
+            yt_dlp_path: cfg.yt_dlp_path.clone(),
+            ffmpeg_path: None,
+            deno_path: None,
+        };
+        let err = resolve_meta(
+            &children,
+            &missing,
+            "https://youtu.be/dQw4w9WgXcQ",
+            None,
+            Platform::YouTube,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("Deno"), "got: {err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn resolve_meta_bilibili_keeps_playlist_entries_and_needs_no_deno() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp");
+        let args_file = dir.path().join("args.txt");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n\
+                 printf '%s' '{{\"id\":\"BV1xx411c7mD\",\"title\":\"demo\",\
+                 \"webpage_url\":\"https://www.bilibili.com/video/BV1xx411c7mD\",\"formats\":[]}}'\n",
+                args_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let cfg = YtDlpConfig {
+            yt_dlp_path: script,
+            ffmpeg_path: None,
+            deno_path: None,
+        };
+        let meta = resolve_meta(
+            &children,
+            &cfg,
+            "https://www.bilibili.com/video/BV1xx411c7mD?p=2",
+            None,
+            Platform::Bilibili,
+        )
+        .await
+        .unwrap();
+        assert_eq!(meta.platform, "bilibili");
+        let recorded = std::fs::read_to_string(&args_file).unwrap();
+        let args: Vec<&str> = recorded.lines().collect();
+        assert!(args.contains(&"-J"));
+        assert!(
+            !args.contains(&"--no-playlist"),
+            "Bilibili multi-P relies on playlist entries from -J"
+        );
+        assert!(!args.contains(&"--js-runtimes"));
     }
 
     #[test]
@@ -3012,7 +3195,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             .unwrap();
         register_child(&children, "job-1", 7, download_child).expect("download registration");
 
-        let killed = kill_stale_resolves(&children).await;
+        let killed = kill_stale_resolves(&children, None).await;
         assert_eq!(
             killed, 2,
             "exactly the resolve-flow registrations (resolve + probe) are killed"
@@ -3044,6 +3227,37 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             "the superseded resolve's whole process group must be dead — a drop-only kill would leave the grandchild alive; pgrep -g {pgid} found: {}",
             String::from_utf8_lossy(&group_alive.stdout)
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_stale_resolves_is_scoped_to_one_platform() {
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let spawn = || {
+            tokio::process::Command::new("sleep")
+                .arg("30")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap()
+        };
+        for key in [
+            "meta:resolve:bilibili:1",
+            "meta:probe:bilibili:1",
+            "meta:resolve:youtube:1",
+            "meta:probe:youtube:1",
+        ] {
+            register_child(&children, key, 0, spawn()).expect("registration");
+        }
+
+        let killed = kill_stale_resolves(&children, Some("bilibili")).await;
+        assert_eq!(
+            killed, 2,
+            "only Bilibili's resolve/probe children are swept"
+        );
+        let remaining: Vec<String> = children.lock().unwrap().keys().cloned().collect();
+        assert!(remaining.contains(&"meta:resolve:youtube:1".to_string()));
+        assert!(remaining.contains(&"meta:probe:youtube:1".to_string()));
+        assert!(!remaining.iter().any(|k| k.contains("bilibili")));
     }
 
     /// B18: a group kill that lands reports the whole tree confirmed.
@@ -4278,7 +4492,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         .join();
 
         assert_eq!(
-            kill_stale_resolves(&children).await,
+            kill_stale_resolves(&children, None).await,
             1,
             "the sweep must still count and reap the superseded parse"
         );

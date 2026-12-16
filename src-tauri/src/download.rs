@@ -232,6 +232,8 @@ impl Downloader for YtDlpDownloader {
         token: u64,
         on_progress: Box<dyn Fn(ProgressUpdate) + Send>,
     ) -> Result<PathBuf, String> {
+        let platform = crate::platform::Platform::parse(&job.platform)
+            .ok_or_else(|| format!("不支持的平台: {}", job.platform))?;
         let work = fsutil::work_dir_for(&self.work_root, &job.id);
         if let Err(e) = fs::create_dir_all(&work) {
             return Err(e.to_string());
@@ -246,6 +248,7 @@ impl Downloader for YtDlpDownloader {
         ytdlp::download(
             ytdlp::DownloadRequest {
                 cfg: &self.cfg,
+                platform: &job.platform,
                 job_id: &job.id,
                 token,
                 url: &job.url,
@@ -253,7 +256,10 @@ impl Downloader for YtDlpDownloader {
                 audio_format: job.audio_format.as_deref(),
                 output_template: &output_template,
                 output_dir: &work,
-                cookies_path: self.cookies_path.as_deref(),
+                cookies_path: match platform {
+                    crate::platform::Platform::Bilibili => self.cookies_path.as_deref(),
+                    crate::platform::Platform::YouTube => None,
+                },
                 children: &self.children,
                 stop_flags: &self.stop_flags,
             },
@@ -519,8 +525,11 @@ impl DownloadManager {
         // concurrent insert.
         let mut existing_output = false;
         if !save_as_copy && settings.skip_existing {
-            let recorded =
-                lock_db(&self.db).find_done_output_paths(&job.video_id, job.page_index)?;
+            let recorded = lock_db(&self.db).find_done_output_paths(
+                &job.platform,
+                &job.video_id,
+                job.page_index,
+            )?;
             let audio_format = job.audio_format.as_deref();
             // Same prediction function and same inputs as check_conflict: the
             // uploader included, or a `%(uploader)s` template would make the
@@ -546,8 +555,12 @@ impl DownloadManager {
         let prepared;
         {
             let db = lock_db(&self.db);
-            let active =
-                db.has_active_job(&job.video_id, job.page_index, job.audio_format.as_deref())?;
+            let active = db.has_active_job(
+                &job.platform,
+                &job.video_id,
+                job.page_index,
+                job.audio_format.as_deref(),
+            )?;
             if active {
                 return Ok(EnqueueKind::DuplicateActive);
             }
@@ -605,6 +618,7 @@ impl DownloadManager {
     #[allow(clippy::too_many_arguments)]
     pub fn check_conflict(
         &self,
+        platform: &str,
         video_id: &str,
         page_indexes: &[u32],
         format_id: &str,
@@ -619,14 +633,14 @@ impl DownloadManager {
         let mut exists = false;
         let mut file_exists = false;
         for &page_index in page_indexes {
-            if db.has_active_job(video_id, page_index, audio_format)? {
+            if db.has_active_job(platform, video_id, page_index, audio_format)? {
                 downloading = true;
             }
-            match db.find_job_conflict(video_id, page_index, format_id, audio_format)? {
+            match db.find_job_conflict(platform, video_id, page_index, format_id, audio_format)? {
                 JobConflict::Done => exists = true,
                 JobConflict::Active | JobConflict::None => {}
             }
-            let recorded = db.find_done_output_paths(video_id, page_index)?;
+            let recorded = db.find_done_output_paths(platform, video_id, page_index)?;
             if recorded_output_exists(&recorded, audio_format)
                 || local_output_exists(
                     &save_dir,
@@ -3685,7 +3699,16 @@ mod tests {
 
         // The pre-check sees the file …
         let conflict = manager
-            .check_conflict("BV1xx", &[1], "80", None, "demo", "up", template)
+            .check_conflict(
+                "bilibili",
+                "BV1xx",
+                &[1],
+                "80",
+                None,
+                "demo",
+                "up",
+                template,
+            )
             .unwrap();
         assert!(
             conflict.file_exists,
@@ -3723,7 +3746,16 @@ mod tests {
         // The single-video pre-check predicts with the real uploader and sees
         // the existing product …
         let conflict = manager
-            .check_conflict("BV1xx", &[1], "80", None, "demo", "up", template)
+            .check_conflict(
+                "bilibili",
+                "BV1xx",
+                &[1],
+                "80",
+                None,
+                "demo",
+                "up",
+                template,
+            )
             .unwrap();
         assert!(
             conflict.file_exists,
@@ -3995,6 +4027,7 @@ mod tests {
 
         let mut conflict = manager
             .check_conflict(
+                "bilibili",
                 "BV1xx",
                 &[1, 2],
                 "80",
@@ -4013,6 +4046,7 @@ mod tests {
         std::fs::write(&file_path, b"x").unwrap();
         conflict = manager
             .check_conflict(
+                "bilibili",
                 "BV2yy",
                 &[1],
                 "80",
@@ -4028,6 +4062,7 @@ mod tests {
 
         let audio_conflict = manager
             .check_conflict(
+                "bilibili",
                 "BV2yy",
                 &[1],
                 "bestaudio",
@@ -4044,6 +4079,7 @@ mod tests {
         std::fs::write(&m4a_path, b"x").unwrap();
         let mp3_conflict = manager
             .check_conflict(
+                "bilibili",
                 "BV2yy",
                 &[1],
                 "bestaudio",
@@ -4056,6 +4092,7 @@ mod tests {
         assert!(!mp3_conflict.file_exists);
         let m4a_conflict = manager
             .check_conflict(
+                "bilibili",
                 "BV2yy",
                 &[1],
                 "bestaudio",
@@ -7870,6 +7907,7 @@ mod tests {
             .expect("skip-existing enqueue");
         manager
             .check_conflict(
+                "bilibili",
                 "BV1fresh",
                 &[1],
                 "80",

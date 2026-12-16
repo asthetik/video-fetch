@@ -17,7 +17,7 @@ const REFERER: &str = "https://www.bilibili.com/";
 ///
 /// Caller should pass an already-canonicalized URL when possible.
 pub async fn resolve_view(url: &str, client: &Client) -> AppResult<VideoMeta> {
-    let url = canonicalize_video_url(url);
+    let url = canonicalize_video_url(url).map_err(|e| AppError::Message(e.into()))?;
     let bvid = resolve_cache::extract_bilibili_id(&url)
         .ok_or_else(|| AppError::Message("无法从链接解析 BV 号，跳过 view 快路径".into()))?;
 

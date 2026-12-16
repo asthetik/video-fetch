@@ -30,7 +30,6 @@ CREATE TABLE IF NOT EXISTS jobs (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_jobs_dedupe ON jobs(video_id, page_index, format_id, status);
 CREATE TABLE IF NOT EXISTS resolve_cache (
   cache_key TEXT PRIMARY KEY,
   meta_json TEXT NOT NULL,
@@ -184,6 +183,13 @@ impl Db {
         if !migrated.is_empty() {
             tracing::info!(target: "core", "db: 迁移 jobs 表（新增 {}）", migrated.join("、"));
         }
+        // Created after the legacy-column migrations: an old database lacks
+        // `platform` when SCHEMA runs, so this index cannot live inside it.
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS idx_jobs_dedupe;
+             CREATE INDEX IF NOT EXISTS idx_jobs_dedupe_platform
+               ON jobs(platform, video_id, page_index, format_id, status);",
+        )?;
         Self::purge_legacy_resolve_cache(&conn)?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -434,6 +440,7 @@ impl Db {
     /// Prefer active (pending/running) over done when both exist.
     pub fn find_job_conflict(
         &self,
+        platform: &str,
         video_id: &str,
         page_index: u32,
         format_id: &str,
@@ -443,8 +450,8 @@ impl Db {
             .conn
             .query_row(
                 "SELECT status FROM jobs
-                 WHERE video_id = ?1 AND page_index = ?2 AND format_id = ?3
-                   AND audio_format IS ?4
+                 WHERE platform = ?1 AND video_id = ?2 AND page_index = ?3
+                   AND format_id = ?4 AND audio_format IS ?5
                    AND status IN ('pending', 'running', 'done')
                  ORDER BY CASE status
                    WHEN 'running' THEN 0
@@ -452,7 +459,7 @@ impl Db {
                    WHEN 'done' THEN 2
                  END
                  LIMIT 1",
-                params![video_id, page_index, format_id, audio_format],
+                params![platform, video_id, page_index, format_id, audio_format],
                 |row| row.get(0),
             )
             .optional()?;
@@ -470,15 +477,17 @@ impl Db {
     /// active slot until it is resumed or cancelled.
     pub fn has_active_job(
         &self,
+        platform: &str,
         video_id: &str,
         page_index: u32,
         audio_format: Option<&str>,
     ) -> AppResult<bool> {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM jobs
-             WHERE video_id = ?1 AND page_index = ?2 AND audio_format IS ?3
+             WHERE platform = ?1 AND video_id = ?2 AND page_index = ?3
+               AND audio_format IS ?4
                AND status IN ('pending', 'running', 'paused')",
-            params![video_id, page_index, audio_format],
+            params![platform, video_id, page_index, audio_format],
             |row| row.get(0),
         )?;
         Ok(count > 0)
@@ -487,15 +496,17 @@ impl Db {
     /// Output paths from completed jobs for this video page (any format).
     pub fn find_done_output_paths(
         &self,
+        platform: &str,
         video_id: &str,
         page_index: u32,
     ) -> AppResult<Vec<String>> {
         let mut stmt = self.conn.prepare(
             "SELECT output_path FROM jobs
-             WHERE video_id = ?1 AND page_index = ?2 AND status = 'done'
+             WHERE platform = ?1 AND video_id = ?2 AND page_index = ?3
+               AND status = 'done'
                AND output_path IS NOT NULL AND output_path != ''",
         )?;
-        let rows = stmt.query_map(params![video_id, page_index], |row| row.get(0))?;
+        let rows = stmt.query_map(params![platform, video_id, page_index], |row| row.get(0))?;
         let mut paths = Vec::new();
         for path in rows {
             paths.push(path?);
@@ -1387,7 +1398,8 @@ mod tests {
             .0;
         db.insert_job(&sample_job("80")).unwrap();
         assert_eq!(
-            db.find_job_conflict("BV1xx", 1, "80", None).unwrap(),
+            db.find_job_conflict("bilibili", "BV1xx", 1, "80", None)
+                .unwrap(),
             JobConflict::Done
         );
     }
@@ -1402,18 +1414,19 @@ mod tests {
         m4a.audio_format = Some("m4a".into());
         db.insert_job(&m4a).unwrap();
         assert_eq!(
-            db.find_job_conflict("BV1xx", 1, "bestaudio", Some("m4a"))
+            db.find_job_conflict("bilibili", "BV1xx", 1, "bestaudio", Some("m4a"))
                 .unwrap(),
             JobConflict::Done
         );
         // Same tier, different container: not the same file.
         assert_eq!(
-            db.find_job_conflict("BV1xx", 1, "bestaudio", Some("mp3"))
+            db.find_job_conflict("bilibili", "BV1xx", 1, "bestaudio", Some("mp3"))
                 .unwrap(),
             JobConflict::None
         );
         assert_eq!(
-            db.find_job_conflict("BV1xx", 1, "bestaudio", None).unwrap(),
+            db.find_job_conflict("bilibili", "BV1xx", 1, "bestaudio", None)
+                .unwrap(),
             JobConflict::None
         );
     }
@@ -1430,15 +1443,21 @@ mod tests {
         db.insert_job(&audio).unwrap();
 
         // A pending audio job blocks another audio request, but not a video one.
-        assert!(db.has_active_job("BV1xx", 1, Some("m4a")).unwrap());
-        assert!(!db.has_active_job("BV1xx", 1, None).unwrap());
+        assert!(
+            db.has_active_job("bilibili", "BV1xx", 1, Some("m4a"))
+                .unwrap()
+        );
+        assert!(!db.has_active_job("bilibili", "BV1xx", 1, None).unwrap());
 
         let mut video = sample_job_for_db("video-1");
         video.audio_format = None;
         db.insert_job(&video).unwrap();
 
-        assert!(db.has_active_job("BV1xx", 1, None).unwrap());
-        assert!(db.has_active_job("BV1xx", 1, Some("m4a")).unwrap());
+        assert!(db.has_active_job("bilibili", "BV1xx", 1, None).unwrap());
+        assert!(
+            db.has_active_job("bilibili", "BV1xx", 1, Some("m4a"))
+                .unwrap()
+        );
     }
 
     #[test]
@@ -1449,7 +1468,8 @@ mod tests {
             .0;
         db.insert_job(&sample_job("80")).unwrap();
         assert_eq!(
-            db.find_job_conflict("BV1xx", 1, "64", None).unwrap(),
+            db.find_job_conflict("bilibili", "BV1xx", 1, "64", None)
+                .unwrap(),
             JobConflict::None
         );
     }
@@ -1462,7 +1482,8 @@ mod tests {
             .0;
         db.insert_job(&sample_job("80")).unwrap();
         assert_eq!(
-            db.find_job_conflict("BV1xx", 1, "80", None).unwrap(),
+            db.find_job_conflict("bilibili", "BV1xx", 1, "80", None)
+                .unwrap(),
             JobConflict::Done
         );
 
@@ -1473,8 +1494,76 @@ mod tests {
         running.output_path = None;
         db.insert_job(&running).unwrap();
         assert_eq!(
-            db.find_job_conflict("BV1xx", 1, "80", None).unwrap(),
+            db.find_job_conflict("bilibili", "BV1xx", 1, "80", None)
+                .unwrap(),
             JobConflict::Active
+        );
+    }
+
+    #[test]
+    fn platform_scopes_conflicts_active_jobs_and_done_outputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        let new_index: Option<String> = db
+            .conn
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_jobs_dedupe_platform'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(new_index.as_deref(), Some("idx_jobs_dedupe_platform"));
+        let old_index: Option<String> = db
+            .conn
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_jobs_dedupe'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert!(
+            old_index.is_none(),
+            "superseded dedupe index must be dropped"
+        );
+        let mut bili = sample_job("80");
+        bili.id = "bili-done".into();
+        bili.video_id = "sameid".into();
+        bili.platform = "bilibili".into();
+        bili.output_path = Some("virtual/bili.mp4".into());
+        db.insert_job(&bili).unwrap();
+
+        assert_eq!(
+            db.find_job_conflict("youtube", "sameid", 1, "80", None)
+                .unwrap(),
+            JobConflict::None,
+            "a Bilibili done row must not conflict with YouTube"
+        );
+        assert!(
+            !db.has_active_job("youtube", "sameid", 1, None).unwrap(),
+            "Bilibili history must not make YouTube look active"
+        );
+        assert!(!db.has_active_job("bilibili", "sameid", 1, None).unwrap());
+        assert_eq!(
+            db.find_done_output_paths("youtube", "sameid", 1).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            db.find_done_output_paths("bilibili", "sameid", 1).unwrap(),
+            vec!["virtual/bili.mp4".to_string()]
+        );
+
+        let mut yt = sample_job_for_db("yt-active");
+        yt.video_id = "sameid".into();
+        yt.platform = "youtube".into();
+        db.insert_job(&yt).unwrap();
+        assert!(db.has_active_job("youtube", "sameid", 1, None).unwrap());
+        assert!(
+            !db.has_active_job("bilibili", "sameid", 1, None).unwrap(),
+            "the YouTube active row must not block a Bilibili job"
         );
     }
 
