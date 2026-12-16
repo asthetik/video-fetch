@@ -167,22 +167,25 @@ pub(crate) fn normalize_cover(pic: &str) -> String {
     if let Some(rest) = pic.strip_prefix("//") {
         return format!("https://{rest}");
     }
-    // The webview CSP allows https://*.hdslb.com only: a plain-http cover
-    // would be blocked and render as a broken tile. Parse instead of
-    // string-matching the authority, so host case and port forms cannot
-    // dodge the upgrade.
+    // The webview CSP allows only the Bilibili (hdslb.com) and YouTube
+    // (ytimg.com / img.youtube.com) image CDNs: a plain-http cover would be
+    // blocked and render as a broken tile. Parse instead of string-matching
+    // the authority, so host case and port forms cannot dodge the upgrade.
     let Ok(mut url) = url::Url::parse(pic) else {
         return pic.to_string();
     };
     if url.scheme() == "http" {
-        let is_hdslb = url
+        let allowed_host = url
             .host_str()
             .map(|host| {
-                host.eq_ignore_ascii_case("hdslb.com")
-                    || host.to_ascii_lowercase().ends_with(".hdslb.com")
+                let lower = host.to_ascii_lowercase();
+                lower == "hdslb.com"
+                    || lower.ends_with(".hdslb.com")
+                    || lower.ends_with(".ytimg.com")
+                    || lower == "img.youtube.com"
             })
             .unwrap_or(false);
-        if is_hdslb && url.set_scheme("https").is_ok() {
+        if allowed_host && url.set_scheme("https").is_ok() {
             return url.to_string();
         }
     }
@@ -351,7 +354,7 @@ mod tests {
     /// plain http renders as a broken tile. Protocol-relative and plain-http
     /// hdslb URLs both come out https; other hosts are untouched.
     #[test]
-    fn normalize_cover_upgrades_http_hdslb_only() {
+    fn normalize_cover_upgrades_http_cdn_hosts_only() {
         assert_eq!(
             normalize_cover("//i0.hdslb.com/bfs/archive/a.jpg"),
             "https://i0.hdslb.com/bfs/archive/a.jpg"
@@ -376,6 +379,26 @@ mod tests {
         assert_eq!(
             normalize_cover("http://evil-hdslb.com/x.jpg"),
             "http://evil-hdslb.com/x.jpg"
+        );
+        assert_eq!(
+            normalize_cover("http://i.ytimg.com/vi/abc/hqdefault.jpg"),
+            "https://i.ytimg.com/vi/abc/hqdefault.jpg"
+        );
+        assert_eq!(
+            normalize_cover("//i.ytimg.com/vi/abc/hqdefault.jpg"),
+            "https://i.ytimg.com/vi/abc/hqdefault.jpg"
+        );
+        assert_eq!(
+            normalize_cover("http://img.youtube.com/vi/abc/0.jpg"),
+            "https://img.youtube.com/vi/abc/0.jpg"
+        );
+        assert_eq!(
+            normalize_cover("HTTP://I.YTIMG.COM/vi/a/hq.jpg"),
+            "https://i.ytimg.com/vi/a/hq.jpg"
+        );
+        assert_eq!(
+            normalize_cover("http://evil-ytimg.com/x.jpg"),
+            "http://evil-ytimg.com/x.jpg"
         );
     }
 

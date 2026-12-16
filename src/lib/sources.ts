@@ -8,11 +8,8 @@ import type { CheckConflictArgs, EnqueueArgs } from "./tauri.ts";
 
 export type SourceId = "bilibili" | "youtube";
 
-/**
- * Sources enabled in the sidebar/source switcher. YouTube is declared in the
- * type and runtime registry already; it joins this list when its page lands.
- */
-export const SOURCE_IDS = ["bilibili"] as const satisfies readonly SourceId[];
+/** Sources enabled in the sidebar/source switcher, in sidebar order. */
+export const SOURCE_IDS = ["bilibili", "youtube"] as const satisfies readonly SourceId[];
 export type EnabledSourceId = (typeof SOURCE_IDS)[number];
 
 export function isSourcePage(page: string): page is EnabledSourceId {
@@ -24,19 +21,26 @@ export interface SourceConfig {
   label: string;
   /** Icon key rendered by Sidebar; kept out of this module so it stays testable in Node. */
   icon: "bilibili" | "youtube";
-  /** Composer placeholder (YouTube gets its own copy when its page lands). */
+  /** Composer placeholder shown on this source page. */
   placeholder: string;
   /** Whether this source owns Bilibili-style login/cookie UI and auth events. */
   hasAuth: boolean;
 }
 
-export const SOURCE_CONFIGS: Partial<Record<SourceId, SourceConfig>> = {
+export const SOURCE_CONFIGS: Record<SourceId, SourceConfig> = {
   bilibili: {
     id: "bilibili",
     label: "哔哩哔哩",
     icon: "bilibili",
     placeholder: "粘贴哔哩哔哩视频链接或 UP 主空间地址…",
     hasAuth: true,
+  },
+  youtube: {
+    id: "youtube",
+    label: "YouTube",
+    icon: "youtube",
+    placeholder: "粘贴 YouTube 视频链接…",
+    hasAuth: false,
   },
 };
 
@@ -46,10 +50,68 @@ export interface SourceNavEntry {
   icon: SourceConfig["icon"];
 }
 
-export const SOURCE_NAV: SourceNavEntry[] = SOURCE_IDS.flatMap((id) => {
-  const config = SOURCE_CONFIGS[id];
-  return config ? [{ id, label: config.label, icon: config.icon }] : [];
-});
+export const SOURCE_NAV: SourceNavEntry[] = SOURCE_IDS.map((id) => ({
+  id,
+  label: SOURCE_CONFIGS[id].label,
+  icon: SOURCE_CONFIGS[id].icon,
+}));
+
+// Keep these host allowlists in sync with src-tauri/src/platform/{bilibili,youtube}.rs.
+const BILIBILI_HOSTS = new Set([
+  "bilibili.com",
+  "www.bilibili.com",
+  "m.bilibili.com",
+  "b23.tv",
+  "www.b23.tv",
+  "space.bilibili.com",
+]);
+
+const YOUTUBE_HOSTS = new Set([
+  "youtube.com",
+  "www.youtube.com",
+  "m.youtube.com",
+  "music.youtube.com",
+  "youtu.be",
+  "youtube-nocookie.com",
+  "www.youtube-nocookie.com",
+]);
+
+/** Which source page owns a pasted http(s) URL; null for unknown/malformed hosts. */
+export function sourceIdForUrl(raw: string): SourceId | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (BILIBILI_HOSTS.has(host)) {
+    return "bilibili";
+  }
+  if (YOUTUBE_HOSTS.has(host)) {
+    return "youtube";
+  }
+  return null;
+}
+
+/** User-facing rejection for a URL pasted into `sourceId`'s page, or null when owned. */
+export function sourceRejectionForUrl(
+  sourceId: SourceId,
+  raw: string,
+): string | null {
+  const owner = sourceIdForUrl(raw);
+  if (!owner) {
+    return "请粘贴哔哩哔哩或 YouTube 视频链接";
+  }
+  if (owner !== sourceId) {
+    const label = SOURCE_CONFIGS[owner]?.label ?? owner;
+    return `请在「${label}」页面粘贴该链接`;
+  }
+  return null;
+}
 
 export interface SourceRuntime {
   id: SourceId;

@@ -4,25 +4,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { logUi } from "../lib/activityLog";
 import { videoFormatsHint } from "../lib/videoFormatsHint";
 import { api } from "../lib/tauri";
-import type { FormatOption, VideoMeta } from "../types";
+import type { VideoMeta } from "../types";
 import type { SourceRuntime } from "../lib/sources";
+import {
+  allowFlacForPlatform,
+  pickDefaultFormat,
+  sortFormats,
+} from "../lib/formatSorting";
 import { IconButton } from "./IconButton";
-
-/** Highest resolution first, then highest bitrate within the same resolution. */
-function sortFormats(formats: FormatOption[]): FormatOption[] {
-  return [...formats].sort((a, b) => {
-    const heightDiff = (b.height ?? 0) - (a.height ?? 0);
-    if (heightDiff !== 0) {
-      return heightDiff;
-    }
-    return (b.tbr ?? 0) - (a.tbr ?? 0);
-  });
-}
-
-function pickDefaultFormat(formats: FormatOption[]): FormatOption | null {
-  const sorted = sortFormats(formats);
-  return sorted[0] ?? null;
-}
 
 interface VideoCardProps {
   runtime: SourceRuntime;
@@ -56,24 +45,28 @@ export function VideoCard({
   const prevVideoIdRef = useRef<string | null>(null);
   const prevActiveRef = useRef(true);
 
-  const sortedFormats = useMemo(() => sortFormats(meta.formats), [meta.formats]);
+  const sortedFormats = useMemo(
+    () => sortFormats(meta.formats, meta.platform),
+    [meta.formats, meta.platform],
+  );
   const formatsHint = videoFormatsHint(
     meta.formats.length,
     meta.audio_formats.length,
   );
   const sortedAudioFormats = useMemo(
-    () => sortFormats(meta.audio_formats),
-    [meta.audio_formats],
+    () => sortFormats(meta.audio_formats, meta.platform),
+    [meta.audio_formats, meta.platform],
   );
   const audioIsHires =
     sortedAudioFormats.find((f) => f.format_id === selectedAudioId)?.hires ??
     false;
+  const allowFlac = allowFlacForPlatform(meta.platform);
 
   useEffect(() => {
-    if (!audioIsHires && audioFormat === "flac") {
+    if ((!audioIsHires || !allowFlac) && audioFormat === "flac") {
       setAudioFormat("m4a");
     }
-  }, [audioIsHires, audioFormat]);
+  }, [audioIsHires, allowFlac, audioFormat]);
 
   useEffect(() => {
     const videoChanged = prevVideoIdRef.current !== meta.id;
@@ -89,13 +82,13 @@ export function VideoCard({
       if (!videoChanged && prev && meta.formats.some((f) => f.format_id === prev)) {
         return prev;
       }
-      return pickDefaultFormat(meta.formats)?.format_id ?? "";
+      return pickDefaultFormat(meta.formats, meta.platform)?.format_id ?? "";
     });
     setSelectedAudioId((prev) => {
       if (!videoChanged && prev && meta.audio_formats.some((f) => f.format_id === prev)) {
         return prev;
       }
-      return pickDefaultFormat(meta.audio_formats)?.format_id ?? "";
+      return pickDefaultFormat(meta.audio_formats, meta.platform)?.format_id ?? "";
     });
   }, [meta]);
 
@@ -146,7 +139,10 @@ export function VideoCard({
   async function handleDownload() {
     const selectedId = mode === "audio" ? selectedAudioId : selectedFormatId;
     if (!selectedId || selectedPages.size === 0) {
-      setError(mode === "audio" ? "请选择音质并至少勾选一个分 P" : "请选择清晰度并至少勾选一个分 P");
+      const suffix = meta.pages.length > 1 ? "并至少勾选一个分 P" : "";
+      setError(
+        `${mode === "audio" ? "请选择音质" : "请选择清晰度"}${suffix}`,
+      );
       setInfo(null);
       return;
     }
@@ -365,15 +361,21 @@ export function VideoCard({
                 setAudioFormat(e.target.value as "m4a" | "mp3" | "flac")
               }
             >
-              {(["m4a", "mp3", "flac"] as const).map((fmt) => (
-                <option key={fmt} value={fmt} disabled={fmt === "flac" && !audioIsHires}>
-                  {fmt === "flac"
-                    ? audioIsHires
-                      ? "FLAC"
-                      : "FLAC（需 Hi-Res）"
-                    : fmt}
-                </option>
-              ))}
+              {(["m4a", "mp3", "flac"] as const)
+                .filter((fmt) => allowFlac || fmt !== "flac")
+                .map((fmt) => (
+                  <option
+                    key={fmt}
+                    value={fmt}
+                    disabled={fmt === "flac" && !audioIsHires}
+                  >
+                    {fmt === "flac"
+                      ? audioIsHires
+                        ? "FLAC"
+                        : "FLAC（需 Hi-Res）"
+                      : fmt}
+                  </option>
+                ))}
             </select>
           </div>
         </div>

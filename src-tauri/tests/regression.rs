@@ -552,3 +552,186 @@ async fn concurrent_same_destination_jobs_never_share_staging() {
     support::oracles::assert_delivered_merged(&h.ffmpeg, &delivered[0]);
     assert_no_staging(&h.save_dir);
 }
+
+/// End-to-end YouTube job through the real manager + real yt-dlp/ffmpeg pair.
+/// A wrapper records the exact argv and rewrites only the YouTube URL to the
+/// local HLS fixture so the test stays offline and deterministic. It pins the
+/// platform-scoped plumbing: the job reaches Done with a merged file, yt-dlp
+/// receives `--js-runtimes deno:<path>` and `--no-playlist`, and the manager's
+/// Bilibili cookie jar is never passed for a youtube job.
+///
+/// Value: protects=YouTube job download path, explicit Deno runtime wiring,
+/// and cookie isolation; fails_when=platform config drops --js-runtimes, the
+/// youtube job leaks --cookies, or the merge pipeline regresses for youtube.
+#[cfg(unix)]
+#[tokio::test]
+async fn youtube_job_downloads_with_deno_and_without_bilibili_cookies() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+    use video_fetch_lib::testing::{AppSettings, Db, DownloadJob, DownloadManager, YtDlpConfig};
+
+    let ffmpeg = support::harness::find_sidecar("ffmpeg");
+    let real_ytdlp = support::harness::find_sidecar("yt-dlp");
+    let fx = support::fixture::ensure(&ffmpeg);
+    let server = support::server::TestServer::start(&fx.dir);
+    let local_url = server.url(1, "master.m3u8");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    struct ProcessGuard {
+        marker: String,
+    }
+    impl Drop for ProcessGuard {
+        fn drop(&mut self) {
+            support::oracles::kill_processes_containing(&self.marker);
+        }
+    }
+    let _process_guard = ProcessGuard {
+        marker: tmp.path().to_string_lossy().into_owned(),
+    };
+
+    let args_file = tmp.path().join("yt-args.txt");
+    let deno = tmp.path().join("deno");
+    let cookies = tmp.path().join("cookies.txt");
+    std::fs::write(&deno, b"dummy-deno").unwrap();
+    std::fs::write(&cookies, b"# Netscape HTTP Cookie File\n").unwrap();
+
+    let wrapper = tmp.path().join("yt-dlp-wrapper");
+    // Use bash arrays for a clean URL substitution while recording argv.
+    let wrapper_src = format!(
+        "#!/bin/bash\n\
+         args=()\n\
+         replaced=0\n\
+         for a in \"$@\"; do\n\
+           printf '%s\\n' \"$a\" >> \"{args_file}\"\n\
+           case \"$a\" in\n\
+             https://www.youtube.com/watch?v=*|https://youtu.be/*|https://m.youtube.com/watch?v=*)\n\
+               printf 'REPLACED=%s\\n' \"$a\" >> \"{args_file}\"\n\
+               args+=(\"{local}\")\n\
+               replaced=1\n\
+               ;;\n\
+             *)\n\
+               args+=(\"$a\")\n\
+               ;;\n\
+           esac\n\
+         done\n\
+         if [ \"$replaced\" != 1 ]; then\n\
+           printf 'NO_REPLACEMENT\\n' >> \"{args_file}\"\n\
+           exit 99\n\
+         fi\n\
+         exec \"{real}\" \"${{args[@]}}\"\n",
+        args_file = args_file.display(),
+        local = local_url,
+        real = real_ytdlp.display(),
+    );
+    std::fs::write(&wrapper, wrapper_src).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let work_root = tmp.path().join("work");
+    let save_dir = tmp.path().join("downloads");
+    std::fs::create_dir_all(&work_root).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    let db_path = tmp.path().join("jobs.db");
+    let settings = AppSettings {
+        save_dir: save_dir.to_string_lossy().into_owned(),
+        concurrency: 1,
+        filename_template: "yt_clip.%(ext)s".into(),
+        skip_existing: false,
+    };
+    let cfg = YtDlpConfig {
+        yt_dlp_path: wrapper,
+        ffmpeg_path: Some(ffmpeg.clone()),
+        deno_path: Some(deno.clone()),
+    };
+    let manager = DownloadManager::with_ytdlp(
+        Db::open(&db_path).expect("open test db"),
+        settings,
+        cfg,
+        Some(cookies.clone()),
+        Arc::new(support::harness::CountingEmitter::default()),
+        work_root,
+    )
+    .expect("build manager");
+
+    let job = manager
+        .enqueue(
+            DownloadJob {
+                id: String::new(),
+                url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+                video_id: "dQw4w9WgXcQ".into(),
+                page_index: 1,
+                format_id: "bestvideo+bestaudio".into(),
+                audio_format: None,
+                title: "yt clip".into(),
+                uploader: String::new(),
+                output_template: "yt_clip.%(ext)s".into(),
+                status: JobStatus::Pending,
+                progress: 0.0,
+                error: None,
+                output_path: None,
+                thumbnail_url: None,
+                duration_secs: None,
+                file_size: None,
+                created_at: None,
+                batch_id: None,
+                platform: "youtube".into(),
+            },
+            false,
+        )
+        .expect("enqueue youtube job");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    loop {
+        let current = manager
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|j| j.id == job.id)
+            .expect("job row");
+        if current.status == JobStatus::Done {
+            break;
+        }
+        assert!(
+            current.status != JobStatus::Failed,
+            "youtube job failed: {:?}",
+            current.error
+        );
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "youtube job did not finish; status={:?}",
+            current.status
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let delivered = files_with_prefix(&save_dir, "yt_clip.");
+    assert_eq!(delivered.len(), 1, "one youtube deliverable: {delivered:?}");
+    support::oracles::assert_delivered_merged(&ffmpeg, &delivered[0]);
+
+    let recorded = std::fs::read_to_string(&args_file).unwrap();
+    let args: Vec<&str> = recorded.lines().collect();
+    assert!(args.contains(&"--no-playlist"));
+    let js_pos = args
+        .iter()
+        .position(|a| *a == "--js-runtimes")
+        .expect("youtube job must pass --js-runtimes");
+    assert_eq!(args[js_pos + 1], format!("deno:{}", deno.display()));
+    assert!(
+        !args.contains(&"--cookies"),
+        "youtube jobs must not receive the Bilibili cookie jar: {args:?}"
+    );
+    assert!(
+        args.contains(&"https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+        "expected the canonical youtube URL in args: {args:?}"
+    );
+    assert!(
+        recorded.contains("REPLACED="),
+        "wrapper must record a matched replacement: {recorded}"
+    );
+    assert!(
+        server.counts(1).playlists >= 1,
+        "the wrapper must have routed the youtube URL to the local HLS fixture"
+    );
+
+    manager.shutdown_for_exit();
+}

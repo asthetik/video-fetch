@@ -500,7 +500,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
         <EmptyState
           icon={HistoryIcon}
           title="还没有下载记录"
-          desc="去主页粘贴一个 B 站链接试试"
+          desc="去主页粘贴一个视频链接试试"
           actionLabel="去主页"
           onAction={onGoHome}
         />

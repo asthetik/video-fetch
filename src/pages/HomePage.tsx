@@ -23,7 +23,12 @@ import { SpaceListView } from "../components/SpaceListView";
 import { UrlBar } from "../components/UrlBar";
 import { VideoCard } from "../components/VideoCard";
 import type { AuthStatus as AuthStatusType, VideoMeta } from "../types";
-import type { SourceRuntime } from "../lib/sources";
+import {
+  SOURCE_CONFIGS,
+  sourceRejectionForUrl,
+  type SourceRuntime,
+} from "../lib/sources";
+import { SourceGlyph } from "../components/SourceGlyph";
 
 function hasUsableCookies(status: AuthStatusType): boolean {
   return status === "logged_in";
@@ -80,6 +85,26 @@ export function HomePage({
       force = false,
       clearExisting = !force,
     ): Promise<boolean> => {
+      // Each source page owns only its own hosts. A pasted link for another
+      // source is refused here so a YouTube page can never open Bilibili
+      // space/auth flows (and vice versa) by typing a foreign URL.
+      const rejection = sourceRejectionForUrl(runtime.id, nextUrl);
+      if (rejection) {
+        // Retire any in-flight resolve for this page before showing the error.
+        discardEpochRef.current += 1;
+        requestIdRef.current = 0;
+        setLoading(false);
+        setMeta(null);
+        setSpace(null);
+        setResolveStatus((s) =>
+          reduceResolveStatus(s, {
+            type: "resolve_rejected",
+            message: rejection,
+            hasCard: false,
+          }),
+        );
+        return false;
+      }
       // The backend allocates the id: a locally generated one could be
       // crafted to poison the backend's active generation. The claim is
       // one IPC round-trip; in that window a newer claim may settle first
@@ -375,6 +400,7 @@ export function HomePage({
   }
 
   const saveDirLabel = workspaceSaveDirLabel(saveDir, saveDirNotice);
+  const sourceConfig = SOURCE_CONFIGS[runtime.id];
 
   return (
     <>
@@ -406,6 +432,13 @@ export function HomePage({
           onDiscard={discardResolve}
           resetSignal={newDownloadSignal}
           focusToken={focusToken}
+          placeholder={sourceConfig.placeholder}
+          icon={
+            <SourceGlyph
+              icon={sourceConfig.icon}
+              className="composer-glyph"
+            />
+          }
         />
       </div>
 

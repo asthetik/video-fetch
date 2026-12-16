@@ -88,7 +88,7 @@ test("About keeps the unboxed identity header and original copy", () => {
   assert.match(about, /<div className="about-name">影取 Video Fetch<\/div>/);
   assert.match(
     about,
-    /<p className="about-tag">\s*轻量桌面视频下载器；当前支持哔哩哔哩（B 站），下载引擎为 yt-dlp。\s*<\/p>/,
+    /<p className="about-tag">\s*轻量桌面视频下载器；当前支持哔哩哔哩（B 站）与 YouTube，下载引擎为 yt-dlp。\s*<\/p>/,
   );
   assert.match(about, /className=\{`m-section about-section\$\{active \? " active" : ""\}`\}/);
 });

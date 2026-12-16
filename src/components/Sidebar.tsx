@@ -8,9 +8,9 @@ import {
   Settings2,
 } from "lucide-react";
 import { BrandMark } from "./BrandMark";
-import { BiliGlyph } from "./BiliGlyph";
 import { isMacUserAgent } from "../lib/platform";
 import { SOURCE_NAV, type SourceNavEntry } from "../lib/sources";
+import { SourceGlyph } from "./SourceGlyph";
 import type { AppPage, GlobalPage } from "./PageTransition";
 import type { SettingsSection } from "./settings/types";
 
@@ -30,9 +30,7 @@ interface NavEntry {
 }
 
 function sourceNavIcon(entry: SourceNavEntry): ReactNode {
-  return entry.icon === "bilibili" ? (
-    <BiliGlyph className="nav-glyph" />
-  ) : null;
+  return <SourceGlyph icon={entry.icon} className="nav-glyph" />;
 }
 
 const SOURCE_ENTRIES: NavEntry[] = SOURCE_NAV.map((entry) => ({

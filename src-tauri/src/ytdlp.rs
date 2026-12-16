@@ -1156,15 +1156,18 @@ fn cfg_command(cfg: &YtDlpConfig, cookies_path: Option<&Path>) -> Command {
     cmd
 }
 
-/// Canonicalize platform URLs strictly, but leave non-platform loopback URLs
-/// intact for the lower-level yt-dlp entry points (integration/soak fixtures
-/// serve local HLS URLs here; production commands gate with
-/// `platform::require_supported` before reaching this layer).
+/// Canonicalize platform URLs strictly, but leave non-platform URLs intact
+/// for the lower-level yt-dlp entry points (integration fixtures serve local
+/// HLS URLs through this layer; production commands gate with
+/// `platform::require_supported` before reaching here).
 fn canonicalize_for_ytdlp(raw: &str) -> AppResult<String> {
     let trimmed = raw.trim();
     if crate::platform::platform_for_url(trimmed).is_some() {
         return canonicalize_video_url(trimmed).map_err(|e| AppError::Message(e.into()));
     }
+    // Integration fixtures serve loopback HLS URLs through the lower-level
+    // yt-dlp entry points; production paths gate with require_supported and
+    // must never hand an arbitrary URL to yt-dlp.
     #[cfg(any(test, feature = "test-utils"))]
     {
         if let Ok(url) = url::Url::parse(trimmed) {
