@@ -3043,6 +3043,15 @@ mod tests {
         );
         let already = "%(title)s [P%(playlist_index)s].%(ext)s";
         assert_eq!(ensure_playlist_index_template(already, true), already);
+        let title_only = "%(title)s.%(ext)s";
+        assert_eq!(
+            ensure_playlist_index_template(title_only, false),
+            title_only
+        );
+        assert_eq!(
+            ensure_playlist_index_template(title_only, true),
+            "%(title)s [P%(playlist_index)s].%(ext)s"
+        );
     }
 }
 

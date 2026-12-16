@@ -1,20 +1,8 @@
 import { useState } from "react";
+import { findNamingPreset, NAMING_PRESETS } from "../../lib/namingPresets";
 import { NamingPreview } from "../NamingPreview";
 import { SettingsGate } from "./SettingsGate";
 import type { SettingsDraftController } from "./useSettingsDraft";
-
-const NAMING_PRESETS: { label: string; template: string }[] = [
-  { label: "标题 + ID", template: "%(title)s [%(id)s].%(ext)s" },
-  { label: "UP主 / 标题", template: "%(uploader)s/%(title)s [%(id)s].%(ext)s" },
-  {
-    label: "日期_标题",
-    template: "%(timestamp>%Y-%m-%dT%H-%M-%S)s_%(title)s.%(ext)s",
-  },
-  {
-    label: "日期_标题+ID",
-    template: "%(timestamp>%Y-%m-%dT%H-%M-%S)s_%(title)s [%(id)s].%(ext)s",
-  },
-];
 
 interface NamingSectionProps {
   active: boolean;
@@ -37,9 +25,7 @@ export function NamingSection({ active, draft }: NamingSectionProps) {
       </h2>
       <SettingsGate state={state} onRetry={() => void reload()}>
         {(settings) => {
-          const activePreset = NAMING_PRESETS.find(
-            (preset) => preset.template === settings.filename_template,
-          );
+          const activePreset = findNamingPreset(settings.filename_template);
           return (
             <div className="mcard">
               <div className="set-row col">
