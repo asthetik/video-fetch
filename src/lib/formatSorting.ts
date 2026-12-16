@@ -13,8 +13,9 @@ export function sortFormats(
       return heightDiff;
     }
     if (preferAvc) {
-      const aAvc = a.label.includes("AVC");
-      const bAvc = b.label.includes("AVC");
+      const avc = /\b(?:avc1|avc|h\.?264)\b/i;
+      const aAvc = avc.test(a.label);
+      const bAvc = avc.test(b.label);
       if (aAvc !== bAvc) {
         return aAvc ? -1 : 1;
       }

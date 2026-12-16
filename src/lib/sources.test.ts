@@ -6,6 +6,7 @@ import {
   SOURCE_NAV,
   isSourcePage,
   sourceIdForUrl,
+  sourceRejectionForUrl,
 } from "./sources.ts";
 
 test("enabled source registry is internally consistent", () => {
@@ -47,4 +48,31 @@ test("sourceIdForUrl routes exact host allowlists and rejects foreign/unsupporte
   assert.equal(sourceIdForUrl("file:///tmp/x"), null);
   assert.equal(sourceIdForUrl("not a url"), null);
   assert.equal(sourceIdForUrl("--version"), null);
+});
+
+test("source page rejection enforces ownership and rejects unknown hosts", () => {
+  assert.equal(
+    sourceRejectionForUrl("bilibili", "https://www.bilibili.com/video/BV1xx411c7mD"),
+    null,
+  );
+  assert.equal(
+    sourceRejectionForUrl("youtube", "https://youtu.be/dQw4w9WgXcQ"),
+    null,
+  );
+  assert.match(
+    sourceRejectionForUrl("youtube", "https://space.bilibili.com/470995011") ?? "",
+    /哔哩哔哩/,
+  );
+  assert.match(
+    sourceRejectionForUrl("bilibili", "https://www.youtube.com/watch?v=dQw4w9WgXcQ") ?? "",
+    /YouTube/,
+  );
+  assert.match(
+    sourceRejectionForUrl("bilibili", "https://example.com/x") ?? "",
+    /请粘贴/,
+  );
+  assert.match(
+    sourceRejectionForUrl("youtube", "【分享】https://youtu.be/dQw4w9WgXcQ") ?? "",
+    /请粘贴/,
+  );
 });

@@ -601,18 +601,28 @@ async fn youtube_job_downloads_with_deno_and_without_bilibili_cookies() {
     let wrapper_src = format!(
         "#!/bin/bash\n\
          args=()\n\
+         replaced=0\n\
          for a in \"$@\"; do\n\
-           printf '%s\\n' \"$a\" >> \"{}\"\n\
-           if [ \"$a\" = \"https://www.youtube.com/watch?v=dQw4w9WgXcQ\" ]; then\n\
-             args+=(\"{}\")\n\
-           else\n\
-             args+=(\"$a\")\n\
-           fi\n\
+           printf '%s\\n' \"$a\" >> \"{args_file}\"\n\
+           case \"$a\" in\n\
+             https://www.youtube.com/watch?v=*|https://youtu.be/*|https://m.youtube.com/watch?v=*)\n\
+               printf 'REPLACED=%s\\n' \"$a\" >> \"{args_file}\"\n\
+               args+=(\"{local}\")\n\
+               replaced=1\n\
+               ;;\n\
+             *)\n\
+               args+=(\"$a\")\n\
+               ;;\n\
+           esac\n\
          done\n\
-         exec \"{}\" \"${{args[@]}}\"\n",
-        args_file.display(),
-        local_url,
-        real_ytdlp.display()
+         if [ \"$replaced\" != 1 ]; then\n\
+           printf 'NO_REPLACEMENT\\n' >> \"{args_file}\"\n\
+           exit 99\n\
+         fi\n\
+         exec \"{real}\" \"${{args[@]}}\"\n",
+        args_file = args_file.display(),
+        local = local_url,
+        real = real_ytdlp.display(),
     );
     std::fs::write(&wrapper, wrapper_src).unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -713,6 +723,10 @@ async fn youtube_job_downloads_with_deno_and_without_bilibili_cookies() {
     assert!(
         args.contains(&"https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
         "expected the canonical youtube URL in args: {args:?}"
+    );
+    assert!(
+        recorded.contains("REPLACED="),
+        "wrapper must record a matched replacement: {recorded}"
     );
     assert!(
         server.counts(1).playlists >= 1,

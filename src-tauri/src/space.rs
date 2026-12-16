@@ -181,7 +181,6 @@ pub(crate) fn normalize_cover(pic: &str) -> String {
                 let lower = host.to_ascii_lowercase();
                 lower == "hdslb.com"
                     || lower.ends_with(".hdslb.com")
-                    || lower == "ytimg.com"
                     || lower.ends_with(".ytimg.com")
                     || lower == "img.youtube.com"
             })
@@ -392,10 +391,6 @@ mod tests {
         assert_eq!(
             normalize_cover("http://img.youtube.com/vi/abc/0.jpg"),
             "https://img.youtube.com/vi/abc/0.jpg"
-        );
-        assert_eq!(
-            normalize_cover("http://ytimg.com/x.jpg"),
-            "https://ytimg.com/x.jpg"
         );
         assert_eq!(
             normalize_cover("HTTP://I.YTIMG.COM/vi/a/hq.jpg"),

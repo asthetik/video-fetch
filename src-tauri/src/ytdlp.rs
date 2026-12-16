@@ -1162,10 +1162,26 @@ fn cfg_command(cfg: &YtDlpConfig, cookies_path: Option<&Path>) -> Command {
 /// `platform::require_supported` before reaching here).
 fn canonicalize_for_ytdlp(raw: &str) -> AppResult<String> {
     let trimmed = raw.trim();
-    if crate::platform::platform_for_url(trimmed).is_none() {
-        return Ok(trimmed.to_string());
+    if crate::platform::platform_for_url(trimmed).is_some() {
+        return canonicalize_video_url(trimmed).map_err(|e| AppError::Message(e.into()));
     }
-    canonicalize_video_url(trimmed).map_err(|e| AppError::Message(e.into()))
+    // Integration fixtures serve loopback HLS URLs through the lower-level
+    // yt-dlp entry points; production paths gate with require_supported and
+    // must never hand an arbitrary URL to yt-dlp.
+    #[cfg(any(test, feature = "test-utils"))]
+    {
+        if let Ok(url) = url::Url::parse(trimmed) {
+            let loopback = url
+                .host_str()
+                .is_some_and(|host| matches!(host, "127.0.0.1" | "localhost" | "[::1]"));
+            if loopback {
+                return Ok(trimmed.to_string());
+            }
+        }
+    }
+    Err(AppError::Message(
+        "暂不支持该链接，当前版本支持哔哩哔哩（B 站）和 YouTube".into(),
+    ))
 }
 
 pub async fn resolve_meta(

@@ -25,7 +25,7 @@ import { VideoCard } from "../components/VideoCard";
 import type { AuthStatus as AuthStatusType, VideoMeta } from "../types";
 import {
   SOURCE_CONFIGS,
-  sourceIdForUrl,
+  sourceRejectionForUrl,
   type SourceRuntime,
 } from "../lib/sources";
 import { SourceGlyph } from "../components/SourceGlyph";
@@ -88,9 +88,8 @@ export function HomePage({
       // Each source page owns only its own hosts. A pasted link for another
       // source is refused here so a YouTube page can never open Bilibili
       // space/auth flows (and vice versa) by typing a foreign URL.
-      const owner = sourceIdForUrl(nextUrl);
-      if (owner && owner !== runtime.id) {
-        const label = SOURCE_CONFIGS[owner]?.label ?? owner;
+      const rejection = sourceRejectionForUrl(runtime.id, nextUrl);
+      if (rejection) {
         // Retire any in-flight resolve for this page before showing the error.
         discardEpochRef.current += 1;
         requestIdRef.current = 0;
@@ -100,7 +99,7 @@ export function HomePage({
         setResolveStatus((s) =>
           reduceResolveStatus(s, {
             type: "resolve_rejected",
-            message: `请在「${label}」页面粘贴该链接`,
+            message: rejection,
             hasCard: false,
           }),
         );

@@ -10,7 +10,7 @@ function tauriRuntime(id: SourceId, hasAuth: boolean): SourceRuntime {
     resolveUrl: (url, force, requestId) =>
       api.resolveUrl(url, force, requestId),
     checkDownloadConflict: (args) =>
-      api.checkDownloadConflict({ ...args, platform: args.platform ?? id }),
+      api.checkDownloadConflict({ ...args, platform: id }),
     enqueue: (args) => api.enqueue(args),
   };
 }

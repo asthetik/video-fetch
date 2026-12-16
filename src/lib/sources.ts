@@ -56,6 +56,7 @@ export const SOURCE_NAV: SourceNavEntry[] = SOURCE_IDS.map((id) => ({
   icon: SOURCE_CONFIGS[id].icon,
 }));
 
+// Keep these host allowlists in sync with src-tauri/src/platform/{bilibili,youtube}.rs.
 const BILIBILI_HOSTS = new Set([
   "bilibili.com",
   "www.bilibili.com",
@@ -92,6 +93,22 @@ export function sourceIdForUrl(raw: string): SourceId | null {
   }
   if (YOUTUBE_HOSTS.has(host)) {
     return "youtube";
+  }
+  return null;
+}
+
+/** User-facing rejection for a URL pasted into `sourceId`'s page, or null when owned. */
+export function sourceRejectionForUrl(
+  sourceId: SourceId,
+  raw: string,
+): string | null {
+  const owner = sourceIdForUrl(raw);
+  if (!owner) {
+    return "请粘贴哔哩哔哩或 YouTube 视频链接";
+  }
+  if (owner !== sourceId) {
+    const label = SOURCE_CONFIGS[owner]?.label ?? owner;
+    return `请在「${label}」页面粘贴该链接`;
   }
   return null;
 }

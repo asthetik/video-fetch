@@ -30,8 +30,7 @@ test("composer accepts per-source placeholder and glyph from config", () => {
 });
 
 
-test("source pages reject links owned by another source", () => {
-  assert.match(home, /const owner = sourceIdForUrl\(nextUrl\);/);
-  assert.match(home, /if \(owner && owner !== runtime\.id\)/);
-  assert.match(home, /请在「\$\{label\}」页面粘贴该链接/);
+test("source pages reject links owned by another source or unknown hosts", () => {
+  assert.match(home, /const rejection = sourceRejectionForUrl\(runtime\.id, nextUrl\);/);
+  assert.match(home, /if \(rejection\)/);
 });
