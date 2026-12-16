@@ -16,6 +16,14 @@ export function isSourcePage(page: string): page is EnabledSourceId {
   return (SOURCE_IDS as readonly string[]).includes(page);
 }
 
+/** Increment one source's "new download" reset counter without touching others. */
+export function bumpSourceSignal(
+  signals: Record<EnabledSourceId, number>,
+  source: EnabledSourceId,
+): Record<EnabledSourceId, number> {
+  return { ...signals, [source]: signals[source] + 1 };
+}
+
 export interface SourceConfig {
   id: SourceId;
   label: string;

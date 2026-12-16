@@ -293,6 +293,32 @@ pub struct CheckConflictArgs {
     pub url: Option<String>,
 }
 
+/// Resolve the authoritative YouTube video id for a conflict check. Prefers
+/// the canonical URL when supplied; falls back to a valid 11-char supplied id
+/// for legacy callers that pass only `platform` + `video_id`.
+fn resolve_youtube_conflict_video_id(
+    canonical_url: Option<&str>,
+    supplied_id: &str,
+) -> AppResult<String> {
+    if let Some(url) = canonical_url {
+        if platform::platform_for_url(url) != Some(platform::Platform::YouTube) {
+            return Err(AppError::Message("缺少有效的 YouTube 视频链接".into()));
+        }
+        let canonical_id = platform::canonical_video_id(url)
+            .ok_or_else(|| AppError::Message("缺少有效的 YouTube 视频链接".into()))?;
+        if !supplied_id.is_empty() && supplied_id != canonical_id {
+            return Err(AppError::Message("视频信息与链接不匹配，请重新解析".into()));
+        }
+        return Ok(canonical_id);
+    }
+    if platform::is_youtube_video_id(supplied_id) {
+        return Ok(supplied_id.to_string());
+    }
+    Err(AppError::Message(
+        "缺少有效的 YouTube 视频链接或视频 ID".into(),
+    ))
+}
+
 #[tauri::command]
 pub fn check_download_conflict(
     state: State<'_, AppState>,
@@ -330,14 +356,7 @@ pub fn check_download_conflict(
         return Err(AppError::Message("YouTube 视频暂仅支持单页下载".into()));
     }
     let video_id = if platform == platform::Platform::YouTube {
-        let canonical_id = canonical_url
-            .as_deref()
-            .and_then(platform::canonical_video_id)
-            .ok_or_else(|| AppError::Message("缺少有效的 YouTube 视频链接".into()))?;
-        if !args.video_id.is_empty() && args.video_id != canonical_id {
-            return Err(AppError::Message("视频信息与链接不匹配，请重新解析".into()));
-        }
-        canonical_id
+        resolve_youtube_conflict_video_id(canonical_url.as_deref(), &args.video_id)?
     } else {
         args.video_id.clone()
     };
@@ -699,6 +718,30 @@ async fn run_resolve(task: ResolveTask<'_>) -> AppResult<VideoMeta> {
     // a logged-in session whose jar write failed resolves under the guest
     // scope (pre-B21 behavior — the header alone does not make the store
     // authed).
+    // Claim before the cache lookup too: a superseded/forged supplied id must
+    // be cancelled even when a fresh cache entry could have answered it.
+    let request_id = match request_id {
+        Some(id) => {
+            if !claim_resolve_id(active, seq, id) {
+                return Err(AppError::with_kind(
+                    crate::error::ErrorKind::Cancelled,
+                    "解析已取消（有更新的请求）",
+                ));
+            }
+            id
+        }
+        None => {
+            let id = allocate_resolve_id(seq);
+            if !claim_resolve_id(active, seq, id) {
+                return Err(AppError::with_kind(
+                    crate::error::ErrorKind::Cancelled,
+                    "解析已取消（有更新的请求）",
+                ));
+            }
+            id
+        }
+    };
+
     let scope = platform.cache_scope(cookies_path.is_some());
 
     if !force {
@@ -715,20 +758,6 @@ async fn run_resolve(task: ResolveTask<'_>) -> AppResult<VideoMeta> {
             }
         }
     }
-
-    let request_id = match request_id {
-        Some(id) => {
-            // Superseded/forged ids are left in place; `is_current` below
-            // rejects them without poisoning the bucket.
-            let _ = claim_resolve_id(active, seq, id);
-            id
-        }
-        None => {
-            let id = allocate_resolve_id(seq);
-            active.store(id, Ordering::SeqCst);
-            id
-        }
-    };
 
     // A new resolve supersedes the in-flight one: kill its full yt-dlp parse
     // instead of letting the most expensive call in the app run to
@@ -4730,6 +4759,99 @@ mod resolve_orchestrator_tests {
             now: 1_800_000_000,
         })
         .await
+    }
+
+    #[tokio::test]
+    async fn stale_supplied_request_id_is_cancelled_before_fast_path_or_sweep() {
+        let h = harness();
+        h.downloads
+            .upsert_resolve_cache("fake:FAKE1:guest_g3", &fake_meta(), 1_800_000_000)
+            .unwrap();
+        let platform = FakePlatform::new(true);
+        h.seq.store(5, Ordering::SeqCst);
+        h.active.store(5, Ordering::SeqCst);
+
+        // Even a fresh cache entry must not answer a superseded request.
+        let cached_err = run(&platform, &h, false, Some(3)).await.unwrap_err();
+        assert!(
+            matches!(
+                cached_err,
+                AppError::Ipc {
+                    kind: crate::error::ErrorKind::Cancelled,
+                    ..
+                }
+            ),
+            "a stale id must cancel before cache lookup, got: {cached_err:?}"
+        );
+
+        let err = run(&platform, &h, true, Some(3)).await.unwrap_err();
+
+        assert!(
+            matches!(
+                err,
+                AppError::Ipc {
+                    kind: crate::error::ErrorKind::Cancelled,
+                    ..
+                }
+            ),
+            "a superseded supplied id must be cancelled, got: {err:?}"
+        );
+        assert_eq!(
+            platform.calls(),
+            0,
+            "the stale request must not run the fast path"
+        );
+        assert_eq!(
+            h.active.load(Ordering::SeqCst),
+            5,
+            "the newer active id must stay in place"
+        );
+        assert!(h.events.meta_events().is_empty());
+    }
+
+    #[test]
+    fn youtube_conflict_video_id_prefers_url_and_falls_back_to_valid_id() {
+        assert_eq!(
+            resolve_youtube_conflict_video_id(
+                Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+                "dQw4w9WgXcQ"
+            )
+            .unwrap(),
+            "dQw4w9WgXcQ"
+        );
+        // Legacy payload without a URL still checks by a valid 11-char id.
+        assert_eq!(
+            resolve_youtube_conflict_video_id(None, "dQw4w9WgXcQ").unwrap(),
+            "dQw4w9WgXcQ"
+        );
+        assert!(
+            resolve_youtube_conflict_video_id(None, "short").is_err(),
+            "an invalid id without URL must be rejected"
+        );
+        assert!(
+            resolve_youtube_conflict_video_id(
+                Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+                "aaaaaaaaaaa"
+            )
+            .is_err(),
+            "mismatched supplied id must be rejected"
+        );
+        assert!(
+            resolve_youtube_conflict_video_id(
+                Some("https://www.bilibili.com/video/BV1xx411c7mD"),
+                "dQw4w9WgXcQ"
+            )
+            .is_err(),
+            "a foreign-platform URL must not fall back to the supplied id"
+        );
+        assert!(
+            resolve_youtube_conflict_video_id(
+                Some("https://www.youtube.com/playlist?list=PL1"),
+                "dQw4w9WgXcQ"
+            )
+            .is_err(),
+            "an unparseable YouTube URL must not fall back to the supplied id"
+        );
     }
 
     /// A fresh cache hit must short-circuit everything: no fast-path call,

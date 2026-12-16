@@ -44,6 +44,11 @@ pub fn detect_platform(url: &str) -> Option<&'static str> {
     platform_for_url(url).map(Platform::as_str)
 }
 
+/// Whether `id` has the exact 11-character shape of a YouTube video id.
+pub fn is_youtube_video_id(id: &str) -> bool {
+    youtube::is_video_id(id)
+}
+
 /// Canonical single-video id for the URL's platform (Bilibili BV id or
 /// YouTube's 11-character id). Used to validate that an enqueue/conflict
 /// payload's video_id matches the authoritative canonical URL.
