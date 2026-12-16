@@ -27,26 +27,34 @@ async function openExternal(url: string) {
   }
 }
 
-interface LinkCardProps {
+interface AboutLinkProps {
   label: string;
   value: string;
-  hint: string;
+  /** Action phrase used for the tooltip and the accessible name. */
+  title: string;
   url: string;
 }
 
-function LinkCard({ label, value, hint, url }: LinkCardProps) {
+/** One compact external-link row: key on the left, blue value + arrow on the right. */
+function AboutLink({ label, value, title, url }: AboutLinkProps) {
   return (
     <button
       type="button"
-      className="link-card"
+      className="about-row about-link"
       data-action="open-external"
+      title={title}
+      aria-label={`${label} ${value}，${title}`}
       onClick={() => void openExternal(url)}
     >
-      <span className="lc-label">{label}</span>
-      <span className="lc-value">{value}</span>
-      <span className="lc-hint">
-        {hint}
-        <ExternalLink size={12} strokeWidth={2} aria-hidden="true" />
+      <span className="about-key">{label}</span>
+      <span className="about-val-wrap">
+        <span className="about-val">{value}</span>
+        <ExternalLink
+          className="about-ext"
+          size={12}
+          strokeWidth={2}
+          aria-hidden="true"
+        />
       </span>
     </button>
   );
@@ -103,78 +111,79 @@ export function AboutSection({ active }: AboutSectionProps) {
   return (
     <section
       id="settings-section-about"
-      className={`m-section${active ? " active" : ""}`}
+      className={`m-section about-section${active ? " active" : ""}`}
       hidden={!active}
       aria-labelledby="settings-title-about"
     >
       <h2 className="m-section-title" id="settings-title-about">
         关于
       </h2>
-      <div className="mcard">
-        <div className="about-hero">
+      <div className="about-wrap">
+        <div className="about-head">
           <BrandMark className="brand-mark" />
-          <div>
+          <div className="about-head-text">
             <div className="about-name">影取 Video Fetch</div>
-            <div className="about-tag">
+            <p className="about-tag">
               轻量桌面视频下载器；当前支持哔哩哔哩（B 站），下载引擎为 yt-dlp。
-            </div>
-          </div>
-          <span className="ver-pill">{versionLabel}</span>
-        </div>
-      </div>
-
-      <div className="about-links">
-        <LinkCard label="作者" value="asthetik" hint="GitHub 主页" url={AUTHOR_URL} />
-        <LinkCard
-          label="版本"
-          value={versionLabel}
-          hint="发行说明"
-          url={releaseUrl(version)}
-        />
-        <LinkCard label="许可证" value="Apache-2.0" hint="许可证全文" url={LICENSE_URL} />
-        <LinkCard
-          label="源码"
-          value="asthetik/video-fetch"
-          hint="GitHub 仓库"
-          url={REPO_URL}
-        />
-      </div>
-
-      <div className="set-group">
-        <h3 className="set-group-title">第三方组件</h3>
-        <div className="mcard">
-          <div className="set-row">
-            <div className="set-label">
-              <div className="set-name">yt-dlp</div>
-              <div className="set-desc">视频解析与下载引擎</div>
-            </div>
-            <span className="mono-val">{engineVersions?.ytDlp ?? "—"}</span>
-          </div>
-          <div className="set-row">
-            <div className="set-label">
-              <div className="set-name">ffmpeg</div>
-              <div className="set-desc">音视频封装与转码</div>
-            </div>
-            <span className="mono-val">{engineVersions?.ffmpeg ?? "—"}</span>
-          </div>
-          <div className="set-row">
-            <div className="set-label">
-              <div className="set-name">开源许可</div>
-              <div className="set-desc">
-                发行包中的第三方组件各有独立许可证，详见仓库说明
-              </div>
-            </div>
-            <div className="set-control">
-              <button
-                type="button"
-                className="btn btn-outline"
-                onClick={() => void openExternal(THIRD_PARTY_URL)}
-              >
-                打开 THIRD_PARTY.md
-              </button>
-            </div>
+            </p>
           </div>
         </div>
+
+        <div className="about-ghost">
+          <div className="about-ghost-group">
+            <h3 className="about-cap">应用</h3>
+            <AboutLink
+              label="版本"
+              value={versionLabel}
+              title="打开发行说明"
+              url={releaseUrl(version)}
+            />
+            <AboutLink
+              label="作者"
+              value="asthetik"
+              title="打开 GitHub 主页"
+              url={AUTHOR_URL}
+            />
+            <AboutLink
+              label="源码"
+              value="asthetik/video-fetch"
+              title="打开 GitHub 仓库"
+              url={REPO_URL}
+            />
+            <AboutLink
+              label="许可证"
+              value="Apache-2.0"
+              title="打开许可证全文"
+              url={LICENSE_URL}
+            />
+          </div>
+
+          <div className="about-ghost-group">
+            <h3 className="about-cap">引擎与许可</h3>
+            <div className="about-row">
+              <span className="about-key">yt-dlp</span>
+              <span className="about-chip">内置</span>
+              <span className="about-desc">视频解析与下载引擎</span>
+              <span className="about-mono">{engineVersions?.ytDlp ?? "—"}</span>
+            </div>
+            <div className="about-row">
+              <span className="about-key">ffmpeg</span>
+              <span className="about-chip">内置</span>
+              <span className="about-desc">音视频封装与转码</span>
+              <span className="about-mono">{engineVersions?.ffmpeg ?? "—"}</span>
+            </div>
+            <AboutLink
+              label="开源许可"
+              value="THIRD_PARTY.md"
+              title="打开仓库说明"
+              url={THIRD_PARTY_URL}
+            />
+          </div>
+        </div>
+
+        <p className="about-note">
+          发行包中的第三方组件各有独立许可证，详见仓库说明。
+        </p>
       </div>
     </section>
   );

@@ -152,6 +152,7 @@ const CHECKS: Array<[string, string, string, number]> = [
   ["ink-2 on sidebar-fill", "--ink-2", "--sidebar-fill", TEXT_MIN],
   ["ink on hover/sidebar-fill", "--ink", "--hover|--sidebar-fill", TEXT_MIN],
   ["blue-ink on surface", "--blue-ink", "--surface", TEXT_MIN],
+  ["blue-ink on hover/modal-bg", "--blue-ink", "--hover|--modal-bg", TEXT_MIN],
   // Status ink on its own soft tint composited over the surface.
   ["blue-ink on blue-soft/surface", "--blue-ink", "--blue-soft|--surface", TEXT_MIN],
   ["warn-ink on warn-soft/surface", "--warn-ink", "--warn-soft|--surface", TEXT_MIN],
@@ -325,12 +326,16 @@ const CONSUMER_RULES: Array<[string, string, string[]]> = [
   [pagesCss, ".set-name", ["font-weight: 500"]],
   [pagesCss, ".set-desc", ["color: var(--ink-2)"]],
   [pagesCss, ".preview-box", ["color: var(--ink-2)"]],
-  [pagesCss, ".link-card", ["color: var(--ink)", "background: var(--surface-3)"]],
-  [pagesCss, ".link-card:hover", ["background: var(--hover)"]],
-  [pagesCss, ".link-card .lc-label", ["color: var(--ink-2)"]],
-  [pagesCss, ".link-card .lc-hint", ["color: var(--ink-2)"]],
   [pagesCss, ".about-tag", ["color: var(--ink-2)"]],
-  [pagesCss, ".ver-pill", ["background: var(--neutral-60)", "color: var(--ink-2)"]],
+  [pagesCss, ".about-key", ["color: var(--ink)"]],
+  [pagesCss, ".about-val", ["color: var(--blue-ink)"]],
+  [pagesCss, ".about-ext", ["color: var(--blue-ink)"]],
+  [pagesCss, ".about-chip", ["background: var(--hover)", "color: var(--ink-2)"]],
+  [pagesCss, ".about-desc", ["color: var(--ink-2)"]],
+  [pagesCss, ".about-mono", ["color: var(--ink-2)"]],
+  [pagesCss, ".about-note", ["color: var(--ink-2)"]],
+  [pagesCss, ".about-link:hover", ["background: var(--hover)"]],
+  [pagesCss, ".about-link:focus-visible", ["outline: 2px solid var(--blue)", "outline-offset: -2px"]],
 ];
 
 for (const [css, selector, declarations] of CONSUMER_RULES) {
