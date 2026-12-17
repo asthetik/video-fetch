@@ -2,10 +2,15 @@ import { useEffect } from "react";
 import { toast } from "sonner";
 import { useAuthActions } from "../hooks/useAuthActions";
 import { authChipView } from "../lib/authUi";
+import type { AuthStatus as AuthStatusType } from "../types";
 import { LogoutConfirmDialog } from "./LogoutConfirmDialog";
 
 /** Single header button: colored dot shows auth state, label shows the action. */
-export function AuthChip() {
+export function AuthChip({
+  onStatusChange,
+}: {
+  onStatusChange?: (status: AuthStatusType) => void;
+} = {}) {
   const {
     authState,
     loggingIn,
@@ -18,7 +23,7 @@ export function AuthChip() {
     retryStatus,
     requestLogout,
     cancelLogout,
-  } = useAuthActions();
+  } = useAuthActions(onStatusChange);
 
   // The button has no room for a hint line; surface failures as toasts.
   useEffect(() => {

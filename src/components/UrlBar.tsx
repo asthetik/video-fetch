@@ -23,6 +23,8 @@ interface UrlBarProps {
   resetSignal?: number;
   /** Bumped when another view opens: cancel only an unfired auto-resolve debounce. */
   cancelPendingSignal?: number;
+  /** True while the collections workbench covers the source page. */
+  collectionsOpen?: boolean;
   /** Bumped when focus should move to the input (after a reset). */
   focusToken?: number;
   /** Composer placeholder; defaults to the Bilibili copy for existing callers. */
@@ -40,6 +42,7 @@ export function UrlBar({
   onDiscard,
   resetSignal,
   cancelPendingSignal,
+  collectionsOpen = false,
   focusToken,
   placeholder = "粘贴哔哩哔哩视频链接或 UP 主空间地址…",
   icon,
@@ -64,10 +67,13 @@ export function UrlBar({
   const cancelSignalRef = useRef(cancelPendingSignal);
   cancelSignalRef.current = cancelPendingSignal;
   const debounceCancelSignalRef = useRef<number | undefined>(undefined);
+  const cancelledUrlRef = useRef<string | null>(null);
+  const lastCollectionsOpenRef = useRef(collectionsOpen);
   const lastFocusRef = useRef(focusToken ?? 0);
 
   const runResolve = useCallback(
     (trimmed: string) => {
+      cancelledUrlRef.current = null;
       const attempt = ++attemptRef.current;
       pendingRef.current = trimmed;
       resultShownRef.current = false;
@@ -153,6 +159,7 @@ export function UrlBar({
       debounceRef.current = null;
       debounceCancelSignalRef.current = undefined;
     }
+    cancelledUrlRef.current = null;
     gateRef.current = EMPTY_RESOLVE_GATE;
     pendingRef.current = null;
     attemptRef.current += 1;
@@ -177,9 +184,24 @@ export function UrlBar({
       clearTimeout(debounceRef.current);
       debounceRef.current = null;
       debounceCancelSignalRef.current = undefined;
+      const pendingUrl = urlRef.current.trim();
+      cancelledUrlRef.current = pendingUrl || null;
       gateRef.current = gateInputChange(gateRef.current, urlRef.current).gate;
     }
   }, [cancelPendingSignal]);
+
+  useEffect(() => {
+    const wasOpen = lastCollectionsOpenRef.current;
+    lastCollectionsOpenRef.current = collectionsOpen;
+    if (!wasOpen || collectionsOpen) {
+      return;
+    }
+    const cancelled = cancelledUrlRef.current;
+    cancelledUrlRef.current = null;
+    if (cancelled && urlRef.current.trim() === cancelled) {
+      scheduleResolve(cancelled);
+    }
+  }, [collectionsOpen, scheduleResolve]);
 
   useEffect(() => {
     if (focusToken === undefined || lastFocusRef.current === focusToken) {
@@ -190,6 +212,7 @@ export function UrlBar({
   }, [focusToken]);
 
   function handleChange(value: string) {
+    cancelledUrlRef.current = null;
     onUrlChange(value);
     scheduleResolve(value);
   }

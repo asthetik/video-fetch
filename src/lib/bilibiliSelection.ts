@@ -31,10 +31,7 @@ export function toggleVisibleBilibiliSelection<T extends BilibiliSelectable>(
   const next = new Map(selected);
   const allSelected =
     items.length > 0 && items.every((item) => next.has(item.bvid));
-  const cappedSelection =
-    next.size >= MAX_BILIBILI_BATCH_SELECTION &&
-    items.some((item) => next.has(item.bvid));
-  if (allSelected || cappedSelection) {
+  if (allSelected) {
     for (const item of items) {
       next.delete(item.bvid);
     }
