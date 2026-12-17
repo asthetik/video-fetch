@@ -754,14 +754,21 @@ impl DownloadManager {
         Ok((count, errors))
     }
 
+    /// Unscoped wrapper kept for tests/harness; the commands use `*_for`.
+    #[allow(dead_code)]
     pub async fn cancel_all(&self) -> AppResult<CancelAllResult> {
+        self.cancel_all_for(None).await
+    }
+
+    pub async fn cancel_all_for(&self, platform: Option<&str>) -> AppResult<CancelAllResult> {
         let (cancelled, errors) = self
             .run_bulk(
                 |j| {
-                    matches!(
-                        j.status,
-                        JobStatus::Pending | JobStatus::Running | JobStatus::Paused
-                    )
+                    platform.is_none_or(|p| j.platform == p)
+                        && matches!(
+                            j.status,
+                            JobStatus::Pending | JobStatus::Running | JobStatus::Paused
+                        )
                 },
                 |m, id| Box::pin(m.cancel(id)),
                 |s| *s == JobStatus::Failed,
@@ -770,8 +777,14 @@ impl DownloadManager {
         Ok(CancelAllResult { cancelled, errors })
     }
 
+    /// Unscoped wrapper kept for tests/harness; the commands use `*_for`.
+    #[allow(dead_code)]
     pub fn clear_finished(&self) -> AppResult<ClearFinishedResult> {
-        let cleared_ids = lock_db(&self.db).delete_finished_jobs()?;
+        self.clear_finished_for(None)
+    }
+
+    pub fn clear_finished_for(&self, platform: Option<&str>) -> AppResult<ClearFinishedResult> {
+        let cleared_ids = lock_db(&self.db).delete_finished_jobs_for(platform)?;
         // The rows are gone: drop their stop markers and runner tokens too, or
         // every cancelled-then-cleared job leaks its flag for the process
         // lifetime. Rows that survive the clear (paused included) keep both.
@@ -1000,10 +1013,19 @@ impl DownloadManager {
 
     /// Pause every Pending/Running job. Counts only jobs whose status actually
     /// changed (same rule as cancel_all).
+    /// Unscoped wrapper kept for tests/harness; the commands use `*_for`.
+    #[allow(dead_code)]
     pub async fn pause_all(&self) -> AppResult<PauseAllResult> {
+        self.pause_all_for(None).await
+    }
+
+    pub async fn pause_all_for(&self, platform: Option<&str>) -> AppResult<PauseAllResult> {
         let (paused, errors) = self
             .run_bulk(
-                |j| matches!(j.status, JobStatus::Pending | JobStatus::Running),
+                |j| {
+                    platform.is_none_or(|p| j.platform == p)
+                        && matches!(j.status, JobStatus::Pending | JobStatus::Running)
+                },
                 |m, id| Box::pin(m.pause(id)),
                 |s| *s == JobStatus::Paused,
             )
@@ -1012,10 +1034,16 @@ impl DownloadManager {
     }
 
     /// Resume every paused job.
+    /// Unscoped wrapper kept for tests/harness; the commands use `*_for`.
+    #[allow(dead_code)]
     pub async fn resume_all(&self) -> AppResult<ResumeAllResult> {
+        self.resume_all_for(None).await
+    }
+
+    pub async fn resume_all_for(&self, platform: Option<&str>) -> AppResult<ResumeAllResult> {
         let (resumed, errors) = self
             .run_bulk(
-                |j| j.status == JobStatus::Paused,
+                |j| j.status == JobStatus::Paused && platform.is_none_or(|p| j.platform == p),
                 |m, id| Box::pin(m.resume(id)),
                 |s| *s == JobStatus::Pending,
             )
@@ -6557,6 +6585,107 @@ mod tests {
     /// survives and the spawned runner re-asserts Failed (no ghost Pending);
     /// fails_when=resume clears the marker unconditionally; why_new=no test
     /// covered the resume-vs-cancel marker asymmetry; seam=none
+    #[tokio::test]
+    async fn pause_and_resume_all_for_scope_to_platform() {
+        fn status_of(jobs: &[DownloadJob], id: &str) -> JobStatus {
+            jobs.iter().find(|j| j.id == id).unwrap().status.clone()
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let manager = manager_for(
+            dir.path(),
+            Arc::new(CountingDownloader::new(0, true)),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        for (id, platform, status) in [
+            ("b-open", "bilibili", JobStatus::Pending),
+            ("y-open", "youtube", JobStatus::Pending),
+            ("y-held", "youtube", JobStatus::Paused),
+        ] {
+            let mut job = sample_job(id);
+            job.video_id = format!("id-{id}");
+            job.platform = platform.into();
+            job.status = status;
+            manager.db.lock().unwrap().insert_job(&job).unwrap();
+        }
+        let paused = manager.pause_all_for(Some("youtube")).await.unwrap();
+        assert!(paused.errors.is_empty(), "errors: {:?}", paused.errors);
+        assert_eq!(paused.paused, 1);
+        let jobs = manager.list().unwrap();
+        assert_eq!(status_of(&jobs, "b-open"), JobStatus::Pending);
+        assert_eq!(status_of(&jobs, "y-open"), JobStatus::Paused);
+        assert_eq!(status_of(&jobs, "y-held"), JobStatus::Paused);
+
+        let resumed = manager.resume_all_for(Some("youtube")).await.unwrap();
+        assert!(resumed.errors.is_empty(), "errors: {:?}", resumed.errors);
+        assert_eq!(resumed.resumed, 2);
+        // The mock finishes immediately, so wait for both resumed rows to
+        // settle instead of racing the runner with a Pending snapshot.
+        wait_for_status(&manager, "y-open", JobStatus::Done).await;
+        wait_for_status(&manager, "y-held", JobStatus::Done).await;
+        let jobs = manager.list().unwrap();
+        assert_eq!(status_of(&jobs, "b-open"), JobStatus::Pending);
+    }
+
+    #[tokio::test]
+    async fn cancel_all_for_scopes_to_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = manager_for(
+            dir.path(),
+            Arc::new(CountingDownloader::new(0, true)),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        for (id, platform) in [("b-cancel", "bilibili"), ("y-cancel", "youtube")] {
+            let mut job = sample_job(id);
+            job.video_id = format!("id-{id}");
+            job.platform = platform.into();
+            job.status = JobStatus::Pending;
+            manager.db.lock().unwrap().insert_job(&job).unwrap();
+        }
+        let result = manager.cancel_all_for(Some("youtube")).await.unwrap();
+        assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+        assert_eq!(result.cancelled, 1);
+        let jobs = manager.list().unwrap();
+        assert_eq!(
+            jobs.iter().find(|j| j.id == "y-cancel").unwrap().status,
+            JobStatus::Failed
+        );
+        assert_eq!(
+            jobs.iter().find(|j| j.id == "b-cancel").unwrap().status,
+            JobStatus::Pending
+        );
+    }
+
+    #[test]
+    fn clear_finished_for_prunes_only_scoped_stop_flags_and_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = manager_for(
+            dir.path(),
+            Arc::new(CountingDownloader::new(0, true)),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        for (id, platform) in [("b-done", "bilibili"), ("y-done", "youtube")] {
+            let mut job = sample_job(id);
+            job.video_id = format!("id-{id}");
+            job.platform = platform.into();
+            job.status = JobStatus::Done;
+            manager.db.lock().unwrap().insert_job(&job).unwrap();
+            manager
+                .stop_flags
+                .lock()
+                .unwrap()
+                .insert(id.to_string(), StopKind::Cancel);
+            lock_tokens(&manager.runner_tokens).insert(id.to_string(), 9);
+        }
+        let result = manager.clear_finished_for(Some("youtube")).unwrap();
+        assert_eq!(result.cleared, 1);
+        let flags = manager.stop_flags.lock().unwrap();
+        assert!(flags.contains_key("b-done"));
+        assert!(!flags.contains_key("y-done"));
+        let tokens = lock_tokens(&manager.runner_tokens);
+        assert!(tokens.contains_key("b-done"));
+        assert!(!tokens.contains_key("y-done"));
+    }
+
     #[tokio::test]
     async fn resume_does_not_clobber_a_racing_cancel_marker() {
         let dir = tempfile::tempdir().unwrap();

@@ -694,6 +694,17 @@
   flex: none;
 }
 
+.queue-other-active {
+  margin: 0 0 10px;
+  padding: 0 2px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ink-2);
+}
+
 .queue-empty {
   margin: 0;
   font-family: var(--font-ui);

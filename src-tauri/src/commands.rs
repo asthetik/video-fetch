@@ -1542,11 +1542,24 @@ pub async fn cancel_job(state: State<'_, AppState>, id: String) -> AppResult<Dow
         .inspect_err(|e| warn_cmd(&format!("download: 取消失败 {id}"), e))
 }
 
+fn parse_platform_scope(value: Option<String>) -> AppResult<Option<&'static str>> {
+    match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        None => Ok(None),
+        Some(raw) => platform::Platform::parse(raw)
+            .map(|p| Some(p.as_str()))
+            .ok_or_else(|| AppError::Message(format!("不支持的平台: {raw}"))),
+    }
+}
+
 #[tauri::command]
-pub async fn cancel_all_jobs(state: State<'_, AppState>) -> AppResult<CancelAllResult> {
+pub async fn cancel_all_jobs(
+    state: State<'_, AppState>,
+    platform: Option<String>,
+) -> AppResult<CancelAllResult> {
+    let platform = parse_platform_scope(platform)?;
     let result = state
         .downloads
-        .cancel_all()
+        .cancel_all_for(platform)
         .await
         .inspect_err(|e| warn_cmd("download: 取消全部失败", e))?;
     tracing::info!(target: "core", "download: 取消全部（{} 个）", result.cancelled);
@@ -1557,17 +1570,27 @@ pub async fn cancel_all_jobs(state: State<'_, AppState>) -> AppResult<CancelAllR
 pub fn clear_finished_jobs(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
+    platform: Option<String>,
 ) -> AppResult<ClearFinishedResult> {
     ensure_main_window_label(window.label())?;
-    clear_finished_jobs_impl(&state)
+    let platform = parse_platform_scope(platform)?;
+    clear_finished_jobs_for_impl(&state, platform)
 }
 
 /// [`clear_finished_jobs`] body, split out so tests can drive the clear path
 /// without a Tauri `State`.
+#[cfg(test)]
 fn clear_finished_jobs_impl(state: &AppState) -> AppResult<ClearFinishedResult> {
+    clear_finished_jobs_for_impl(state, None)
+}
+
+fn clear_finished_jobs_for_impl(
+    state: &AppState,
+    platform: Option<&str>,
+) -> AppResult<ClearFinishedResult> {
     let result = state
         .downloads
-        .clear_finished()
+        .clear_finished_for(platform)
         .inspect_err(|e| warn_cmd("history: 清空失败", e))?;
     // The rows are gone: their output directories must stop being openable
     // roots. Drop the cache so the next `open_path` recomputes from the
@@ -1634,10 +1657,14 @@ async fn resume_job_impl(state: &AppState, id: &str) -> AppResult<DownloadJob> {
 }
 
 #[tauri::command]
-pub async fn pause_all_jobs(state: State<'_, AppState>) -> AppResult<PauseAllResult> {
+pub async fn pause_all_jobs(
+    state: State<'_, AppState>,
+    platform: Option<String>,
+) -> AppResult<PauseAllResult> {
+    let platform = parse_platform_scope(platform)?;
     let result = state
         .downloads
-        .pause_all()
+        .pause_all_for(platform)
         .await
         .inspect_err(|e| warn_cmd("download: 暂停全部失败", e))?;
     tracing::info!(target: "core", "download: 暂停全部（{} 个）", result.paused);
@@ -1645,25 +1672,37 @@ pub async fn pause_all_jobs(state: State<'_, AppState>) -> AppResult<PauseAllRes
 }
 
 #[tauri::command]
-pub async fn resume_all_jobs(state: State<'_, AppState>) -> AppResult<ResumeAllResult> {
-    resume_all_jobs_impl(&state).await
+pub async fn resume_all_jobs(
+    state: State<'_, AppState>,
+    platform: Option<String>,
+) -> AppResult<ResumeAllResult> {
+    let platform = parse_platform_scope(platform)?;
+    resume_all_jobs_for_impl(&state, platform).await
 }
 
 /// [`resume_all_jobs`] body, split out so tests can drive the restart path
 /// without a Tauri `State`.
+#[cfg(test)]
 async fn resume_all_jobs_impl(state: &AppState) -> AppResult<ResumeAllResult> {
+    resume_all_jobs_for_impl(state, None).await
+}
+
+async fn resume_all_jobs_for_impl(
+    state: &AppState,
+    platform: Option<&str>,
+) -> AppResult<ResumeAllResult> {
     let paused: Vec<DownloadJob> = state
         .downloads
         .list()?
         .into_iter()
-        .filter(|j| j.status == JobStatus::Paused)
+        .filter(|j| j.status == JobStatus::Paused && platform.is_none_or(|p| j.platform == p))
         .collect();
-    let has_bilibili = paused.iter().any(|j| j.platform == "bilibili");
+    let bilibili = platform::Platform::Bilibili.as_str();
+    let has_bilibili = paused.iter().any(|j| j.platform == bilibili);
     if has_bilibili && let Err(err) = rematerialize_cookies(state) {
         // A Bilibili cookie failure must not block paused YouTube jobs: resume
         // the non-Bilibili rows and report the Bilibili error alongside them.
-        let others: Vec<&DownloadJob> =
-            paused.iter().filter(|j| j.platform != "bilibili").collect();
+        let others: Vec<&DownloadJob> = paused.iter().filter(|j| j.platform != bilibili).collect();
         if others.is_empty() {
             return Err(err);
         }
@@ -1681,7 +1720,7 @@ async fn resume_all_jobs_impl(state: &AppState) -> AppResult<ResumeAllResult> {
     }
     let result = state
         .downloads
-        .resume_all()
+        .resume_all_for(platform)
         .await
         .inspect_err(|e| warn_cmd("download: 继续全部失败", e))?;
     tracing::info!(target: "core", "download: 继续全部（{} 个）", result.resumed);
@@ -3054,11 +3093,6 @@ mod tests {
     /// were wrong, that line would fail too.
     #[test]
     fn heavy_commands_are_async() {
-        fn assert_async1<A, T, F>(_f: F)
-        where
-            F: AsyncFn(A) -> T,
-        {
-        }
         fn assert_async2<A, B, T, F>(_f: F)
         where
             F: AsyncFn(A, B) -> T,
@@ -3076,11 +3110,11 @@ mod tests {
         // (see ensure_main_window_label).
         assert_async3(enqueue_download);
         assert_async2(cancel_job);
-        assert_async1(cancel_all_jobs);
+        assert_async2(cancel_all_jobs);
         assert_async2(pause_job);
         assert_async2(resume_job);
-        assert_async1(pause_all_jobs);
-        assert_async1(resume_all_jobs);
+        assert_async2(pause_all_jobs);
+        assert_async2(resume_all_jobs);
         assert_async3(delete_job);
         assert_async3(open_path);
     }
@@ -4196,6 +4230,41 @@ mod space_batch_tests {
         assert!(new_row.batch_id.is_some());
     }
 
+    #[test]
+    fn platform_scope_parser_accepts_known_platforms_and_rejects_unknown() {
+        assert_eq!(parse_platform_scope(None).unwrap(), None);
+        assert_eq!(parse_platform_scope(Some(" ".into())).unwrap(), None);
+        assert_eq!(
+            parse_platform_scope(Some("bilibili".into())).unwrap(),
+            Some("bilibili")
+        );
+        assert_eq!(
+            parse_platform_scope(Some("youtube".into())).unwrap(),
+            Some("youtube")
+        );
+        assert!(parse_platform_scope(Some("vimeo".into())).is_err());
+    }
+
+    #[tokio::test]
+    async fn clear_finished_jobs_scoped_to_platform() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| {
+            let mut bili = yt_batch_test_job("b-done", "AAAAAAAAAAA", JobStatus::Done, None);
+            bili.platform = "bilibili".into();
+            let yt = yt_batch_test_job("y-done", "BBBBBBBBBBB", JobStatus::Done, None);
+            vec![bili, yt]
+        });
+        let result = clear_finished_jobs_for_impl(&state, Some("youtube")).unwrap();
+        assert_eq!(result.cleared, 1);
+        let remaining: Vec<String> = state
+            .downloads
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|j| j.id)
+            .collect();
+        assert_eq!(remaining, vec!["b-done".to_string()]);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn youtube_list_videos_command_canonicalizes_and_fetches_via_fake_ytdlp() {
@@ -4906,6 +4975,32 @@ mod restart_cookie_tests {
         );
         assert_eq!(job_status(&app.state, "job-mix-bili"), JobStatus::Paused);
         assert_eq!(job_status(&app.state, "job-mix-yt"), JobStatus::Pending);
+    }
+
+    #[tokio::test]
+    async fn resume_all_scoped_to_youtube_ignores_bilibili_cookie_failure() {
+        let app = test_app(2, false);
+        login_without_cookies_file(&app.state);
+        paused_job(&app, "job-scope-bili", "BV1scope").await;
+        paused_job_with(&app, youtube_probe_job("job-scope-yt")).await;
+        std::fs::create_dir(&app.cookies_file).unwrap();
+
+        let result = resume_all_jobs_for_impl(&app.state, Some("youtube"))
+            .await
+            .unwrap();
+        assert_eq!(result.resumed, 1);
+        assert!(result.errors.is_empty());
+        assert_eq!(job_status(&app.state, "job-scope-bili"), JobStatus::Paused);
+        assert_eq!(job_status(&app.state, "job-scope-yt"), JobStatus::Pending);
+
+        let err = resume_all_jobs_for_impl(&app.state, Some("bilibili"))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("Cookie 文件准备失败"),
+            "got: {err}"
+        );
+        assert_eq!(job_status(&app.state, "job-scope-bili"), JobStatus::Paused);
     }
 
     #[tokio::test]

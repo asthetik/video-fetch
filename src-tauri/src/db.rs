@@ -647,7 +647,27 @@ impl Db {
     /// those ids' stop markers in the same operation). One statement via
     /// SQLite RETURNING, so the predicate lives in a single place. Does not
     /// touch pending/running/paused rows or any files on disk.
+    /// Unscoped wrapper kept for tests/harness; the command path uses
+    /// `delete_finished_jobs_for` with an explicit platform scope.
+    #[allow(dead_code)]
     pub fn delete_finished_jobs(&self) -> AppResult<Vec<String>> {
+        self.delete_finished_jobs_for(None)
+    }
+
+    /// Delete done/failed rows, optionally limited to one platform so a
+    /// source page's "clear finished" leaves other sources' history intact.
+    pub fn delete_finished_jobs_for(&self, platform: Option<&str>) -> AppResult<Vec<String>> {
+        if let Some(platform) = platform {
+            let mut stmt = self.conn.prepare(
+                "DELETE FROM jobs WHERE status IN ('done', 'failed') AND platform = ?1 RETURNING id",
+            )?;
+            let rows = stmt.query_map(params![platform], |row| row.get::<_, String>(0))?;
+            let mut ids = Vec::new();
+            for row in rows {
+                ids.push(row?);
+            }
+            return Ok(ids);
+        }
         let mut stmt = self
             .conn
             .prepare("DELETE FROM jobs WHERE status IN ('done', 'failed') RETURNING id")?;
@@ -1867,6 +1887,39 @@ mod tests {
         assert!(jobs.iter().any(|j| j.id == "r1"));
         assert!(jobs.iter().any(|j| j.id == "pa1"));
         assert!(!jobs.iter().any(|j| j.id == "d1" || j.id == "f1"));
+    }
+
+    #[test]
+    fn delete_finished_jobs_for_keeps_other_platforms_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        for (id, platform, status) in [
+            ("b-done", "bilibili", JobStatus::Done),
+            ("b-failed", "bilibili", JobStatus::Failed),
+            ("y-done", "youtube", JobStatus::Done),
+            ("y-failed", "youtube", JobStatus::Failed),
+            ("y-pending", "youtube", JobStatus::Pending),
+        ] {
+            let mut job = sample_job_for_db(id);
+            job.platform = platform.into();
+            job.status = status;
+            db.insert_job(&job).unwrap();
+        }
+        let mut cleared = db.delete_finished_jobs_for(Some("youtube")).unwrap();
+        cleared.sort();
+        assert_eq!(cleared, vec!["y-done".to_string(), "y-failed".to_string()]);
+        let remaining: Vec<String> = db.list_jobs().unwrap().into_iter().map(|j| j.id).collect();
+        assert!(remaining.contains(&"b-done".into()));
+        assert!(remaining.contains(&"b-failed".into()));
+        assert!(remaining.contains(&"y-pending".into()));
+        assert!(!remaining.contains(&"y-done".into()));
+
+        let mut rest = db.delete_finished_jobs_for(Some("bilibili")).unwrap();
+        rest.sort();
+        assert_eq!(rest, vec!["b-done".to_string(), "b-failed".to_string()]);
+        assert_eq!(db.list_jobs().unwrap().len(), 1);
     }
 
     #[test]

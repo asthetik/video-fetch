@@ -15,6 +15,18 @@ function rank(status: JobStatus): number {
   }
 }
 
+/** Keep only jobs belonging to the displayed source (undefined = all jobs). */
+export function filterJobsByPlatform(
+  jobs: DownloadJob[],
+  platform?: string | null,
+): DownloadJob[] {
+  const scope = platform?.trim();
+  if (!scope) {
+    return jobs;
+  }
+  return jobs.filter((job) => job.platform === scope);
+}
+
 /** Statuses that keep a job in the queue's active area (paused is resumable). */
 export function isActiveStatus(status: JobStatus): boolean {
   return status === "pending" || status === "running" || status === "paused";

@@ -231,6 +231,7 @@ function App() {
                 onOpenHistory={() => setPage("history")}
                 active={activeSource !== null}
                 sourceKey={activeSource ?? "global"}
+                platform={activeSource ?? undefined}
               />
             )}
           >
