@@ -147,6 +147,8 @@ export const api = {
     audio_format?: string | null;
     /** Batch-level uploader fallback for items without their own uploader. */
     uploader?: string;
+    /** Queue label source; defaults to the space batch label. */
+    source?: "space" | "favorites" | "watchlater";
   }) => invoke<BatchEnqueueResult>("bilibili_enqueue_batch", { args }),
   youtubeListVideos: (url: string, page: number) =>
     invoke<YoutubeListPage>("youtube_list_videos", { url, page }),

@@ -1022,6 +1022,9 @@ pub async fn space_info(state: State<'_, AppState>, mid: u64) -> AppResult<model
 /// Read the Bilibili cookie header from the in-memory auth store only.
 /// Favorites/Watch Later reads must not materialize or refresh `cookies.txt`.
 fn bilibili_cookie_header(auth: &AuthManager) -> AppResult<String> {
+    if auth.auth_status() != AuthStatus::LoggedIn {
+        return Err(crate::bilibili_favorites::login_required_error());
+    }
     let Some(stored) = auth.cookies()? else {
         return Err(crate::bilibili_favorites::login_required_error());
     };
@@ -1093,11 +1096,17 @@ async fn bilibili_watchlater_for(
 }
 
 /// A backend -101 means the stored session is dead even when local cookie
-/// presence still reads `logged_in`; notify the AuthChip so it switches to
-/// re-login instead of showing a stale logout action.
-fn notify_login_required<T>(window: &tauri::WebviewWindow, result: AppResult<T>) -> AppResult<T> {
+/// presence still reads `logged_in`; persist `possibly_expired` for the
+/// session revision the request started under and notify the AuthChip.
+fn notify_login_required<T>(
+    window: &tauri::WebviewWindow,
+    auth: &AuthManager,
+    session_revision: u64,
+    result: AppResult<T>,
+) -> AppResult<T> {
     if let Err(err) = &result
         && crate::bilibili_favorites::is_login_required_error(err)
+        && auth.mark_possibly_expired(session_revision)
     {
         let _ = window
             .app_handle()
@@ -1113,10 +1122,11 @@ pub async fn bilibili_favorites_folders(
 ) -> AppResult<Vec<models::FavoriteFolder>> {
     ensure_main_window_label(window.label())?;
     let client = state.http_client.clone();
+    let session_revision = state.auth.session_revision();
     let result =
         bilibili_favorites_folders_for(&client, &state.auth, crate::bilibili_favorites::API_BASE)
             .await;
-    notify_login_required(&window, result)
+    notify_login_required(&window, &state.auth, session_revision, result)
 }
 
 #[tauri::command]
@@ -1130,6 +1140,7 @@ pub async fn bilibili_favorite_videos(
 ) -> AppResult<models::FavoritePage> {
     ensure_main_window_label(window.label())?;
     let client = state.http_client.clone();
+    let session_revision = state.auth.session_revision();
     let result = bilibili_favorite_videos_for(
         &client,
         &state.auth,
@@ -1140,7 +1151,7 @@ pub async fn bilibili_favorite_videos(
         keyword,
     )
     .await;
-    notify_login_required(&window, result)
+    notify_login_required(&window, &state.auth, session_revision, result)
 }
 
 #[tauri::command]
@@ -1150,9 +1161,10 @@ pub async fn bilibili_watchlater(
 ) -> AppResult<models::WatchLaterPage> {
     ensure_main_window_label(window.label())?;
     let client = state.http_client.clone();
+    let session_revision = state.auth.session_revision();
     let result =
         bilibili_watchlater_for(&client, &state.auth, crate::bilibili_favorites::API_BASE).await;
-    notify_login_required(&window, result)
+    notify_login_required(&window, &state.auth, session_revision, result)
 }
 
 /// Multi-P enqueues share one backend-minted batch id; a single-P enqueue
@@ -1346,6 +1358,19 @@ pub struct BilibiliBatchArgs {
     /// callers / serde default) falls back to the empty-string expansion.
     #[serde(default)]
     pub uploader: String,
+    /// Source feature for the queue label (`space` default, `favorites`,
+    /// `watchlater`). Encoded into the backend-minted batch id.
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+fn bilibili_batch_id(source: Option<&str>) -> String {
+    let prefix = match source.map(str::trim) {
+        Some("favorites") => "favorites",
+        Some("watchlater") => "watchlater",
+        _ => "space",
+    };
+    crate::download::new_batch_id_for(prefix)
 }
 
 fn record_batch_outcome(
@@ -1482,8 +1507,9 @@ async fn bilibili_enqueue_batch_impl(
     naming::validate_output_template(&settings.filename_template).map_err(AppError::Message)?;
     let _ = rematerialize_cookies(state)?;
     // One batch id per call: skipped and failed items never reach the DB, so
-    // the stored batch holds exactly the jobs this call enqueued.
-    let batch_id = crate::download::new_batch_id();
+    // the stored batch holds exactly the jobs this call enqueued. The source
+    // prefix lets the queue distinguish favorites/watch-later from space.
+    let batch_id = bilibili_batch_id(args.source.as_deref());
 
     let mut result = models::BatchEnqueueResult {
         enqueued: 0,
@@ -4316,6 +4342,15 @@ mod space_batch_tests {
     }
 
     #[test]
+    fn bilibili_batch_id_encodes_the_source_feature_prefix() {
+        assert!(bilibili_batch_id(None).starts_with("batch-space-"));
+        assert!(bilibili_batch_id(Some("space")).starts_with("batch-space-"));
+        assert!(bilibili_batch_id(Some("favorites")).starts_with("batch-favorites-"));
+        assert!(bilibili_batch_id(Some("watchlater")).starts_with("batch-watchlater-"));
+        assert!(bilibili_batch_id(Some("unknown")).starts_with("batch-space-"));
+    }
+
+    #[test]
     fn batch_item_job_is_bilibili_and_waits_for_the_batch_id() {
         let args: BilibiliBatchArgs = serde_json::from_value(serde_json::json!({
             "items": [{ "bvid": "BV1xx", "title": "demo" }],
@@ -6084,6 +6119,19 @@ mod bilibili_favorites_command_tests {
         auth
     }
 
+    #[tokio::test]
+    async fn marked_possibly_expired_auth_rejects_cookie_header_without_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = logged_in_auth(dir.path());
+        assert!(auth.mark_possibly_expired(auth.session_revision()));
+        let err = bilibili_cookie_header(&auth).unwrap_err();
+        assert!(
+            crate::bilibili_favorites::is_login_required_error(&err),
+            "a persisted possibly_expired marker must keep favorites gated"
+        );
+        assert_eq!(auth.auth_status(), AuthStatus::PossiblyExpired);
+    }
+
     fn nav_body() -> String {
         serde_json::json!({
             "code": 0,
@@ -6299,15 +6347,30 @@ mod bilibili_favorites_command_tests {
     #[test]
     fn favorites_commands_emit_possibly_expired_on_login_required() {
         let src = include_str!("commands.rs").replace("\r\n", "\n");
-        let needle = ["notify_login_required(", "&window, result)"].concat();
+        let needle = [
+            "notify_login_required(",
+            "&window, &state.auth, session_revision, result)",
+        ]
+        .concat();
         assert_eq!(
             src.matches(&needle).count(),
             3,
             "all three favorites commands must surface backend -101 to AuthChip"
         );
+        let revision_needle =
+            ["let session_revision = state.auth.", "session_revision();"].concat();
+        assert_eq!(
+            src.matches(&revision_needle).count(),
+            3,
+            "each favorites command must capture the session revision before the request"
+        );
         assert!(
             src.contains("emit(\"auth://status\", models::AuthStatus::PossiblyExpired)"),
             "the helper must emit possibly_expired so AuthChip leaves the stale logout state"
+        );
+        assert!(
+            src.contains("auth.mark_possibly_expired(session_revision)"),
+            "the helper must guard against stale -101 responses by revision"
         );
     }
 

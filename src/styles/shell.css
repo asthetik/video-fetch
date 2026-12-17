@@ -609,7 +609,10 @@ html.is-macos.is-fullscreen .app > .main {
 
 /* ─── source page stack + composer ─── */
 .stack {
-  margin: auto 0;
+  /* Fixed top offset: auto vertical margins make the composer jump when the
+     collections workbench mounts or unmounts inside this stack. */
+  margin: 0 auto;
+  padding-top: clamp(12px, 5vh, 48px);
   width: 100%;
   max-width: 960px;
   display: flex;
@@ -627,6 +630,16 @@ html.is-macos.is-fullscreen .app > .main {
   display: none;
 }
 
+/* Keeps the active source view mounted while the collections workbench is
+   open (state survives), without contributing a wrapper box to the stack. */
+.source-view {
+  display: contents;
+}
+
+.source-view.source-view-hidden {
+  display: none;
+}
+
 .hero-group {
   display: flex;
   flex-direction: column;
@@ -634,15 +647,54 @@ html.is-macos.is-fullscreen .app > .main {
 }
 
 .workspace-row {
-  padding-left: 8px;
+  padding: 0 76px 0 8px;
   display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.workspace-spacer {
+  flex: 1;
 }
 
 .bilibili-entry-row {
-  padding-left: 8px;
-  display: flex;
-  gap: 8px;
+  display: inline-flex;
+  gap: 2px;
   align-items: center;
+}
+
+.bilibili-entry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 18px;
+  cursor: pointer;
+  transition: background-color var(--micro-ms) var(--ease),
+    color var(--micro-ms) var(--ease);
+}
+
+.bilibili-entry-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.bilibili-entry-btn[aria-pressed="true"] {
+  background: var(--blue-soft);
+  color: var(--blue-ink);
+  font-weight: 500;
+}
+
+.bilibili-entry-btn > svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
 }
 
 .workspace {

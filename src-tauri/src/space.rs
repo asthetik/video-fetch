@@ -58,12 +58,10 @@ pub async fn fetch_arc_search(
     cookie_header: Option<&str>,
 ) -> AppResult<SpacePage> {
     let params = signed_params(mid, pn, keyword, order);
-    let (wts, w_rid) = wbi::sign(keys, &params);
+    let url = signed_space_url(SPACE_ARC_SEARCH_URL, keys, &params);
     let mut req = client
-        .get(SPACE_ARC_SEARCH_URL)
-        .header("Referer", format!("https://space.bilibili.com/{mid}/"))
-        .query(&params)
-        .query(&[("wts", wts.as_str()), ("w_rid", w_rid.as_str())]);
+        .get(url)
+        .header("Referer", format!("https://space.bilibili.com/{mid}/"));
     if let Some(c) = cookie_header {
         req = req.header("Cookie", c);
     }
@@ -77,6 +75,13 @@ pub async fn fetch_arc_search(
     let mut page = parse_arc_search(&body)?;
     page.has_more = u64::from(pn) * u64::from(SPACE_PAGE_SIZE) < page.total;
     Ok(page)
+}
+
+/// Build the signed request URL by appending the exact encoded query bytes
+/// that were hashed; reqwest `.query()` would send `+` for spaces while WBI
+/// hashes `%20`.
+fn signed_space_url(base: &str, keys: &WbiKeys, params: &[(String, String)]) -> String {
+    format!("{base}?{}", wbi::signed_query(keys, params))
 }
 
 /// Non-zero `code` (incl. risk-control -412) -> Err; the caller decides on fallback.
@@ -326,12 +331,10 @@ pub async fn fetch_acc_info(
     cookie_header: Option<&str>,
 ) -> AppResult<String> {
     let params = vec![("mid".to_string(), mid.to_string())];
-    let (wts, w_rid) = wbi::sign(keys, &params);
+    let url = signed_space_url(SPACE_ACC_INFO_URL, keys, &params);
     let mut req = client
-        .get(SPACE_ACC_INFO_URL)
-        .header("Referer", format!("https://space.bilibili.com/{mid}/"))
-        .query(&params)
-        .query(&[("wts", wts.as_str()), ("w_rid", w_rid.as_str())]);
+        .get(url)
+        .header("Referer", format!("https://space.bilibili.com/{mid}/"));
     if let Some(c) = cookie_header {
         req = req.header("Cookie", c);
     }
@@ -420,6 +423,29 @@ mod tests {
         assert!(params.contains(&("keyword".into(), "刑法".into())));
         let no_kw = signed_params(1, 1, "  ", SpaceOrder::Pubdate);
         assert!(!no_kw.iter().any(|(k, _)| k == "keyword"));
+    }
+
+    #[test]
+    fn signed_space_url_uses_percent20_spaces_matching_the_hash() {
+        let keys = WbiKeys {
+            img_key: "7cd084941338484aae1ad9425b84077c".into(),
+            sub_key: "4932caff0ff746eab6f01bf08b70ac45".into(),
+        };
+        let params = signed_params(470995011, 2, "刑 法", SpaceOrder::Click);
+        let url = signed_space_url(SPACE_ARC_SEARCH_URL, &keys, &params);
+        let (base, raw_query) = url.split_once('?').unwrap();
+        assert_eq!(base, SPACE_ARC_SEARCH_URL);
+        assert!(
+            raw_query.contains("keyword=%E5%88%91%20%E6%B3%95"),
+            "space keyword must encode as %20, got {raw_query}"
+        );
+        assert!(!raw_query.contains('+'), "spaces must never become +");
+        let wts = raw_query
+            .split('&')
+            .find_map(|part| part.strip_prefix("wts="))
+            .expect("wts present");
+        let (expected_rid, expected_query) = wbi::signed_query_with_wts(&keys, &params, wts);
+        assert_eq!(raw_query, format!("{expected_query}&w_rid={expected_rid}"));
     }
 
     #[test]

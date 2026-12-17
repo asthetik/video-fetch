@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, Folder } from "lucide-react";
+import { Bookmark, ChevronDown, Clock, Folder } from "lucide-react";
 import {
   toErrorMessage,
   toLoadState,
@@ -24,8 +24,7 @@ import { claimSurvivesDiscard } from "../lib/resolveClaim";
 import { workspaceSaveDirLabel } from "../lib/saveDirNotice";
 import { AuthChip } from "../components/AuthChip";
 import { whenSettingsWritesSettled } from "../components/settings/useSettingsDraft";
-import { BilibiliFavoritesView } from "../components/BilibiliFavoritesView";
-import { BilibiliWatchLaterView } from "../components/BilibiliWatchLaterView";
+import { BilibiliCollectionsView } from "../components/BilibiliCollectionsView";
 import { SpaceListView } from "../components/SpaceListView";
 import { UrlBar } from "../components/UrlBar";
 import { YoutubeCollectionView } from "../components/YoutubeCollectionView";
@@ -74,6 +73,8 @@ export function HomePage({
     null,
   );
   const [bilibiliViewRevision, setBilibiliViewRevision] = useState(0);
+  const [pendingResolveCancelSignal, setPendingResolveCancelSignal] = useState(0);
+  const [bilibiliViewRequest, setBilibiliViewRequest] = useState(0);
   const [loading, setLoading] = useState(false);
   const [resolveStatus, setResolveStatus] =
     useState<ResolveStatus>(initialResolveStatus);
@@ -265,7 +266,6 @@ export function HomePage({
    * because the stale request's own `finally` will no longer match.
    */
   const discardResolve = useCallback(() => {
-    setBilibiliView(null);
     discardEpochRef.current += 1;
     // Zero invalidates every old request id without lifting the floor above
     // the backend's next allocation: repeated resets with no claim between
@@ -277,21 +277,35 @@ export function HomePage({
 
   const handleOpenBilibiliView = useCallback(
     (view: BilibiliViewKind) => {
-      discardResolve();
-      setMeta(null);
-      setSpace(null);
-      setYoutubeCollection(null);
+      if (bilibiliView === view) {
+        setBilibiliView(null);
+        return;
+      }
+      // Cancel an unfired URL debounce so a pending auto-resolve cannot close
+      // the collection view that is being opened; existing results stay
+      // mounted underneath and return unchanged when the view is hidden.
+      setPendingResolveCancelSignal((n) => n + 1);
+      setBilibiliViewRequest((n) => n + 1);
+      if (bilibiliView === null) {
+        setBilibiliViewRevision((n) => n + 1);
+      }
       setBilibiliView(view);
-      // A repeat click of the same entry remounts and reloads the view.
-      setBilibiliViewRevision((n) => n + 1);
     },
-    [discardResolve],
+    [bilibiliView],
   );
+
+  const handleHideBilibiliView = useCallback(() => {
+    setBilibiliView(null);
+  }, []);
+
+  const handleCollectionEntryChange = useCallback((view: BilibiliViewKind) => {
+    setBilibiliView(view);
+  }, []);
 
   const handleAuthInvalid = useCallback(() => {
     // The server rejected the session (-101): hide entries immediately, then
-    // refresh the local auth read; a stale local "logged_in" must not bring
-    // the hidden entry back before the user logs in again.
+    // reconcile with the persisted auth read so stale local state cannot keep
+    // the UI and backend disagreeing.
     const expired: LoadState<AuthStatusType> = {
       status: "ready",
       data: "possibly_expired",
@@ -302,13 +316,8 @@ export function HomePage({
     const generation = ++authRefreshRef.current;
     void toLoadState(() => api.getAuthStatus()).then((next) => {
       if (authRefreshRef.current !== generation) return;
-      if (next.status === "error") {
-        setAuthState(next);
-        authRef.current = next;
-      } else if (next.status === "ready" && !hasUsableCookies(next.data)) {
-        setAuthState(next);
-        authRef.current = next;
-      }
+      setAuthState(next);
+      authRef.current = next;
     });
   }, []);
 
@@ -334,8 +343,9 @@ export function HomePage({
       return;
     }
     let cancelled = false;
+    const generation = ++authRefreshRef.current;
     void toLoadState(() => api.getAuthStatus()).then((next) => {
-      if (cancelled) return;
+      if (cancelled || authRefreshRef.current !== generation) return;
       setAuthState(next);
       authRef.current = next;
       if (!canUseBilibiliAuth(next)) {
@@ -479,9 +489,31 @@ export function HomePage({
     if (runtime.hasAuth) {
       void listen<AuthStatusType>("auth://status", (event) => {
         const next = event.payload;
-        authRefreshRef.current += 1;
         const prev = authRef.current;
         const prevUsable = canUseBilibiliAuth(prev);
+        if (next === "possibly_expired") {
+          // A possibly_expired event can race with a newer login/logout;
+          // reconcile with the backend's persisted auth state before applying.
+          const generation = ++authRefreshRef.current;
+          void toLoadState(() => api.getAuthStatus()).then((fresh) => {
+            if (authRefreshRef.current !== generation) return;
+            const nextUsable = canUseBilibiliAuth(fresh);
+            setAuthState(fresh);
+            authRef.current = fresh;
+            if (!nextUsable) {
+              setBilibiliView(null);
+            }
+            if (
+              prevUsable !== nextUsable &&
+              metaRef.current &&
+              urlRef.current.trim()
+            ) {
+              void handleResolve(urlRef.current.trim(), false, false);
+            }
+          });
+          return;
+        }
+        authRefreshRef.current += 1;
         const nextState: LoadState<AuthStatusType> = {
           status: "ready",
           data: next,
@@ -518,6 +550,11 @@ export function HomePage({
 
   const saveDirLabel = workspaceSaveDirLabel(saveDir, saveDirNotice);
   const sourceConfig = SOURCE_CONFIGS[runtime.id];
+  const collectionsView = authUsable ? bilibiliView : null;
+  const collectionsOpen = collectionsView !== null;
+  const sourceViewClass = collectionsOpen
+    ? "source-view source-view-hidden"
+    : "source-view";
 
   return (
     <>
@@ -539,45 +576,46 @@ export function HomePage({
                 aria-hidden="true"
               />
             </button>
+            <span className="workspace-spacer" />
+            {runtime.id === "bilibili" && authUsable && (
+              <div
+                className="bilibili-entry-row"
+                role="group"
+                aria-label="B 站收藏入口"
+              >
+                <button
+                  type="button"
+                  className="bilibili-entry-btn"
+                  data-action="open-bilibili-favorites"
+                  aria-pressed={bilibiliView === "favorites"}
+                  onClick={() => handleOpenBilibiliView("favorites")}
+                >
+                  <Bookmark size={14} strokeWidth={1.8} aria-hidden="true" />
+                  收藏夹
+                </button>
+                <button
+                  type="button"
+                  className="bilibili-entry-btn"
+                  data-action="open-bilibili-watchlater"
+                  aria-pressed={bilibiliView === "watchlater"}
+                  onClick={() => handleOpenBilibiliView("watchlater")}
+                >
+                  <Clock size={14} strokeWidth={1.8} aria-hidden="true" />
+                  稍后再看
+                </button>
+              </div>
+            )}
           </div>
-        {runtime.id === "bilibili" && authUsable && (
-          <div
-            className="bilibili-entry-row"
-            role="group"
-            aria-label="B 站收藏入口"
-          >
-            <button
-              type="button"
-              className="btn btn-sm"
-              data-action="open-bilibili-favorites"
-              aria-pressed={bilibiliView === "favorites"}
-              onClick={() => handleOpenBilibiliView("favorites")}
-            >
-              收藏夹
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              data-action="open-bilibili-watchlater"
-              aria-pressed={bilibiliView === "watchlater"}
-              onClick={() => handleOpenBilibiliView("watchlater")}
-            >
-              稍后再看
-            </button>
-          </div>
-        )}
         <UrlBar
           url={url}
           loading={loading}
           error={resolveStatus.error}
           onUrlChange={(next) => {
             setUrl(next);
-            if (next !== url) {
-              setBilibiliView(null);
-            }
           }}
           onResolve={(next) => handleResolve(next)}
           onDiscard={discardResolve}
+          cancelPendingSignal={pendingResolveCancelSignal}
           resetSignal={newDownloadSignal}
           focusToken={focusToken}
           placeholder={sourceConfig.placeholder}
@@ -608,47 +646,50 @@ export function HomePage({
         </article>
       )}
 
-      {authUsable && bilibiliView === "favorites" ? (
-        <BilibiliFavoritesView
-          key={`favorites:${bilibiliViewRevision}`}
+      {collectionsView && (
+        <BilibiliCollectionsView
+          key={`collections:${bilibiliViewRevision}`}
+          view={collectionsView}
+          viewRequest={bilibiliViewRequest}
           active={active}
           onEnqueued={handleEnqueued}
           onAuthInvalid={handleAuthInvalid}
+          onHide={handleHideBilibiliView}
+          onEntryChange={handleCollectionEntryChange}
         />
-      ) : authUsable && bilibiliView === "watchlater" ? (
-        <BilibiliWatchLaterView
-          key={`watchlater:${bilibiliViewRevision}`}
-          active={active}
-          onEnqueued={handleEnqueued}
-          onAuthInvalid={handleAuthInvalid}
-        />
-      ) : space ? (
-        <SpaceListView
-          key={space.mid}
-          mid={space.mid}
-          active={active}
-          onEnqueued={handleEnqueued}
-        />
-      ) : youtubeCollection ? (
-        <YoutubeCollectionView
-          key={`${youtubeCollection.kind}:${youtubeCollection.url}:${youtubeCollection.revision}`}
-          url={youtubeCollection.url}
-          active={active}
-          onEnqueued={handleEnqueued}
-        />
-      ) : (
-        meta && (
-          <VideoCard
-            runtime={runtime}
-            meta={meta}
-            active={active}
-            refreshing={loading}
-            formatsLoading={resolveStatus.formatsLoading}
-            formatsError={resolveStatus.formatsError}
-            onEnqueued={handleEnqueued}
-            onRefresh={() => void handleResolve(meta.webpage_url, true)}
-          />
-        )
+      )}
+
+      {(space || youtubeCollection || meta) && (
+        <div key="source-view" className={sourceViewClass}>
+          {space ? (
+            <SpaceListView
+              key={space.mid}
+              mid={space.mid}
+              active={active && !collectionsOpen}
+              onEnqueued={handleEnqueued}
+            />
+          ) : youtubeCollection ? (
+            <YoutubeCollectionView
+              key={`${youtubeCollection.kind}:${youtubeCollection.url}:${youtubeCollection.revision}`}
+              url={youtubeCollection.url}
+              active={active && !collectionsOpen}
+              onEnqueued={handleEnqueued}
+            />
+          ) : (
+            meta && (
+              <VideoCard
+                runtime={runtime}
+                meta={meta}
+                active={active && !collectionsOpen}
+                refreshing={loading}
+                formatsLoading={resolveStatus.formatsLoading}
+                formatsError={resolveStatus.formatsError}
+                onEnqueued={handleEnqueued}
+                onRefresh={() => void handleResolve(meta.webpage_url, true)}
+              />
+            )
+          )}
+        </div>
       )}
     </>
   );

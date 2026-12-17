@@ -85,3 +85,16 @@ export function gateSkipAction(
   }
   return resultShown ? "none" : "rerun";
 }
+
+/**
+ * Whether a cancel-signal bump should clear an already scheduled debounce.
+ * The timer records the signal value observed when it was scheduled; a newer
+ * signal cancels only timers scheduled before it, so a cancel followed by an
+ * edit (which schedules under the new signal) keeps its timer alive.
+ */
+export function shouldCancelPendingDebounce(
+  scheduledSignal: number | undefined,
+  cancelSignal: number,
+): boolean {
+  return scheduledSignal !== cancelSignal;
+}

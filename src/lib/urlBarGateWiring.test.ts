@@ -53,3 +53,21 @@ test("a superseded attempt's outcome is inert", () => {
     "only the newest attempt may clear the in-flight marker or rewrite the gate",
   );
 });
+
+test("cancelPendingSignal records the scheduling signal and uses the pure cancel check", () => {
+  assert.match(
+    src,
+    /debounceCancelSignalRef\.current = cancelSignalRef\.current;/,
+    "scheduled debounce must record the cancel signal observed when scheduled",
+  );
+  assert.match(
+    src,
+    /shouldCancelPendingDebounce\(\s*debounceCancelSignalRef\.current,\s*cancelPendingSignal,?\s*\)/,
+    "cancel effect must not clear a timer scheduled after the signal bump",
+  );
+  assert.match(
+    src,
+    /gateRef\.current = gateInputChange\(gateRef\.current, urlRef\.current\)\.gate;/,
+    "cancelling a debounce must re-evaluate the gate for the current input",
+  );
+});

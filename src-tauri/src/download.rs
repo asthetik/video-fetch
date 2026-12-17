@@ -1904,13 +1904,26 @@ fn new_job_id() -> String {
 /// Mint an id for one enqueue call's batch (multi-P enqueue or one space
 /// batch call). The backend owns this key; frontends never supply one.
 pub(crate) fn new_batch_id() -> String {
+    new_batch_id_for("")
+}
+
+/// Batch id with a source prefix (`batch-favorites-...` / `batch-watchlater-...`
+/// / `batch-space-...`) so queue grouping can label the batch without a schema
+/// column. Empty prefix keeps the legacy `batch-...` shape.
+pub(crate) fn new_batch_id_for(prefix: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("batch-{nanos}-{seq}")
+    let tag = prefix.trim_matches('-');
+    let kind = if tag.is_empty() {
+        String::new()
+    } else {
+        format!("-{tag}")
+    };
+    format!("batch{kind}-{nanos}-{seq}")
 }
 
 fn lock_err<T>(_: std::sync::PoisonError<T>) -> AppError {

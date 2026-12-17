@@ -6,6 +6,7 @@ import {
   gateInputChange,
   gateResolveOutcome,
   gateSkipAction,
+  shouldCancelPendingDebounce,
 } from "./resolveGate.ts";
 
 const URL_A = "https://www.bilibili.com/video/BV1xx411c7mD";
@@ -108,4 +109,14 @@ test("clearing the input while a resolve is in flight discards it", () => {
 
 test("clearing the input with nothing in flight does nothing", () => {
   assert.equal(gateSkipAction("   ", null, false), "none");
+});
+
+test("cancel-then-edit keeps the debounce scheduled after the signal bump", () => {
+  // A debounce scheduled before the cancel signal (signal 0) is cancelled
+  // when the signal advances to 1.
+  assert.equal(shouldCancelPendingDebounce(0, 1), true);
+  // Editing after the signal bump schedules under signal 1; the same signal
+  // must not clear that fresh timer.
+  assert.equal(shouldCancelPendingDebounce(1, 1), false);
+  assert.equal(shouldCancelPendingDebounce(undefined, 1), true);
 });

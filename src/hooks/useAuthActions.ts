@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import { api } from "../lib/tauri";
@@ -30,6 +30,7 @@ export function useAuthActions(
   const [loggingOut, setLoggingOut] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
+  const generationRef = useRef(0);
 
   const applyStatus = useCallback(
     (next: AuthStatusType) => {
@@ -40,8 +41,10 @@ export function useAuthActions(
   );
 
   const retryStatus = useCallback(async () => {
+    const generation = ++generationRef.current;
     setAuthState({ status: "loading" });
     const next = await toLoadState(() => api.getAuthStatus());
+    if (generationRef.current !== generation) return;
     if (next.status === "ready") applyStatus(next.data);
     else setAuthState(next);
   }, [applyStatus]);
@@ -53,14 +56,28 @@ export function useAuthActions(
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let active = true;
+    const generation = ++generationRef.current;
     void toLoadState(() => api.getAuthStatus()).then((next) => {
-      if (!active) return;
+      if (!active || generationRef.current !== generation) return;
       if (next.status === "ready") applyStatus(next.data);
       else setAuthState(next);
     });
     void listen<AuthStatusType>("auth://status", (event) => {
-      applyStatus(event.payload);
-      if (event.payload === "logged_in") {
+      const next = event.payload;
+      if (next === "possibly_expired") {
+        // Reconcile with the persisted backend auth state: a possibly_expired
+        // event can be out of order relative to a newer login/logout.
+        const reconcileGeneration = ++generationRef.current;
+        void toLoadState(() => api.getAuthStatus()).then((fresh) => {
+          if (!active || generationRef.current !== reconcileGeneration) return;
+          if (fresh.status === "ready") applyStatus(fresh.data);
+          else setAuthState(fresh);
+        });
+        return;
+      }
+      generationRef.current += 1;
+      applyStatus(next);
+      if (next === "logged_in") {
         setHint(null);
       }
     }).then((fn) => {
@@ -78,6 +95,7 @@ export function useAuthActions(
     setHint(null);
     try {
       const next = await api.startBilibiliLogin();
+      generationRef.current += 1;
       applyStatus(next);
       if (next !== "logged_in") {
         setHint(LOGIN_HINT);
@@ -100,7 +118,9 @@ export function useAuthActions(
     setHint(null);
     try {
       await api.clearAuth();
-      applyStatus(await api.getAuthStatus());
+      const next = await api.getAuthStatus();
+      generationRef.current += 1;
+      applyStatus(next);
       toast.success("已退出登录");
     } catch (err) {
       setHint(toErrorMessage(err));

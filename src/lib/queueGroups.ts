@@ -118,7 +118,11 @@ function sumKnownBytes(
   return any ? { downloaded, total } : { downloaded: null, total: null };
 }
 
-function groupTitle(jobs: DownloadJob[], sameVideo: boolean): string {
+function groupTitle(
+  jobs: DownloadJob[],
+  sameVideo: boolean,
+  batchId: string,
+): string {
   const first = jobs[0];
   // The stored title is the raw video title; the " · P<n>" suffix is only a
   // per-row display label, so it must never be stripped here (a real title
@@ -126,7 +130,14 @@ function groupTitle(jobs: DownloadJob[], sameVideo: boolean): string {
   if (sameVideo) {
     return first.title;
   }
-  const label = first.platform === "youtube" ? "批量下载" : "空间批量";
+  const label =
+    first.platform === "youtube"
+      ? "批量下载"
+      : batchId.startsWith("batch-favorites-")
+        ? "收藏夹批量"
+        : batchId.startsWith("batch-watchlater-")
+          ? "稍后再看批量"
+          : "空间批量";
   return `${label} · ${jobs.length} 项`;
 }
 
@@ -173,7 +184,7 @@ function makeGroup(batchId: string, jobs: DownloadJob[]): QueueGroupTask {
     kind: "group",
     id: `batch:${batchId}`,
     batchId,
-    title: groupTitle(jobs, sameVideo),
+    title: groupTitle(jobs, sameVideo, batchId),
     jobs,
     status: bestStatus(jobs),
     total,

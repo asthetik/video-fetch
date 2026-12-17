@@ -383,26 +383,115 @@ fn strip_html_tags(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut index = 0usize;
     while index < input.len() {
-        if input.as_bytes()[index] == b'<' {
-            let mut probe = index + 1;
-            if input.as_bytes().get(probe) == Some(&b'/') {
-                probe += 1;
-            }
-            if input
-                .as_bytes()
-                .get(probe)
-                .is_some_and(|byte| byte.is_ascii_alphabetic())
-                && let Some(offset) = input[probe..].find('>')
-            {
-                index = probe + offset + 1;
-                continue;
-            }
+        if input.as_bytes()[index] == b'<'
+            && let Some(next) = html_tag_end(input, index)
+        {
+            index = next;
+            continue;
         }
         let ch = input[index..].chars().next().expect("valid char boundary");
         out.push(ch);
         index += ch.len_utf8();
     }
     out
+}
+
+const MAX_HTML_TAG_BYTES: usize = 1024;
+const MAX_TAG_NAME_BYTES: usize = 32;
+const MAX_ATTR_NAME_BYTES: usize = 32;
+
+fn is_tag_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b':' | b'_')
+}
+
+fn is_html_whitespace(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
+}
+
+/// Return the byte index just past a bounded HTML-like tag starting at `start`
+/// (`<tag>`, `</tag>`, `<tag attr="value">`). Plain prose such as
+/// `A <B and C > D` fails the attribute shape check and stays untouched.
+fn html_tag_end(input: &str, start: usize) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let mut i = start + 1;
+    if bytes.get(i) == Some(&b'/') {
+        i += 1;
+    }
+    let name_start = i;
+    while i < bytes.len() && i - name_start <= MAX_TAG_NAME_BYTES && is_tag_name_byte(bytes[i]) {
+        i += 1;
+    }
+    if i == name_start || i - name_start > MAX_TAG_NAME_BYTES {
+        return None;
+    }
+    loop {
+        let ws_start = i;
+        while i < bytes.len() && is_html_whitespace(bytes[i]) {
+            i += 1;
+        }
+        if i >= bytes.len() || i - start > MAX_HTML_TAG_BYTES {
+            return None;
+        }
+        match bytes[i] {
+            b'>' => return Some(i + 1),
+            b'/' if bytes.get(i + 1) == Some(&b'>') => return Some(i + 2),
+            _ => {
+                if i == ws_start {
+                    return None;
+                }
+                let attr_start = i;
+                if !(bytes[i].is_ascii_alphabetic() || matches!(bytes[i], b'_' | b':')) {
+                    return None;
+                }
+                i += 1;
+                while i < bytes.len()
+                    && i - attr_start <= MAX_ATTR_NAME_BYTES
+                    && (is_tag_name_byte(bytes[i]) || bytes[i] == b'.')
+                {
+                    i += 1;
+                }
+                if i - attr_start > MAX_ATTR_NAME_BYTES || bytes.get(i) != Some(&b'=') {
+                    return None;
+                }
+                i += 1;
+                if i >= bytes.len() {
+                    return None;
+                }
+                match bytes[i] {
+                    quote @ (b'"' | b'\'') => {
+                        i += 1;
+                        while i < bytes.len() && bytes[i] != quote {
+                            if bytes[i] == b'<' || i - start > MAX_HTML_TAG_BYTES {
+                                return None;
+                            }
+                            i += 1;
+                        }
+                        if i >= bytes.len() {
+                            return None;
+                        }
+                        i += 1;
+                    }
+                    _ => {
+                        let value_start = i;
+                        while i < bytes.len()
+                            && i - start <= MAX_HTML_TAG_BYTES
+                            && !is_html_whitespace(bytes[i])
+                            && bytes[i] != b'>'
+                            && bytes[i] != b'<'
+                        {
+                            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'>') {
+                                break;
+                            }
+                            i += 1;
+                        }
+                        if i == value_start || i - start > MAX_HTML_TAG_BYTES {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn decode_html_entities(input: &str) -> String {
@@ -658,6 +747,21 @@ pub(crate) fn parse_favorite_page(v: &Value, pn: u32) -> AppResult<FavoritePage>
     })
 }
 
+fn unsigned_request_rejected(value: &Value) -> bool {
+    matches!(value.get("code").and_then(Value::as_i64), Some(-403 | -352))
+}
+
+async fn fetch_fresh_wbi_keys(
+    client: &reqwest::Client,
+    base_url: &str,
+    cookie_header: Option<&str>,
+) -> Option<WbiKeys> {
+    fetch_nav_at(client, base_url, cookie_header)
+        .await
+        .ok()
+        .and_then(|nav| nav.keys)
+}
+
 pub(crate) async fn fetch_favorite_folders_at(
     client: &reqwest::Client,
     base_url: &str,
@@ -666,15 +770,26 @@ pub(crate) async fn fetch_favorite_folders_at(
     cookie_header: Option<&str>,
 ) -> AppResult<Vec<FavoriteFolder>> {
     let params = vec![("up_mid".to_string(), mid.to_string())];
-    let query = match keys {
-        Some(keys) => wbi::signed_query(keys, &params),
-        None => wbi::query_string(&params),
-    };
-    let url = format!("{}?{}", api_url(base_url, FAVORITES_FOLDERS_PATH), query);
-    let response = get_text(client, &url, cookie_header, "favorites/folders").await?;
-    let value = parse_response_value("favorites/folders", &response, false)?;
-    validate_api_value("favorites/folders", &response, &value, false)?;
-    parse_favorite_folders(&value)
+    let mut keys = keys.cloned();
+    let mut retried_with_fresh_keys = false;
+    loop {
+        let query = match keys.as_ref() {
+            Some(keys) => wbi::signed_query(keys, &params),
+            None => wbi::query_string(&params),
+        };
+        let url = format!("{}?{}", api_url(base_url, FAVORITES_FOLDERS_PATH), query);
+        let response = get_text(client, &url, cookie_header, "favorites/folders").await?;
+        let value = parse_response_value("favorites/folders", &response, false)?;
+        if !retried_with_fresh_keys && keys.is_none() && unsigned_request_rejected(&value) {
+            retried_with_fresh_keys = true;
+            if let Some(fresh) = fetch_fresh_wbi_keys(client, base_url, cookie_header).await {
+                keys = Some(fresh);
+                continue;
+            }
+        }
+        validate_api_value("favorites/folders", &response, &value, false)?;
+        return parse_favorite_folders(&value);
+    }
 }
 
 pub(crate) async fn fetch_favorite_videos_at(
@@ -685,19 +800,30 @@ pub(crate) async fn fetch_favorite_videos_at(
     cookie_header: Option<&str>,
 ) -> AppResult<FavoritePage> {
     let params = favorite_video_params(query);
-    let query_string = match keys {
-        Some(keys) => wbi::signed_query(keys, &params),
-        None => wbi::query_string(&params),
-    };
-    let url = format!(
-        "{}?{}",
-        api_url(base_url, FAVORITES_VIDEOS_PATH),
-        query_string
-    );
-    let response = get_text(client, &url, cookie_header, "favorites/videos").await?;
-    let value = parse_response_value("favorites/videos", &response, false)?;
-    validate_api_value("favorites/videos", &response, &value, false)?;
-    parse_favorite_page(&value, query.pn)
+    let mut keys = keys.cloned();
+    let mut retried_with_fresh_keys = false;
+    loop {
+        let query_string = match keys.as_ref() {
+            Some(keys) => wbi::signed_query(keys, &params),
+            None => wbi::query_string(&params),
+        };
+        let url = format!(
+            "{}?{}",
+            api_url(base_url, FAVORITES_VIDEOS_PATH),
+            query_string
+        );
+        let response = get_text(client, &url, cookie_header, "favorites/videos").await?;
+        let value = parse_response_value("favorites/videos", &response, false)?;
+        if !retried_with_fresh_keys && keys.is_none() && unsigned_request_rejected(&value) {
+            retried_with_fresh_keys = true;
+            if let Some(fresh) = fetch_fresh_wbi_keys(client, base_url, cookie_header).await {
+                keys = Some(fresh);
+                continue;
+            }
+        }
+        validate_api_value("favorites/videos", &response, &value, false)?;
+        return parse_favorite_page(&value, query.pn);
+    }
 }
 
 fn watch_later_unavailable(row: &Value) -> bool {
@@ -1290,6 +1416,18 @@ mod tests {
     }
 
     #[test]
+    fn clean_api_text_preserves_literal_angle_bracket_text() {
+        assert_eq!(clean_api_text("A < B and C > D"), "A < B and C > D");
+        assert_eq!(clean_api_text("A <B and C > D"), "A <B and C > D");
+        assert_eq!(clean_api_text("x <b and later> y"), "x <b and later> y");
+        assert_eq!(clean_api_text("a < b > c"), "a < b > c");
+        assert_eq!(
+            clean_api_text("<em class=\"keyword\">猫</em> <span>狗</span> <br/> <b>fox</b>"),
+            "猫 狗  fox"
+        );
+    }
+
+    #[test]
     fn json_u64_accepts_numbers_and_numeric_strings() {
         assert_eq!(json_u64(Some(&json!(123))), Some(123));
         assert_eq!(json_u64(Some(&json!(" 456 "))), Some(456));
@@ -1386,6 +1524,82 @@ mod tests {
         assert_eq!(request.url, format!("{FAVORITES_FOLDERS_PATH}?up_mid=42"));
         assert!(!request.url.contains("wts="));
         assert!(!request.url.contains("w_rid="));
+    }
+
+    #[tokio::test]
+    async fn fetch_folders_retries_unsigned_forbidden_with_fresh_keys_once() {
+        let server = TestServer::start(vec![
+            (
+                200,
+                json!({"code": -403, "message": "forbidden"}).to_string(),
+            ),
+            (200, nav_json(0, true).to_string()),
+            (
+                200,
+                json!({"code": 0, "data": {"list": [{"id": 9, "title": "fav", "attr": 0}]}})
+                    .to_string(),
+            ),
+        ]);
+        let client = reqwest::Client::new();
+        let folders = fetch_favorite_folders_at(
+            &client,
+            server.base_url(),
+            None,
+            42,
+            Some("SESSDATA=secret"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(
+            server.next().url,
+            format!("{FAVORITES_FOLDERS_PATH}?up_mid=42")
+        );
+        assert_eq!(server.next().url, NAV_PATH);
+        let retry = server.next();
+        assert!(retry.url.starts_with(FAVORITES_FOLDERS_PATH));
+        assert!(retry.url.contains("wts="));
+        assert!(retry.url.contains("w_rid="));
+    }
+
+    #[tokio::test]
+    async fn fetch_videos_retries_unsigned_forbidden_with_fresh_keys_once() {
+        let server = TestServer::start(vec![
+            (
+                200,
+                json!({"code": -403, "message": "forbidden"}).to_string(),
+            ),
+            (200, nav_json(0, true).to_string()),
+            (
+                200,
+                json!({
+                    "code": 0,
+                    "data": {
+                        "info": {"media_count": 1},
+                        "has_more": false,
+                        "medias": [{"bvid": "BV1xx411c7mD", "title": "demo", "duration": 10}]
+                    }
+                })
+                .to_string(),
+            ),
+        ]);
+        let query = validate_favorite_query(123, 1, None, None).unwrap();
+        let client = reqwest::Client::new();
+        let page = fetch_favorite_videos_at(
+            &client,
+            server.base_url(),
+            None,
+            &query,
+            Some("SESSDATA=secret"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert!(server.next().url.starts_with(FAVORITES_VIDEOS_PATH));
+        assert_eq!(server.next().url, NAV_PATH);
+        let retry = server.next();
+        assert!(retry.url.starts_with(FAVORITES_VIDEOS_PATH));
+        assert!(retry.url.contains("w_rid="));
     }
 
     #[tokio::test]

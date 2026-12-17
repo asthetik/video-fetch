@@ -114,6 +114,33 @@ describe("groupQueueTasks", () => {
     }
   });
 
+  it("labels favorites and watch-later batches distinctly from space batches", () => {
+    const cases = [
+      ["batch-favorites-1-1", "收藏夹批量 · 2 项"],
+      ["batch-watchlater-1-1", "稍后再看批量 · 2 项"],
+      ["batch-space-1-1", "空间批量 · 2 项"],
+    ] as const;
+    for (const [batchId, expected] of cases) {
+      const jobs = [
+        job(`${batchId}-a`, "pending", {
+          batch_id: batchId,
+          video_id: "BV1",
+          title: "视频一",
+        }),
+        job(`${batchId}-b`, "pending", {
+          batch_id: batchId,
+          video_id: "BV2",
+          title: "视频二",
+        }),
+      ];
+      const [group] = groupQueueTasks(jobs);
+      assert.equal(group.kind, "group");
+      if (group.kind === "group") {
+        assert.equal(group.title, expected);
+      }
+    }
+  });
+
   it("orders tasks by the best child status and keeps input order within a status", () => {
     const jobs = [
       job("d", "done"),

@@ -38,10 +38,10 @@ test("Bilibili select-all-visible clips at the limit and deselect-all clears", (
   const result = toggleVisibleBilibiliSelection(new Map(), items);
   assert.equal(result.limited, true);
   assert.equal(result.selected.size, MAX_BILIBILI_BATCH_SELECTION);
-  const deselect = toggleVisibleBilibiliSelection(
-    result.selected,
-    items.slice(0, MAX_BILIBILI_BATCH_SELECTION),
-  );
+  const deselect = toggleVisibleBilibiliSelection(result.selected, items);
   assert.equal(deselect.limited, false);
   assert.equal(deselect.selected.size, 0);
+  const reselect = toggleVisibleBilibiliSelection(deselect.selected, items);
+  assert.equal(reselect.limited, true);
+  assert.equal(reselect.selected.size, MAX_BILIBILI_BATCH_SELECTION);
 });
