@@ -6581,10 +6581,8 @@ mod tests {
         );
     }
 
-    /// Value: protects=resume()'s guarded marker clear — a racing Cancel marker
-    /// survives and the spawned runner re-asserts Failed (no ghost Pending);
-    /// fails_when=resume clears the marker unconditionally; why_new=no test
-    /// covered the resume-vs-cancel marker asymmetry; seam=none
+    /// Value: protects=pause_all_for/resume_all_for platform predicates;
+    /// fails_when=either bulk action touches the other platform's rows.
     #[tokio::test]
     async fn pause_and_resume_all_for_scope_to_platform() {
         fn status_of(jobs: &[DownloadJob], id: &str) -> JobStatus {
@@ -6686,6 +6684,10 @@ mod tests {
         assert!(!tokens.contains_key("y-done"));
     }
 
+    /// Value: protects=resume()'s guarded marker clear — a racing Cancel marker
+    /// survives and the spawned runner re-asserts Failed (no ghost Pending);
+    /// fails_when=resume clears the marker unconditionally; why_new=no test
+    /// covered the resume-vs-cancel marker asymmetry; seam=none
     #[tokio::test]
     async fn resume_does_not_clobber_a_racing_cancel_marker() {
         let dir = tempfile::tempdir().unwrap();
