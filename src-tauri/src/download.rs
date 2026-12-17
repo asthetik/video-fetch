@@ -1027,6 +1027,11 @@ impl DownloadManager {
         lock_db(&self.db).list_jobs()
     }
 
+    /// Stored platform for a job id (`None` when the row is gone).
+    pub fn job_platform(&self, id: &str) -> AppResult<Option<String>> {
+        Ok(lock_db(&self.db).find_job(id)?.map(|j| j.platform))
+    }
+
     /// The child registry shared with the one-shot metadata paths, so their
     /// yt-dlp spawns are killed by the exit sweep like downloads are.
     pub(crate) fn child_registry(&self) -> &DownloadChildren {

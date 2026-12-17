@@ -241,7 +241,7 @@ pub fn spawn_digest_verification(tools: [ResolvedTool; 3]) {
 /// a 5s timeout proceeds with a loud warning — hashing a single sidecar has
 /// never come close, and a permanently stalled hash thread must not brick
 /// downloads.
-pub fn ensure_digest_ok(tool: &str) -> Result<(), String> {
+pub async fn ensure_digest_ok(tool: &str) -> Result<(), String> {
     if expected_digest(tool).is_none() {
         return Ok(());
     }
@@ -252,7 +252,9 @@ pub fn ensure_digest_ok(tool: &str) -> Result<(), String> {
         };
         match digest_gate(true, snapshot) {
             Ok(()) => return Ok(()),
-            Err(e) if e == VERIFYING => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(e) if e == VERIFYING => {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await
+            }
             Err(e) => return Err(e),
         }
     }
@@ -496,6 +498,11 @@ mod tests {
         assert!(
             src.contains(&needle),
             "the download path must gate on the digest verdict; without the gate a failed verification never blocks a spawn"
+        );
+        let deno_needle = ["crate::sidecar::ensure_digest_ok(crate::sidecar::TOOL_DENO)"].concat();
+        assert!(
+            src.contains(&deno_needle),
+            "the YouTube path must gate Deno on the digest verdict before spawning yt-dlp"
         );
     }
 

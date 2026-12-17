@@ -153,11 +153,12 @@ fn trim_stderr_tail(tail: &mut String, keep: usize) {
     tail.drain(..split);
 }
 
+#[cfg(test)]
 pub fn video_meta_from_yt_dlp_json(v: &serde_json::Value) -> AppResult<VideoMeta> {
-    map_video_meta(v)
+    map_video_meta(v, None)
 }
 
-fn map_video_meta(v: &serde_json::Value) -> AppResult<VideoMeta> {
+fn map_video_meta(v: &serde_json::Value, known_platform: Option<Platform>) -> AppResult<VideoMeta> {
     let id = v
         .get("id")
         .and_then(|x| x.as_str())
@@ -177,9 +178,13 @@ fn map_video_meta(v: &serde_json::Value) -> AppResult<VideoMeta> {
         .unwrap_or("")
         .to_string();
 
-    let platform = detect_platform(&webpage_url)
-        .map(str::to_string)
-        .unwrap_or_else(|| "unknown".into());
+    let platform = known_platform
+        .map(|p| p.as_str().to_string())
+        .unwrap_or_else(|| {
+            detect_platform(&webpage_url)
+                .map(str::to_string)
+                .unwrap_or_else(|| "unknown".into())
+        });
     if platform == "youtube"
         && let Some(reason) = youtube_live_rejection(v)
     {
@@ -1089,11 +1094,11 @@ fn missing_deno_message() -> String {
 /// Verify the configured Deno runtime is present and passed its digest gate.
 /// Called before YouTube resolve/download; Bilibili invocations never depend
 /// on it.
-pub(crate) fn ensure_js_runtime_ready(cfg: &YtDlpConfig) -> AppResult<()> {
+pub(crate) async fn ensure_js_runtime_ready(cfg: &YtDlpConfig) -> AppResult<()> {
     match cfg.deno_path.as_ref() {
-        Some(path) if path.exists() => {
-            crate::sidecar::ensure_digest_ok(crate::sidecar::TOOL_DENO).map_err(AppError::Message)
-        }
+        Some(path) if path.exists() => crate::sidecar::ensure_digest_ok(crate::sidecar::TOOL_DENO)
+            .await
+            .map_err(AppError::Message),
         _ => Err(AppError::Message(missing_deno_message())),
     }
 }
@@ -1206,10 +1211,16 @@ pub async fn resolve_meta(
         return Err(AppError::Message(missing_yt_dlp_message()));
     }
     if platform == Platform::YouTube {
-        ensure_js_runtime_ready(cfg)?;
+        ensure_js_runtime_ready(cfg).await?;
     }
 
     let url = canonicalize_for_ytdlp(url)?;
+    // YouTube never carries the Bilibili cookie jar, even if a caller passed it.
+    let cookies_path = if platform == Platform::YouTube {
+        None
+    } else {
+        cookies_path
+    };
 
     let mut cmd = cfg_command(cfg, cookies_path, platform == Platform::YouTube);
     // Keep playlist entries so Bilibili multi-P `pages` can be mapped.
@@ -1240,7 +1251,7 @@ pub async fn resolve_meta(
     let v: serde_json::Value = serde_json::from_slice(&output.stdout)
         .map_err(|e| AppError::Message(format!("yt-dlp 输出不是有效 JSON: {e}")))?;
 
-    let mut meta = video_meta_from_yt_dlp_json(&v)?;
+    let mut meta = map_video_meta(&v, Some(platform))?;
     if platform == Platform::Bilibili && meta.pages.len() > 1 {
         enrich_multi_page_formats_by_sampling(children, cfg, cookies_path, &mut meta, platform)
             .await?;
@@ -2029,6 +2040,7 @@ pub async fn download(
     // (see sidecar.rs): the pins vouch for the shipped binary, and a
     // mismatch means whatever is on disk is not it.
     crate::sidecar::ensure_digest_ok(crate::sidecar::TOOL_YT_DLP)
+        .await
         .map_err(crate::error::AppError::Message)?;
     let DownloadRequest {
         cfg,
@@ -2057,7 +2069,7 @@ pub async fn download(
         return Err(AppError::Message(missing_yt_dlp_message()));
     }
     if platform == Platform::YouTube {
-        ensure_js_runtime_ready(cfg)?;
+        ensure_js_runtime_ready(cfg).await?;
         if audio_format == Some("flac") {
             return Err(AppError::Message(
                 "YouTube 没有 Hi-Res 无损音源，无法下载 FLAC".into(),
@@ -2140,6 +2152,9 @@ pub async fn download(
         match download_once(&attempt, &mut on_progress).await {
             Ok(path) => return Ok(path),
             Err(AttemptError::Fatal(err)) => {
+                if let Some(kind) = stop_kind_of(stop_flags, job_id) {
+                    return Err(stop_err(kind));
+                }
                 if platform == Platform::YouTube {
                     let raw = err.to_string();
                     tracing::warn!(
@@ -2848,15 +2863,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn ensure_js_runtime_ready_rejects_missing_deno_with_actionable_message() {
+    #[tokio::test]
+    async fn ensure_js_runtime_ready_rejects_missing_deno_with_actionable_message() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = YtDlpConfig {
             yt_dlp_path: PathBuf::from("/nonexistent/yt-dlp"),
             ffmpeg_path: None,
             deno_path: Some(dir.path().join("missing-deno")),
         };
-        let err = ensure_js_runtime_ready(&cfg).unwrap_err().to_string();
+        let err = ensure_js_runtime_ready(&cfg).await.unwrap_err().to_string();
         assert!(err.contains("Deno"), "got: {err}");
         assert!(
             err.contains("fetch_sidecars.py") || err.contains("重新安装"),
@@ -2870,7 +2885,7 @@ mod tests {
             ffmpeg_path: None,
             deno_path: Some(present),
         };
-        assert!(ensure_js_runtime_ready(&ok_cfg).is_ok());
+        assert!(ensure_js_runtime_ready(&ok_cfg).await.is_ok());
     }
 
     #[test]
@@ -2993,6 +3008,30 @@ mod tests {
         assert_eq!(meta.platform, "youtube");
         assert_eq!(meta.id, "dQw4w9WgXcQ");
         assert_eq!(meta.formats.len(), 1);
+    }
+
+    #[test]
+    fn known_platform_mapping_does_not_fall_back_to_bilibili_for_missing_webpage_url() {
+        let v = serde_json::json!({
+            "id": "dQw4w9WgXcQ",
+            "title": "demo",
+            "formats": [
+                {"format_id": "299", "height": 1080, "fps": 60, "vcodec": "avc1.64002A", "acodec": "none", "tbr": 3557.8, "protocol": "https"}
+            ]
+        });
+        let meta = map_video_meta(&v, Some(Platform::YouTube)).unwrap();
+        assert_eq!(meta.platform, "youtube");
+        assert!(meta.formats[0].format_id.contains('+'));
+        let live = serde_json::json!({
+            "id": "dQw4w9WgXcQ",
+            "title": "demo",
+            "live_status": "is_live",
+            "formats": []
+        });
+        let err = map_video_meta(&live, Some(Platform::YouTube))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("正在直播"), "got: {err}");
     }
 
     #[test]
@@ -3317,6 +3356,73 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn youtube_pause_error_is_not_remapped_to_youtube_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho $$ > \"$(dirname \"$0\")/child.pid\"\nsleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let deno = dir.path().join("deno");
+        std::fs::write(&deno, b"x").unwrap();
+        let output_dir = dir.path().join("out");
+        std::fs::create_dir_all(&output_dir).unwrap();
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let stop_flags: StopFlags = Arc::new(Mutex::new(HashMap::new()));
+        let flags = Arc::clone(&stop_flags);
+        let cfg = YtDlpConfig {
+            yt_dlp_path: script,
+            ffmpeg_path: None,
+            deno_path: Some(deno),
+        };
+        let handle = tokio::spawn(async move {
+            download(
+                DownloadRequest {
+                    cfg: &cfg,
+                    platform: "youtube",
+                    job_id: "job-yt-stop",
+                    token: 1,
+                    url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    format_id: "251",
+                    audio_format: Some("m4a"),
+                    output_template: "%(title)s.%(ext)s",
+                    output_dir: &output_dir,
+                    cookies_path: None,
+                    children: &children,
+                    stop_flags: &stop_flags,
+                },
+                |_| {},
+            )
+            .await
+        });
+        let pid_file = dir.path().join("child.pid");
+        for _ in 0..200 {
+            if pid_file.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(pid_file.exists(), "fake yt-dlp should have started");
+        flags
+            .lock()
+            .unwrap()
+            .insert("job-yt-stop".to_string(), StopKind::Pause);
+        let err = tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+            .await
+            .expect("download must stop promptly")
+            .expect("join download task")
+            .expect_err("paused download returns Err")
+            .to_string();
+        assert!(err.contains("用户暂停下载"), "got: {err}");
+        assert!(!err.contains("YouTube 视频处理失败"), "got: {err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn resolve_meta_youtube_passes_no_playlist_and_explicit_runtime() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -3338,6 +3444,8 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+        let cookies = dir.path().join("cookies.txt");
+        std::fs::write(&cookies, b"SESSDATA=abc\n").unwrap();
         let children: DownloadChildren = Arc::new(ChildRegistry::new());
         let cfg = YtDlpConfig {
             yt_dlp_path: script,
@@ -3348,7 +3456,7 @@ mod tests {
             &children,
             &cfg,
             "https://youtu.be/dQw4w9WgXcQ?t=42&list=PL1",
-            None,
+            Some(cookies.as_path()),
             Platform::YouTube,
         )
         .await
