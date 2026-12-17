@@ -80,6 +80,28 @@ describe("groupQueueTasks", () => {
     }
   });
 
+  it("labels YouTube collection batches without Bilibili wording", () => {
+    const jobs = [
+      job("v1", "pending", {
+        batch_id: "yt1",
+        video_id: "dQw4w9WgXcQ",
+        title: "视频一",
+        platform: "youtube",
+      }),
+      job("v2", "pending", {
+        batch_id: "yt1",
+        video_id: "ABCDEFGHIJK",
+        title: "视频二",
+        platform: "youtube",
+      }),
+    ];
+    const [group] = groupQueueTasks(jobs);
+    assert.equal(group.kind, "group");
+    if (group.kind === "group") {
+      assert.equal(group.title, "批量下载 · 2 项");
+    }
+  });
+
   it("groups a space batch under the generic title when videos differ", () => {
     const jobs = [
       job("v1", "pending", { batch_id: "b2", video_id: "BV1", title: "视频一" }),

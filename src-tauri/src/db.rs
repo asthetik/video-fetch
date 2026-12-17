@@ -1616,6 +1616,18 @@ mod tests {
             JobConflict::None,
             "a different batch quality must stay distinct"
         );
+        assert_eq!(
+            db.find_job_conflict(
+                "youtube",
+                "dQw4w9WgXcQ",
+                1,
+                "137+bestaudio[ext=m4a]/137+bestaudio/bestvideo[height<=1080]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]",
+                None,
+            )
+            .unwrap(),
+            JobConflict::None,
+            "two distinct exact format ids at the same height must stay distinct"
+        );
 
         let mut audio = sample_job_for_db("yt-audio");
         audio.video_id = "ABCDEFGHIJK".into();

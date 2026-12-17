@@ -22,7 +22,11 @@ test("HomePage routes YouTube playlist/channel kinds into the collection view", 
   assert.match(home, /kind\.kind === "invalid_youtube_link"/);
   assert.match(home, /<YoutubeCollectionView/);
   assert.match(home, /url: nextUrl\.trim\(\)/);
-  assert.match(home, /key=\{\`\$\{youtubeCollection\.kind\}:\$\{youtubeCollection\.url\}\`\}/);
+  assert.match(
+    home,
+    /key=\{\`\$\{youtubeCollection\.kind\}:\$\{youtubeCollection\.url\}:\$\{youtubeCollection\.revision\}\`\}/,
+  );
+  assert.match(home, /revision: requestId/);
   assert.match(home, /!meta && !space && !youtubeCollection/);
   const resets = home.match(/setYoutubeCollection\(null\);/g) ?? [];
   assert.ok(resets.length >= 5, `expected collection resets in all state paths, got ${resets.length}`);
