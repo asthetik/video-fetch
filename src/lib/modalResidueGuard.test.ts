@@ -78,6 +78,29 @@ test("deactivating the queue clears pending dialog state", () => {
   }
 });
 
+test("source switch retires portaled queue dialogs before paint", () => {
+  const block = /if \(dialogSourceKey !== sourceKey\) \{\n([\s\S]*?)\n  \}/.exec(queue)?.[1];
+  assert.ok(
+    block,
+    "DownloadQueue must reset dialogs during render when sourceKey changes",
+  );
+  assert.doesNotMatch(
+    queue,
+    /lastSourceKeyRef/,
+    "a passive effect leaves portaled dialogs interactive for one frame",
+  );
+  for (const reset of [
+    "setPendingDelete(null);",
+    "setPendingCancel(null);",
+    "setPendingDeleteGroup(null);",
+    "setPendingCancelGroup(null);",
+    "setConfirmCancelAll(false);",
+    "setConfirmClearDone(false);",
+  ]) {
+    assert.ok(block.includes(reset), `source switch must reset ${reset}`);
+  }
+});
+
 test("the shared queue is mounted once in the shell with the source-page active flag", () => {
   const app = readFileSync(join(import.meta.dirname, "..", "App.tsx"), "utf8");
   const transition = readFileSync(

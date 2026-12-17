@@ -102,21 +102,19 @@ export function DownloadQueue({
             task.kind === "group" && task.id === pendingDeleteGroup.id,
         ) ?? null);
 
-  const lastSourceKeyRef = useRef(sourceKey);
-  useEffect(() => {
-    if (lastSourceKeyRef.current === sourceKey) {
-      return;
-    }
-    lastSourceKeyRef.current = sourceKey;
-    // The queue dialogs portal to document.body, outside the source page's
-    // inert/hidden wrapper: a source switch must retire every open dialog.
+  const [dialogSourceKey, setDialogSourceKey] = useState(sourceKey);
+  if (dialogSourceKey !== sourceKey) {
+    // Reset during render, not in a passive effect: the dialogs portal to
+    // document.body outside the source page's inert wrapper, so a source
+    // switch must retire them before paint to avoid one stale interactive frame.
+    setDialogSourceKey(sourceKey);
     setPendingDelete(null);
     setPendingCancel(null);
     setPendingDeleteGroup(null);
     setPendingCancelGroup(null);
     setConfirmCancelAll(false);
     setConfirmClearDone(false);
-  }, [sourceKey]);
+  }
 
   // The refresh token bumps only after a mutation elsewhere (history
   // deletes, restores): the reload must not attach to a stale snapshot.

@@ -742,6 +742,14 @@ async fn run_resolve(task: ResolveTask<'_>) -> AppResult<VideoMeta> {
         }
     };
 
+    // A new resolve supersedes the in-flight one: claim already marked it
+    // stale, so kill its full yt-dlp parse before any cache lookup — a cache
+    // hit returns early and must not leave an orphaned parse running to
+    // completion for a result that can no longer be committed. (The fast
+    // view/playurl path is HTTP-only and cheap; the is_current guards already
+    // discard its stale results.)
+    crate::ytdlp::kill_stale_resolves(downloads.child_registry(), Some(kind.as_str())).await;
+
     let scope = platform.cache_scope(cookies_path.is_some());
 
     if !force {
@@ -758,13 +766,6 @@ async fn run_resolve(task: ResolveTask<'_>) -> AppResult<VideoMeta> {
             }
         }
     }
-
-    // A new resolve supersedes the in-flight one: kill its full yt-dlp parse
-    // instead of letting the most expensive call in the app run to
-    // completion for a consumer that is already gone. (The fast view/playurl
-    // path is HTTP-only and cheap; the is_current guards already discard its
-    // stale results.)
-    crate::ytdlp::kill_stale_resolves(downloads.child_registry(), Some(kind.as_str())).await;
 
     let is_current = || is_resolve_current(active.load(Ordering::SeqCst), request_id);
 
@@ -1395,10 +1396,11 @@ pub fn retry_job(
 /// a Tauri `State`.
 fn retry_job_impl(state: &AppState, id: &str) -> AppResult<DownloadJob> {
     tracing::info!(target: "core", "download: 重试 {id}");
-    // Same cookie remedy as enqueue: rewrite cookies.txt before the runner
-    // spawns yt-dlp, and refuse to restart when the rewrite fails — silently
-    // continuing as guest while the UI shows logged in is the bug this blocks.
-    let _ = rematerialize_cookies(state)?;
+    // Same cookie remedy as enqueue, but Bilibili-only: a cookies.txt rewrite
+    // failure must never block YouTube retries.
+    if state.downloads.job_platform(id)?.as_deref() == Some("bilibili") {
+        let _ = rematerialize_cookies(state)?;
+    }
     state
         .downloads
         .retry(id)
@@ -1424,10 +1426,11 @@ pub async fn resume_job(state: State<'_, AppState>, id: String) -> AppResult<Dow
 /// a Tauri `State`.
 async fn resume_job_impl(state: &AppState, id: &str) -> AppResult<DownloadJob> {
     tracing::info!(target: "core", "download: 继续 {id}");
-    // Same cookie remedy as enqueue: rewrite cookies.txt before the runner
-    // spawns yt-dlp, and refuse to restart when the rewrite fails — silently
-    // continuing as guest while the UI shows logged in is the bug this blocks.
-    let _ = rematerialize_cookies(state)?;
+    // Same cookie remedy as enqueue, but Bilibili-only: a cookies.txt rewrite
+    // failure must never block YouTube resumes.
+    if state.downloads.job_platform(id)?.as_deref() == Some("bilibili") {
+        let _ = rematerialize_cookies(state)?;
+    }
     state
         .downloads
         .resume(id)
@@ -1454,9 +1457,33 @@ pub async fn resume_all_jobs(state: State<'_, AppState>) -> AppResult<ResumeAllR
 /// [`resume_all_jobs`] body, split out so tests can drive the restart path
 /// without a Tauri `State`.
 async fn resume_all_jobs_impl(state: &AppState) -> AppResult<ResumeAllResult> {
-    // Same cookie remedy as enqueue: rewrite cookies.txt before the runners
-    // spawn yt-dlp, and refuse to restart when the rewrite fails.
-    let _ = rematerialize_cookies(state)?;
+    let paused: Vec<DownloadJob> = state
+        .downloads
+        .list()?
+        .into_iter()
+        .filter(|j| j.status == JobStatus::Paused)
+        .collect();
+    let has_bilibili = paused.iter().any(|j| j.platform == "bilibili");
+    if has_bilibili && let Err(err) = rematerialize_cookies(state) {
+        // A Bilibili cookie failure must not block paused YouTube jobs: resume
+        // the non-Bilibili rows and report the Bilibili error alongside them.
+        let others: Vec<&DownloadJob> =
+            paused.iter().filter(|j| j.platform != "bilibili").collect();
+        if others.is_empty() {
+            return Err(err);
+        }
+        let mut resumed = 0u32;
+        let mut errors = vec![format!("bilibili: {err}")];
+        for job in others {
+            match state.downloads.resume(&job.id).await {
+                Ok(updated) if updated.status == JobStatus::Pending => resumed += 1,
+                Ok(_) => {}
+                Err(e) => errors.push(format!("{}: {e}", job.id)),
+            }
+        }
+        tracing::info!(target: "core", "download: 继续全部（{} 个，B 站 Cookie 失败）", resumed);
+        return Ok(ResumeAllResult { resumed, errors });
+    }
     let result = state
         .downloads
         .resume_all()
@@ -4221,31 +4248,42 @@ mod restart_cookie_tests {
             .clone()
     }
 
+    fn youtube_probe_job(id: &str) -> DownloadJob {
+        let mut job = probe_job(id, "dQw4w9WgXcQ");
+        job.platform = "youtube".into();
+        job.url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into();
+        job
+    }
+
     /// Enqueue one job, let its first run park as Running, then pause it: the
     /// Paused row a crash-and-restart leaves behind.
-    async fn paused_job(app: &TestApp, id: &str, video_id: &str) {
+    async fn paused_job_with(app: &TestApp, job: DownloadJob) {
+        let id = job.id.clone();
         let runs_before = app.seen.lock().unwrap().len();
-        app.state
-            .downloads
-            .enqueue(probe_job(id, video_id), false)
-            .unwrap();
-        wait_for_status(&app.state, id, JobStatus::Running).await;
+        app.state.downloads.enqueue(job, false).unwrap();
+        wait_for_status(&app.state, &id, JobStatus::Running).await;
         // The row turns Running one step before the downloader records its
         // start; pausing inside that window aborts the runner before `seen`
         // grows, so wait for the recorded run first (a loaded Windows runner
         // once left len()==1 where a test asserted 2).
         wait_for_runs(&app.seen, runs_before + 1).await;
-        app.state.downloads.pause(id).await.unwrap();
-        assert_eq!(job_status(&app.state, id), JobStatus::Paused);
+        app.state.downloads.pause(&id).await.unwrap();
+        assert_eq!(job_status(&app.state, &id), JobStatus::Paused);
+    }
+
+    async fn paused_job(app: &TestApp, id: &str, video_id: &str) {
+        paused_job_with(app, probe_job(id, video_id)).await;
     }
 
     /// Enqueue one job that fails on its own: the Failed row retry picks up.
+    async fn failed_job_with(app: &TestApp, job: DownloadJob) {
+        let id = job.id.clone();
+        app.state.downloads.enqueue(job, false).unwrap();
+        wait_for_status(&app.state, &id, JobStatus::Failed).await;
+    }
+
     async fn failed_job(app: &TestApp, id: &str, video_id: &str) {
-        app.state
-            .downloads
-            .enqueue(probe_job(id, video_id), false)
-            .unwrap();
-        wait_for_status(&app.state, id, JobStatus::Failed).await;
+        failed_job_with(app, probe_job(id, video_id)).await;
     }
 
     #[tokio::test]
@@ -4273,6 +4311,19 @@ mod restart_cookie_tests {
             seen[1],
             "the resumed run must observe the rematerialized cookies file"
         );
+    }
+
+    #[tokio::test]
+    async fn resume_job_skips_bilibili_cookie_materialize_for_youtube() {
+        let app = test_app(1, false);
+        login_without_cookies_file(&app.state);
+        paused_job_with(&app, youtube_probe_job("job-yt-r1")).await;
+        // A directory where cookies.txt belongs makes Bilibili materialize fail.
+        std::fs::create_dir(&app.cookies_file).unwrap();
+
+        let resumed = resume_job_impl(&app.state, "job-yt-r1").await.unwrap();
+        assert_eq!(resumed.status, JobStatus::Pending);
+        wait_for_runs(&app.seen, 2).await;
     }
 
     #[tokio::test]
@@ -4318,6 +4369,17 @@ mod restart_cookie_tests {
     }
 
     #[tokio::test]
+    async fn retry_job_skips_bilibili_cookie_materialize_for_youtube() {
+        let app = test_app(0, true);
+        login_without_cookies_file(&app.state);
+        failed_job_with(&app, youtube_probe_job("job-yt-t1")).await;
+        std::fs::create_dir(&app.cookies_file).unwrap();
+
+        let retried = retry_job_impl(&app.state, "job-yt-t1").unwrap();
+        assert_eq!(retried.status, JobStatus::Pending);
+    }
+
+    #[tokio::test]
     async fn retry_job_surfaces_cookie_materialize_failure_instead_of_running_guest() {
         let app = test_app(0, true);
         login_without_cookies_file(&app.state);
@@ -4355,6 +4417,40 @@ mod restart_cookie_tests {
             seen[2..].iter().all(|&s| s),
             "every resumed run must observe the rematerialized cookies file: {seen:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn resume_all_skips_bilibili_cookie_materialize_for_youtube_only_queue() {
+        let app = test_app(1, false);
+        login_without_cookies_file(&app.state);
+        paused_job_with(&app, youtube_probe_job("job-yt-a1")).await;
+        std::fs::create_dir(&app.cookies_file).unwrap();
+
+        let result = resume_all_jobs_impl(&app.state).await.unwrap();
+        assert_eq!(result.resumed, 1);
+        assert!(result.errors.is_empty());
+        wait_for_runs(&app.seen, 2).await;
+    }
+
+    #[tokio::test]
+    async fn resume_all_resumes_youtube_when_bilibili_cookie_materialize_fails() {
+        let app = test_app(2, false);
+        login_without_cookies_file(&app.state);
+        paused_job(&app, "job-mix-bili", "BV1mix").await;
+        paused_job_with(&app, youtube_probe_job("job-mix-yt")).await;
+        std::fs::create_dir(&app.cookies_file).unwrap();
+
+        let result = resume_all_jobs_impl(&app.state).await.unwrap();
+        assert_eq!(
+            result.resumed, 1,
+            "YouTube must resume despite Bilibili failure"
+        );
+        assert!(
+            !result.errors.is_empty(),
+            "the Bilibili failure must be reported"
+        );
+        assert_eq!(job_status(&app.state, "job-mix-bili"), JobStatus::Paused);
+        assert_eq!(job_status(&app.state, "job-mix-yt"), JobStatus::Pending);
     }
 
     #[tokio::test]

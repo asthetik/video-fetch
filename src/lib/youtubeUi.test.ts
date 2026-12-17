@@ -37,6 +37,14 @@ test("new-download signal is scoped to the target source page only", () => {
   assert.ok(!app.includes("newDownloadSignal={newDownloadSignal}"));
 });
 
+test("source switching retires hidden resolves and keys the shared queue", () => {
+  const app = readFileSync(join(SRC, "App.tsx"), "utf8");
+  const block = /if \(otherSourceActive && !prev\) \{([\s\S]*?)\n    \}/.exec(home)?.[1];
+  assert.ok(block, "HomePage must retire in-flight resolves on source switch");
+  assert.match(block, /discardResolve\(\);/);
+  assert.match(app, /sourceKey=\{activeSource \?\? "global"\}/);
+});
+
 test("source pages reject links owned by another source or unknown hosts", () => {
   assert.match(home, /const rejection = sourceRejectionForUrl\(runtime\.id, nextUrl\);/);
   assert.match(home, /if \(rejection\)/);
