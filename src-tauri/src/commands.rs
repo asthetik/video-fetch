@@ -952,7 +952,15 @@ pub async fn youtube_list_videos(
     url: String,
     page: u32,
 ) -> AppResult<models::YoutubeListPage> {
-    let collection = platform::canonicalize_collection_url(&url)
+    youtube_list_videos_impl(&state, &url, page).await
+}
+
+async fn youtube_list_videos_impl(
+    state: &AppState,
+    url: &str,
+    page: u32,
+) -> AppResult<models::YoutubeListPage> {
+    let collection = platform::canonicalize_collection_url(url)
         .map_err(|e| AppError::Message(e.message().into()))?;
     let canonical = collection.canonical_url();
     let (start, end) = crate::youtube_list::page_window(page)?;
@@ -4192,6 +4200,70 @@ mod space_batch_tests {
         let new_row = rows.iter().find(|j| j.video_id == "CCCCCCCCCCC").unwrap();
         assert_eq!(new_row.platform, "youtube");
         assert!(new_row.batch_id.is_some());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn youtube_list_videos_command_canonicalizes_and_fetches_via_fake_ytdlp() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (root, mut state) =
+            super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let script = root.path().join("fake-yt-dlp");
+        let args_file = root.path().join("list-args.txt");
+        let deno = root.path().join("deno");
+        std::fs::write(&deno, b"x").unwrap();
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nprintf '%s' '{{\"title\":\"demo\",\"uploader\":\"up\",\"playlist_count\":120,\"entries\":[{{\"id\":\"dQw4w9WgXcQ\",\"title\":\"one\"}}]}}'\n",
+                args_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        state.ytdlp.yt_dlp_path = script;
+        state.ytdlp.deno_path = Some(deno.clone());
+
+        let page = youtube_list_videos_impl(
+            &state,
+            "https://www.youtube.com/playlist?list=PL123&si=abc",
+            2,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.title, "demo");
+        assert_eq!(page.uploader, "up");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.total, Some(120));
+        assert!(page.has_more, "page 2 ends at 100 < 120");
+        let recorded = std::fs::read_to_string(&args_file).unwrap();
+        let args: Vec<&str> = recorded.lines().collect();
+        assert!(args.contains(&"--flat-playlist"));
+        assert!(args.contains(&"-J"));
+        assert!(args.windows(2).any(|w| w == ["--playlist-items", "51:100"]));
+        assert!(args.contains(&"https://www.youtube.com/playlist?list=PL123"));
+        assert!(!args.contains(&"--cookies"));
+        assert!(!args.contains(&"--no-playlist"));
+        let js_pos = args.iter().position(|a| *a == "--js-runtimes").unwrap();
+        assert_eq!(args[js_pos + 1], format!("deno:{}", deno.display()));
+        assert!(
+            !root.path().join("cache").join("cookies.txt").exists(),
+            "YouTube list fetch must not materialize Bilibili cookies"
+        );
+
+        let err =
+            youtube_list_videos_impl(&state, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", 1)
+                .await
+                .unwrap_err()
+                .to_string();
+        assert!(err.contains("播放列表"), "got: {err}");
+        let err =
+            youtube_list_videos_impl(&state, "https://www.youtube.com/playlist?list=PL123", 0)
+                .await
+                .unwrap_err()
+                .to_string();
+        assert!(err.contains("页码"), "got: {err}");
     }
 
     #[tokio::test]

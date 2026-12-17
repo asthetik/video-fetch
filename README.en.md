@@ -15,7 +15,7 @@
   <a href="https://github.com/asthetik/video-fetch/releases"><img src="https://img.shields.io/github/downloads/asthetik/video-fetch/total" alt="Downloads" /></a>
 </p>
 
-Video Fetch (影取) is a lightweight desktop video downloader supporting Bilibili and public single YouTube videos. Paste a link, click download.
+Video Fetch (影取) is a lightweight desktop video downloader supporting Bilibili and public YouTube videos, playlists, and channels. Paste a link, click download.
 
 <p align="center">
   <img src="docs/images/home.png" alt="Video Fetch home: pick episodes of a multi-part video and download" width="720" />
@@ -24,7 +24,8 @@ Video Fetch (影取) is a lightweight desktop video downloader supporting Bilibi
 ## What it can do
 
 - Paste a Bilibili or single YouTube video link and the app lists the available qualities; pick one and download
-- YouTube supports public single videos in video / audio-only modes (m4a / mp3); playlists, channels, sign-in, and live streams are not supported yet
+- Paste a YouTube playlist or channel (`/videos`, `/shorts`, `/streams`) link to list its videos and batch-download selected items across pages; anonymous public content only — sign-in, private, members-only, and live content are not supported yet
+- YouTube supports public single videos, playlists, and channels in video / audio-only modes (m4a / mp3); sign-in-only, private, members-only, and live content are not supported yet
 - Bilibili multi-part videos: check the episodes you want and download them all at once
 - Paste a creator’s page link to list every upload; search, sort, and check across pages to add them to the download queue in one go
 - Video / audio-only modes: audio-only lets you pick quality tiers and output formats (Bilibili: 64/132/192 kbps AAC, Hi-Res lossless, m4a / mp3 / FLAC; YouTube: AAC/Opus tiers, m4a / mp3, no FLAC)
@@ -89,7 +90,7 @@ Compare the printed SHA-256 against the line for the same file name in `SHA256SU
 
 ## Usage
 
-1. Paste a video link and wait for it to resolve; pasting a creator’s page link lists all of their uploads
+1. Paste a video link and wait for it to resolve; pasting a creator’s page link, YouTube playlist link, or YouTube channel link lists the videos for selection and batch download
 2. Pick a quality (for multi-part videos you can also check episodes); switch to 「仅音频」 (Audio only) to pick the audio quality and output format
 3. Click download
 
