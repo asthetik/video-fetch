@@ -5032,7 +5032,10 @@ mod restart_cookie_tests {
             "the Bilibili failure must be reported"
         );
         assert_eq!(job_status(&app.state, "job-mix-bili"), JobStatus::Paused);
-        assert_eq!(job_status(&app.state, "job-mix-yt"), JobStatus::Pending);
+        // resume() spawns the runner before returning, so the resumed row does
+        // not linger at Pending: wait for the terminal state instead of
+        // sampling the transition.
+        wait_for_status(&app.state, "job-mix-yt", JobStatus::Done).await;
     }
 
     #[tokio::test]
@@ -5049,7 +5052,7 @@ mod restart_cookie_tests {
         assert_eq!(result.resumed, 1);
         assert!(result.errors.is_empty());
         assert_eq!(job_status(&app.state, "job-scope-bili"), JobStatus::Paused);
-        assert_eq!(job_status(&app.state, "job-scope-yt"), JobStatus::Pending);
+        wait_for_status(&app.state, "job-scope-yt", JobStatus::Done).await;
 
         let err = resume_all_jobs_for_impl(&app.state, Some("bilibili"))
             .await
