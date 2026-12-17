@@ -2,7 +2,7 @@ mod bilibili;
 mod youtube;
 
 pub use bilibili::{BilibiliPlatform, is_bilibili_url};
-pub use youtube::YoutubePlatform;
+pub use youtube::{YoutubePlatform, canonicalize_collection_url};
 
 use crate::models::{FormatOption, UrlKind, VideoMeta};
 
@@ -124,10 +124,8 @@ pub(crate) struct FastResolve {
 /// detail in one home and lets the orchestrator run without HTTP.
 #[async_trait::async_trait]
 pub(crate) trait VideoPlatform: Send + Sync {
-    /// detect_url's classification. The bilibili implementation includes
-    /// space/mid parsing; another platform's would return Video/Unknown
-    /// only — the space page is reached through space URLs, which stay a
-    /// bilibili capability.
+    /// detect_url's classification. Bilibili includes space/mid parsing;
+    /// YouTube returns Video, playlist/channel collection kinds, or Unknown.
     fn classify_url(&self, url: &str) -> UrlKind;
 
     fn cache_scope(&self, has_cookies: bool) -> &'static str;
@@ -202,7 +200,7 @@ mod tests {
             "https://www.youtube.com/results?search_query=rust",
         ] {
             let message = require_supported(url).unwrap_err();
-            assert!(message.contains("单个 YouTube 视频"), "got: {message}");
+            assert!(message.contains("不是单个 YouTube 视频"), "got: {message}");
         }
         let invalid = require_supported("https://www.youtube.com/watch?v=short").unwrap_err();
         assert!(invalid.contains("有效的 YouTube"), "got: {invalid}");

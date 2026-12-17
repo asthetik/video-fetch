@@ -94,7 +94,25 @@ pub struct SpaceInfo {
     pub name: String,
 }
 
-/// Classification of a user-pasted URL; drives the home page's video/space split.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct YoutubeVideoItem {
+    pub video_id: String,
+    pub title: String,
+    pub duration_secs: Option<u64>,
+    pub cover: Option<String>,
+    pub uploader: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct YoutubeListPage {
+    pub title: String,
+    pub uploader: String,
+    pub items: Vec<YoutubeVideoItem>,
+    pub total: Option<u64>,
+    pub has_more: bool,
+}
+
+/// Classification of a user-pasted URL; drives the home page's video/list split.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UrlKind {
@@ -102,6 +120,8 @@ pub enum UrlKind {
     Space { mid: u64 },
     // Host is space.bilibili.com but the mid segment is missing/non-numeric.
     InvalidSpace,
+    YoutubePlaylist { list_id: String },
+    YoutubeChannel { channel: String, tab: String },
     Unknown,
 }
 
@@ -252,6 +272,25 @@ mod url_kind_tests {
             serde_json::to_value(UrlKind::Unknown).unwrap()["kind"],
             "unknown"
         );
+        assert_eq!(
+            serde_json::to_value(UrlKind::YoutubePlaylist {
+                list_id: "PL123".into(),
+            })
+            .unwrap(),
+            serde_json::json!({"kind": "youtube_playlist", "list_id": "PL123"})
+        );
+        assert_eq!(
+            serde_json::to_value(UrlKind::YoutubeChannel {
+                channel: "@somechannel".into(),
+                tab: "videos".into(),
+            })
+            .unwrap(),
+            serde_json::json!({
+                "kind": "youtube_channel",
+                "channel": "@somechannel",
+                "tab": "videos"
+            })
+        );
     }
 }
 
@@ -384,6 +423,30 @@ mod wire_contract_tests {
                 name: "某UP主".into(),
             },
         );
+        let yt_item = YoutubeVideoItem {
+            video_id: "dQw4w9WgXcQ".into(),
+            title: "示例视频".into(),
+            duration_secs: Some(212),
+            cover: Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg".into()),
+            uploader: Some("Example Channel".into()),
+        };
+        assert_matches_fixture("YoutubeVideoItem", &yt_item);
+        assert_matches_fixture(
+            "YoutubeListPage",
+            &YoutubeListPage {
+                title: "示例播放列表".into(),
+                uploader: "Example Channel".into(),
+                items: vec![YoutubeVideoItem {
+                    video_id: "dQw4w9WgXcQ".into(),
+                    title: "示例视频".into(),
+                    duration_secs: Some(212),
+                    cover: Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg".into()),
+                    uploader: Some("Example Channel".into()),
+                }],
+                total: Some(25),
+                has_more: true,
+            },
+        );
 
         // Tagged enum: each variant's `kind` literal must match the fixture
         // entries (the TS union mirrors them one-for-one).
@@ -391,6 +454,15 @@ mod wire_contract_tests {
             serde_json::to_value(UrlKind::Video).unwrap(),
             serde_json::to_value(UrlKind::Space { mid: 12345 }).unwrap(),
             serde_json::to_value(UrlKind::InvalidSpace).unwrap(),
+            serde_json::to_value(UrlKind::YoutubePlaylist {
+                list_id: "PL123".into(),
+            })
+            .unwrap(),
+            serde_json::to_value(UrlKind::YoutubeChannel {
+                channel: "@somechannel".into(),
+                tab: "videos".into(),
+            })
+            .unwrap(),
             serde_json::to_value(UrlKind::Unknown).unwrap(),
         ];
         let fixture_kinds = contract()["UrlKind"]

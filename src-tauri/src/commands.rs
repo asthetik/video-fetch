@@ -558,9 +558,10 @@ fn tauri_cookie_to_app(c: &tauri::webview::Cookie<'_>) -> Cookie {
     }
 }
 
-/// Pure URL classification, no network. Space URLs enter the list view;
-/// YouTube single-video URLs are Videos; everything else keeps the existing
-/// resolve flow (and its errors).
+/// Pure URL classification, no network. Bilibili space URLs and YouTube
+/// playlist/channel URLs enter their list views; YouTube single-video URLs
+/// are Videos; everything else keeps the existing resolve flow (and its
+/// errors).
 #[tauri::command]
 pub fn detect_url(state: State<'_, AppState>, url: String) -> models::UrlKind {
     if platform::platform_for_url(&url) == Some(platform::Platform::YouTube) {
@@ -940,6 +941,29 @@ pub async fn space_list_videos(
             .await
         }
     }
+}
+
+/// List one page of a canonical YouTube playlist/channel collection through
+/// yt-dlp's flat-playlist extractor. Reads no cookies and never accepts a raw
+/// unvalidated URL into the child process arguments.
+#[tauri::command]
+pub async fn youtube_list_videos(
+    state: State<'_, AppState>,
+    url: String,
+    page: u32,
+) -> AppResult<models::YoutubeListPage> {
+    let collection = platform::canonicalize_collection_url(&url)
+        .map_err(|e| AppError::Message(e.message().into()))?;
+    let canonical = collection.canonical_url();
+    let (start, end) = crate::youtube_list::page_window(page)?;
+    crate::youtube_list::fetch_collection_via_ytdlp(
+        state.downloads.child_registry(),
+        &state.ytdlp,
+        &canonical,
+        start,
+        end,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2875,6 +2899,7 @@ mod tests {
         {
         }
         assert_async3(space_enqueue_batch);
+        assert_async3(youtube_list_videos);
         // The three-argument forms take the injected `window` guard param
         // (see ensure_main_window_label).
         assert_async3(enqueue_download);
