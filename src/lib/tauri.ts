@@ -10,6 +10,9 @@ import type {
   UrlKind,
   SpacePage,
   SpaceInfo,
+  YoutubeListPage,
+  YoutubeBatchItem,
+  YoutubeBatchEnqueueResult,
   BatchEnqueueItem,
   BatchEnqueueResult,
   EngineVersions,
@@ -123,4 +126,12 @@ export const api = {
     /** Space owner name from `spaceInfo`; feeds the skip-existing prediction. */
     uploader?: string;
   }) => invoke<BatchEnqueueResult>("space_enqueue_batch", { args }),
+  youtubeListVideos: (url: string, page: number) =>
+    invoke<YoutubeListPage>("youtube_list_videos", { url, page }),
+  youtubeEnqueueBatch: (args: {
+    items: YoutubeBatchItem[];
+    format_id: string;
+    audio_format?: string | null;
+    uploader?: string;
+  }) => invoke<YoutubeBatchEnqueueResult>("youtube_enqueue_batch", { args }),
 };

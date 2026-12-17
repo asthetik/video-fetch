@@ -904,6 +904,41 @@ pub fn dash_format_selector(format_id: &str) -> String {
     format!("{format_id}+bestaudio/bestvideo+bestaudio/best")
 }
 
+/// Fixed tier set offered by the batch dialog (spec §4.4). Anything else is
+/// rejected instead of flowing an arbitrary selector string into yt-dlp -f.
+pub(crate) const BATCH_FORMAT_TIERS: &[&str] = &[
+    "bestvideo+bestaudio/best",
+    "vh1080",
+    "vh720",
+    "vh480",
+    "bestaudio",
+];
+
+fn youtube_batch_height_selector(height: u32) -> String {
+    format!(
+        "bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={height}]+bestaudio[ext=m4a]/bestvideo[height<={height}]+bestaudio/best[height<={height}]"
+    )
+}
+
+/// Fixed batch quality tiers expanded into backend-owned YouTube selectors.
+/// The frontend only sends the tier id; arbitrary selector strings never cross
+/// IPC. Returns None for a tier the batch contract does not allow.
+pub(crate) fn youtube_batch_format_selector(tier: &str) -> Option<String> {
+    if !BATCH_FORMAT_TIERS.contains(&tier) {
+        return None;
+    }
+    match tier {
+        "bestvideo+bestaudio/best" => {
+            Some("bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best".to_string())
+        }
+        "vh1080" => Some(youtube_batch_height_selector(1080)),
+        "vh720" => Some(youtube_batch_height_selector(720)),
+        "vh480" => Some(youtube_batch_height_selector(480)),
+        "bestaudio" => Some("bestaudio".to_string()),
+        _ => None,
+    }
+}
+
 pub(crate) struct DownloadFormatPlan {
     pub selector: String,
     pub extract_audio: Option<String>,
@@ -1075,7 +1110,7 @@ fn build_format_label(
     parts.join(" · ")
 }
 
-fn missing_yt_dlp_message() -> String {
+pub(crate) fn missing_yt_dlp_message() -> String {
     if cfg!(debug_assertions) {
         "缺少 yt-dlp，请安装或运行 python3 scripts/fetch_sidecars.py".into()
     } else {
@@ -1154,7 +1189,7 @@ pub fn base_command(ytdlp_path: &Path, cookies_path: Option<&Path>) -> Command {
 /// invocations that work from a [`YtDlpConfig`] rather than a bare path.
 /// `include_js_runtime` is true only for YouTube (Bilibili must keep working
 /// with older yt-dlp overrides that do not know `--js-runtimes`).
-fn cfg_command(
+pub(crate) fn cfg_command(
     cfg: &YtDlpConfig,
     cookies_path: Option<&Path>,
     include_js_runtime: bool,
@@ -1296,7 +1331,7 @@ pub(crate) fn explain_youtube_failure(message: &str) -> Option<String> {
         "age-restricted",
         "age restricted",
     ]) {
-        return Some("该视频有年龄限制，当前版本暂不支持需要登录的视频".into());
+        return Some("该内容有年龄限制，当前版本暂不支持需要登录的内容".into());
     }
     if has(&[
         "sign in to confirm you're not a bot",
@@ -1322,17 +1357,28 @@ pub(crate) fn explain_youtube_failure(message: &str) -> Option<String> {
         "not available from your location",
         "has not made this video available in your country",
     ]) {
-        return Some("该视频在当前地区不可用".into());
+        return Some("该内容在当前地区不可用".into());
+    }
+    if has(&[
+        "this channel does not exist",
+        "channel does not exist",
+        "this channel is not available",
+        "channel is not available",
+        "does not have a videos tab",
+        "does not have a shorts tab",
+        "does not have a streams tab",
+        "unable to find selected tab",
+    ]) {
+        return Some("该 YouTube 频道不存在、没有该栏目或不可访问，请确认链接公开且有效".into());
     }
     if has(&[
         "is a playlist",
-        "youtube:tab",
         "playlist does not exist",
         "playlist is private",
         "playlist is not available",
         "this playlist",
     ]) {
-        return Some("当前版本仅支持单个 YouTube 视频，暂不支持播放列表或频道".into());
+        return Some("该 YouTube 播放列表不可访问，请确认链接公开、未删除或无需登录".into());
     }
     if has(&[
         "premieres in",
@@ -1382,10 +1428,10 @@ pub(crate) fn explain_youtube_failure(message: &str) -> Option<String> {
         "live stream has ended",
         "live event has ended",
     ]) {
-        return Some("该视频不可用、已删除或受地区限制".into());
+        return Some("该内容不可用、已删除或受地区限制".into());
     }
     if has(&["sign in", "login required", "use cookies"]) {
-        return Some("该视频需要登录才能访问，当前版本暂不支持需要登录的 YouTube 视频".into());
+        return Some("该 YouTube 内容需要登录才能访问，当前版本暂不支持需要登录的内容".into());
     }
     None
 }
@@ -1395,6 +1441,13 @@ pub(crate) fn explain_youtube_failure(message: &str) -> Option<String> {
 pub(crate) fn youtube_error_message(raw: &str) -> String {
     explain_youtube_failure(raw)
         .unwrap_or_else(|| "YouTube 视频处理失败，请稍后重试或更新下载组件".into())
+}
+
+/// User-facing failure text for playlist/channel listing (same classification,
+/// list-specific generic fallback).
+pub(crate) fn youtube_list_error_message(raw: &str) -> String {
+    explain_youtube_failure(raw)
+        .unwrap_or_else(|| "YouTube 列表获取失败，请稍后重试或更新下载组件".into())
 }
 
 /// An anthology whose `-J` carried no formats and whose every sampled probe
@@ -3249,6 +3302,13 @@ mod tests {
             ),
             ("ERROR: This playlist is private", "播放列表"),
             ("ERROR: Playlist is not available", "播放列表"),
+            ("ERROR: This channel does not exist", "频道"),
+            ("ERROR: This channel does not have a streams tab", "频道"),
+            ("ERROR: Unable to find selected tab", "频道"),
+            (
+                "ERROR: This channel is not available in your country",
+                "地区",
+            ),
             ("ERROR: This video is a live stream", "直播"),
             ("ERROR: This live stream has ended.", "不可用"),
         ] {
@@ -3331,6 +3391,57 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(flac.contains("没有 Hi-Res"), "got: {flac}");
+    }
+
+    #[test]
+    fn youtube_batch_selectors_are_fixed_and_pass_through_the_plan() {
+        for (tier, expected_prefix, height) in [
+            ("bestvideo+bestaudio/best", "bestvideo[ext=mp4]+", None),
+            ("vh1080", "bestvideo[height<=1080][ext=mp4]+", Some(1080)),
+            ("vh720", "bestvideo[height<=720][ext=mp4]+", Some(720)),
+            ("vh480", "bestvideo[height<=480][ext=mp4]+", Some(480)),
+        ] {
+            let selector = youtube_batch_format_selector(tier).unwrap();
+            assert!(selector.starts_with(expected_prefix), "{tier}: {selector}");
+            if let Some(height) = height {
+                assert!(selector.contains(&format!("best[height<={height}]")));
+            }
+            let plan = download_format_plan(Platform::YouTube, &selector, None);
+            assert_eq!(plan.selector, selector);
+            assert!(plan.extract_audio.is_none());
+            assert!(!should_apply_format_sort(Platform::YouTube, &selector));
+        }
+        assert_eq!(
+            youtube_batch_format_selector("bestvideo+bestaudio/best").as_deref(),
+            Some("bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best")
+        );
+        assert_eq!(
+            youtube_batch_format_selector("vh1080").as_deref(),
+            Some(
+                "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]"
+            )
+        );
+        assert_eq!(
+            youtube_batch_format_selector("vh720").as_deref(),
+            Some(
+                "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]"
+            )
+        );
+        assert_eq!(
+            youtube_batch_format_selector("vh480").as_deref(),
+            Some(
+                "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best[height<=480]"
+            )
+        );
+        assert_eq!(
+            youtube_batch_format_selector("bestaudio").as_deref(),
+            Some("bestaudio")
+        );
+        let audio = download_format_plan(Platform::YouTube, "bestaudio", Some("m4a"));
+        assert_eq!(audio.selector, "bestaudio");
+        assert_eq!(audio.extract_audio.as_deref(), Some("m4a"));
+        assert!(youtube_batch_format_selector("worstvideo").is_none());
+        assert!(youtube_batch_format_selector("--exec rm").is_none());
     }
 
     #[test]

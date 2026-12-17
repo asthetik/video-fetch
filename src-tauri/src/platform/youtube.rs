@@ -19,7 +19,9 @@ const YOUTUBE_HOSTS: &[&str] = &[
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YoutubeUrlError {
-    /// Playlist, channel, search, or other collection links (out of scope for v1).
+    /// Playlist, channel, search, or other collection links. Single-video
+    /// canonicalization rejects these; `detect_url` routes supported
+    /// playlist/channel shapes through `canonicalize_collection_url` instead.
     UnsupportedCollection,
     /// Malformed URL or invalid/missing 11-character video id.
     Invalid,
@@ -30,9 +32,64 @@ impl YoutubeUrlError {
     pub fn message(self) -> &'static str {
         match self {
             Self::UnsupportedCollection => {
-                "当前版本仅支持单个 YouTube 视频，暂不支持播放列表、频道或搜索链接"
+                "该链接不是单个 YouTube 视频，请在列表中下载或粘贴单个视频链接"
             }
             Self::Invalid => "请输入有效的 YouTube 视频链接",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YoutubeCollectionError {
+    /// A YouTube URL that is not a supported playlist/channel collection shape.
+    UnsupportedLink,
+    /// A playlist/channel URL with a missing or malformed id/handle.
+    Invalid,
+}
+
+impl YoutubeCollectionError {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::UnsupportedLink => "不支持该 YouTube 链接，请粘贴播放列表或频道链接",
+            Self::Invalid => "请输入有效的 YouTube 播放列表或频道链接",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum YoutubeCollection {
+    Playlist { list_id: String },
+    Channel { channel: String, tab: String },
+}
+
+impl YoutubeCollection {
+    pub fn canonical_url(&self) -> String {
+        match self {
+            Self::Playlist { list_id } => {
+                format!("https://www.youtube.com/playlist?list={list_id}")
+            }
+            Self::Channel { channel, tab } => {
+                if channel.starts_with('@')
+                    || channel.starts_with("c/")
+                    || channel.starts_with("user/")
+                {
+                    format!("https://www.youtube.com/{channel}/{tab}")
+                } else {
+                    format!("https://www.youtube.com/channel/{channel}/{tab}")
+                }
+            }
+        }
+    }
+
+    pub fn url_kind(&self) -> UrlKind {
+        match self {
+            Self::Playlist { list_id } => UrlKind::YoutubePlaylist {
+                list_id: list_id.clone(),
+            },
+            Self::Channel { channel, tab } => UrlKind::YoutubeChannel {
+                channel: channel.clone(),
+                tab: tab.clone(),
+            },
         }
     }
 }
@@ -136,6 +193,132 @@ pub fn canonicalize_url(raw: &str) -> Result<String, YoutubeUrlError> {
     }
 }
 
+fn is_valid_list_id(id: &str) -> bool {
+    (2..=128).contains(&id.len())
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn is_valid_channel_id(id: &str) -> bool {
+    id.len() == 24
+        && id.starts_with("UC")
+        && id[2..]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn is_valid_channel_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 100
+        && !slug.starts_with('.')
+        && !slug.ends_with('.')
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
+}
+
+fn is_valid_handle(handle: &str) -> bool {
+    let Some(rest) = handle.strip_prefix('@') else {
+        return false;
+    };
+    (3..=30).contains(&rest.len()) && is_valid_channel_slug(rest)
+}
+
+fn parse_collection_tab(segment: Option<&str>) -> Result<String, YoutubeCollectionError> {
+    match segment {
+        None | Some("videos") => Ok("videos".to_string()),
+        Some("shorts") => Ok("shorts".to_string()),
+        Some("streams") => Ok("streams".to_string()),
+        Some(_) => Err(YoutubeCollectionError::UnsupportedLink),
+    }
+}
+
+/// Canonicalize a supported YouTube playlist/channel URL. Single-video
+/// canonicalization stays in [`canonicalize_url`]; this path is used only by
+/// `detect_url` and the collection listing command.
+pub fn canonicalize_collection_url(raw: &str) -> Result<YoutubeCollection, YoutubeCollectionError> {
+    let Some((parsed, host)) = parse_http_host(raw) else {
+        return Err(YoutubeCollectionError::Invalid);
+    };
+    if host == "youtu.be"
+        || !YOUTUBE_HOSTS.contains(&host.as_str())
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(YoutubeCollectionError::Invalid);
+    }
+    let segments: Vec<&str> = parsed
+        .path_segments()
+        .map(|parts| parts.filter(|segment| !segment.is_empty()).collect())
+        .unwrap_or_default();
+    let first = segments.first().copied().unwrap_or("");
+    let list_id = parsed
+        .query_pairs()
+        .find(|(key, _)| key == "list")
+        .map(|(_, value)| value.into_owned());
+
+    if first == "playlist" {
+        if segments.len() != 1 {
+            return Err(YoutubeCollectionError::Invalid);
+        }
+        let Some(id) = list_id.filter(|id| is_valid_list_id(id)) else {
+            return Err(YoutubeCollectionError::Invalid);
+        };
+        return Ok(YoutubeCollection::Playlist { list_id: id });
+    }
+    if first == "embed"
+        && segments
+            .get(1)
+            .is_some_and(|id| id.eq_ignore_ascii_case("videoseries"))
+    {
+        if segments.len() != 2 {
+            return Err(YoutubeCollectionError::Invalid);
+        }
+        let Some(id) = list_id.filter(|id| is_valid_list_id(id)) else {
+            return Err(YoutubeCollectionError::Invalid);
+        };
+        return Ok(YoutubeCollection::Playlist { list_id: id });
+    }
+
+    let (channel, tab_segment) = if first.starts_with('@') {
+        if !is_valid_handle(first) {
+            return Err(YoutubeCollectionError::Invalid);
+        }
+        if segments.len() > 2 {
+            return Err(YoutubeCollectionError::UnsupportedLink);
+        }
+        (first.to_string(), segments.get(1).copied())
+    } else if first == "channel" {
+        let Some(id) = segments.get(1).copied() else {
+            return Err(YoutubeCollectionError::Invalid);
+        };
+        if !is_valid_channel_id(id) {
+            return Err(YoutubeCollectionError::Invalid);
+        }
+        if segments.len() > 3 {
+            return Err(YoutubeCollectionError::UnsupportedLink);
+        }
+        (id.to_string(), segments.get(2).copied())
+    } else if first == "c" || first == "user" {
+        let Some(name) = segments.get(1).copied() else {
+            return Err(YoutubeCollectionError::Invalid);
+        };
+        if !is_valid_channel_slug(name) {
+            return Err(YoutubeCollectionError::Invalid);
+        }
+        if segments.len() > 3 {
+            return Err(YoutubeCollectionError::UnsupportedLink);
+        }
+        (format!("{first}/{name}"), segments.get(2).copied())
+    } else {
+        return Err(YoutubeCollectionError::UnsupportedLink);
+    };
+    let tab = parse_collection_tab(tab_segment)?;
+    Ok(YoutubeCollection::Channel { channel, tab })
+}
+
 /// Extract the canonical 11-character video id from any supported single-video
 /// URL, or `None` when the link is not a supported YouTube video.
 pub fn extract_video_id(raw: &str) -> Option<String> {
@@ -168,8 +351,12 @@ impl VideoPlatform for YoutubePlatform {
     fn classify_url(&self, url: &str) -> UrlKind {
         if extract_video_id(url).is_some() {
             UrlKind::Video
-        } else {
+        } else if !is_youtube_host(url) {
             UrlKind::Unknown
+        } else if let Ok(collection) = canonicalize_collection_url(url) {
+            collection.url_kind()
+        } else {
+            UrlKind::InvalidYoutubeLink
         }
     }
 
@@ -357,7 +544,164 @@ mod tests {
         );
         assert_eq!(
             YoutubePlatform::new().classify_url("https://www.youtube.com/playlist?list=PL1"),
+            UrlKind::YoutubePlaylist {
+                list_id: "PL1".into()
+            }
+        );
+        assert_eq!(
+            YoutubePlatform::new().classify_url("https://www.youtube.com/@somechannel"),
+            UrlKind::YoutubeChannel {
+                channel: "@somechannel".into(),
+                tab: "videos".into()
+            }
+        );
+        assert_eq!(
+            YoutubePlatform::new().classify_url("https://www.youtube.com/results?search_query=x"),
+            UrlKind::InvalidYoutubeLink
+        );
+        assert_eq!(
+            YoutubePlatform::new().classify_url("https://www.youtube.com/playlist?list="),
+            UrlKind::InvalidYoutubeLink
+        );
+        assert_eq!(
+            YoutubePlatform::new().classify_url("https://example.com/x"),
             UrlKind::Unknown
+        );
+    }
+
+    #[test]
+    fn canonicalizes_supported_playlist_and_channel_collections() {
+        for url in [
+            "https://www.youtube.com/playlist?list=PL123",
+            "https://m.youtube.com/playlist?list=PL123&si=abc",
+            "https://music.youtube.com/playlist?list=PL123",
+            "https://www.youtube.com/embed/videoseries?list=PL123",
+            "https://www.youtube-nocookie.com/embed/videoseries?list=PL123",
+        ] {
+            let collection = canonicalize_collection_url(url).unwrap();
+            assert_eq!(
+                collection,
+                YoutubeCollection::Playlist {
+                    list_id: "PL123".into()
+                }
+            );
+            assert_eq!(
+                collection.canonical_url(),
+                "https://www.youtube.com/playlist?list=PL123"
+            );
+        }
+        for (url, channel, tab, canonical) in [
+            (
+                "https://www.youtube.com/@somechannel",
+                "@somechannel",
+                "videos",
+                "https://www.youtube.com/@somechannel/videos",
+            ),
+            (
+                "https://www.youtube.com/@somechannel/",
+                "@somechannel",
+                "videos",
+                "https://www.youtube.com/@somechannel/videos",
+            ),
+            (
+                "https://www.youtube.com/@somechannel/shorts",
+                "@somechannel",
+                "shorts",
+                "https://www.youtube.com/@somechannel/shorts",
+            ),
+            (
+                "https://m.youtube.com/@somechannel/streams",
+                "@somechannel",
+                "streams",
+                "https://www.youtube.com/@somechannel/streams",
+            ),
+            (
+                "https://www.youtube.com/channel/UC1234567890abcdefghijkl",
+                "UC1234567890abcdefghijkl",
+                "videos",
+                "https://www.youtube.com/channel/UC1234567890abcdefghijkl/videos",
+            ),
+            (
+                "https://www.youtube.com/c/SomeChannel/videos",
+                "c/SomeChannel",
+                "videos",
+                "https://www.youtube.com/c/SomeChannel/videos",
+            ),
+            (
+                "https://www.youtube.com/user/SomeUser/shorts",
+                "user/SomeUser",
+                "shorts",
+                "https://www.youtube.com/user/SomeUser/shorts",
+            ),
+            (
+                "https://www.youtube.com./@somechannel/streams",
+                "@somechannel",
+                "streams",
+                "https://www.youtube.com/@somechannel/streams",
+            ),
+            (
+                "https://www.youtube.com/@somechannel/videos?x=1",
+                "@somechannel",
+                "videos",
+                "https://www.youtube.com/@somechannel/videos",
+            ),
+        ] {
+            let collection = canonicalize_collection_url(url).unwrap();
+            assert_eq!(
+                collection,
+                YoutubeCollection::Channel {
+                    channel: channel.into(),
+                    tab: tab.into()
+                },
+                "url={url}"
+            );
+            assert_eq!(collection.canonical_url(), canonical, "url={url}");
+        }
+    }
+
+    #[test]
+    fn rejects_unsupported_or_malformed_collection_urls() {
+        for url in [
+            "",
+            "https://www.youtube.com/",
+            "https://www.youtube.com/playlist",
+            "https://www.youtube.com/playlist?list=",
+            "https://www.youtube.com/playlist?list=bad/id",
+            "https://www.youtube.com/playlist?list=--exec",
+            "https://www.youtube.com/playlist/PL123",
+            "https://www.youtube.com/embed/videoseries?list=PL123/extra",
+            "https://www.youtube.com/embed/dQw4w9WgXcQ",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123",
+            "https://www.youtube.com/watch?list=PL123",
+            "https://www.youtube.com/@",
+            "https://www.youtube.com/@ab",
+            "https://www.youtube.com/@somechannel/playlists",
+            "https://www.youtube.com/@somechannel/Videos",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/@somechannel/videos/extra",
+            "https://www.youtube.com/channel/UCabc",
+            "https://www.youtube.com/channel/",
+            "https://www.youtube.com/c/",
+            "https://www.youtube.com/user/",
+            "https://www.youtube.com/results?search_query=rust",
+            "https://www.youtube.com/feed/subscriptions",
+            "https://www.youtube.com/hashtag/rust",
+            "https://youtu.be/dQw4w9WgXcQ",
+            "https://youtube.com.evil.test/@somechannel",
+            "https://user@www.youtube.com/@somechannel",
+        ] {
+            assert!(
+                canonicalize_collection_url(url).is_err(),
+                "should reject {url}"
+            );
+        }
+        assert_eq!(
+            canonicalize_collection_url("https://www.youtube.com/@somechannel/playlists"),
+            Err(YoutubeCollectionError::UnsupportedLink)
+        );
+        assert_eq!(
+            canonicalize_collection_url("https://www.youtube.com/playlist?list="),
+            Err(YoutubeCollectionError::Invalid)
         );
     }
 

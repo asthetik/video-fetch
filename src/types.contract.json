@@ -97,6 +97,50 @@
   "SpaceInfo": {
     "name": "某UP主"
   },
+  "YoutubeVideoItem": {
+    "video_id": "dQw4w9WgXcQ",
+    "title": "示例视频",
+    "duration_secs": 212,
+    "cover": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+    "uploader": "Example Channel"
+  },
+  "YoutubeListPage": {
+    "title": "示例播放列表",
+    "uploader": "Example Channel",
+    "items": [
+      {
+        "video_id": "dQw4w9WgXcQ",
+        "title": "示例视频",
+        "duration_secs": 212,
+        "cover": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        "uploader": "Example Channel"
+      }
+    ],
+    "total": 25,
+    "has_more": true
+  },
+  "YoutubeBatchItem": {
+    "video_id": "dQw4w9WgXcQ",
+    "title": "示例视频",
+    "cover": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+    "duration_secs": 212,
+    "uploader": "Example Channel"
+  },
+  "YoutubeBatchEnqueueFailed": {
+    "video_id": "bad",
+    "error": "无效的视频 ID"
+  },
+  "YoutubeBatchEnqueueResult": {
+    "enqueued": 2,
+    "skipped_existing": 1,
+    "skipped_active": 0,
+    "failed": [
+      {
+        "video_id": "bad",
+        "error": "无效的视频 ID"
+      }
+    ]
+  },
   "UrlKind": [
     {
       "kind": "video"
@@ -107,6 +151,18 @@
     },
     {
       "kind": "invalid_space"
+    },
+    {
+      "kind": "youtube_playlist",
+      "list_id": "PL123"
+    },
+    {
+      "kind": "youtube_channel",
+      "channel": "@somechannel",
+      "tab": "videos"
+    },
+    {
+      "kind": "invalid_youtube_link"
     },
     {
       "kind": "unknown"

@@ -137,6 +137,13 @@ export type UrlKind =
   | { kind: "video" }
   | { kind: "space"; mid: number }
   | { kind: "invalid_space" }
+  | { kind: "youtube_playlist"; list_id: string }
+  | {
+      kind: "youtube_channel";
+      channel: string;
+      tab: "videos" | "shorts" | "streams";
+    }
+  | { kind: "invalid_youtube_link" }
   | { kind: "unknown" };
 
 export interface SpaceVideoItem {
@@ -157,6 +164,42 @@ export interface SpacePage {
 
 export interface SpaceInfo {
   name: string;
+}
+
+export interface YoutubeVideoItem {
+  video_id: string;
+  title: string;
+  duration_secs: number | null;
+  cover: string | null;
+  uploader: string | null;
+}
+
+export interface YoutubeListPage {
+  title: string;
+  uploader: string;
+  items: YoutubeVideoItem[];
+  total: number | null;
+  has_more: boolean;
+}
+
+export interface YoutubeBatchItem {
+  video_id: string;
+  title: string;
+  cover?: string | null;
+  duration_secs?: number | null;
+  uploader?: string | null;
+}
+
+export interface YoutubeBatchEnqueueFailed {
+  video_id: string;
+  error: string;
+}
+
+export interface YoutubeBatchEnqueueResult {
+  enqueued: number;
+  skipped_existing: number;
+  skipped_active: number;
+  failed: YoutubeBatchEnqueueFailed[];
 }
 
 export interface BatchEnqueueItem {
