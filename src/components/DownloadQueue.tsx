@@ -87,13 +87,14 @@ export function DownloadQueue({
   const [bulkBusy, setBulkBusy] = useState(false);
   const bulkBusyRef = useRef(false);
 
+  const platformScope = platform?.trim();
   const scopedJobs = useMemo(
-    () => filterJobsByPlatform(jobs, platform),
-    [jobs, platform],
+    () => filterJobsByPlatform(jobs, platformScope),
+    [jobs, platformScope],
   );
-  const otherActiveCount = platform
+  const otherActiveCount = platformScope
     ? jobs.filter(
-        (job) => job.platform !== platform && isActiveStatus(job.status),
+        (job) => job.platform !== platformScope && isActiveStatus(job.status),
       ).length
     : 0;
   const tasks = groupQueueTasks(scopedJobs);

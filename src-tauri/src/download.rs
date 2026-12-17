@@ -6618,10 +6618,12 @@ mod tests {
         let resumed = manager.resume_all_for(Some("youtube")).await.unwrap();
         assert!(resumed.errors.is_empty(), "errors: {:?}", resumed.errors);
         assert_eq!(resumed.resumed, 2);
+        // The mock finishes immediately, so wait for both resumed rows to
+        // settle instead of racing the runner with a Pending snapshot.
+        wait_for_status(&manager, "y-open", JobStatus::Done).await;
+        wait_for_status(&manager, "y-held", JobStatus::Done).await;
         let jobs = manager.list().unwrap();
         assert_eq!(status_of(&jobs, "b-open"), JobStatus::Pending);
-        assert_eq!(status_of(&jobs, "y-open"), JobStatus::Pending);
-        assert_eq!(status_of(&jobs, "y-held"), JobStatus::Pending);
     }
 
     #[tokio::test]
