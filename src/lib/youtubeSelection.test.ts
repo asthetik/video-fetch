@@ -9,6 +9,7 @@ import {
 const item = (n: number) => ({ video_id: `vid${String(n).padStart(8, "0")}` });
 
 test("single selection stops at the backend batch limit", () => {
+  assert.equal(MAX_YOUTUBE_BATCH_SELECTION, 500);
   let selected = new Map<string, { video_id: string }>();
   for (let i = 0; i < MAX_YOUTUBE_BATCH_SELECTION; i++) {
     const result = toggleCollectionSelection(selected, item(i));

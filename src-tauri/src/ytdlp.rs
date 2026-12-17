@@ -904,6 +904,8 @@ pub fn dash_format_selector(format_id: &str) -> String {
     format!("{format_id}+bestaudio/bestvideo+bestaudio/best")
 }
 
+/// Fixed tier set offered by the batch dialog (spec §4.4). Anything else is
+/// rejected instead of flowing an arbitrary selector string into yt-dlp -f.
 pub(crate) const BATCH_FORMAT_TIERS: &[&str] = &[
     "bestvideo+bestaudio/best",
     "vh1080",

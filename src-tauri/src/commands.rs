@@ -1223,8 +1223,8 @@ fn record_batch_outcome(
     }
 }
 
-/// Fixed tier set offered by the batch dialog (spec §4.4). Anything else is
-/// rejected instead of flowing an arbitrary selector string into yt-dlp -f.
+/// Maximum selected videos accepted by one YouTube batch enqueue call
+/// (mirrored by the frontend selection cap).
 const MAX_YOUTUBE_BATCH_ITEMS: usize = 500;
 
 /// Pure batch-argument guards, extracted for testability: known tier, non-empty
@@ -4047,9 +4047,10 @@ mod space_batch_tests {
             .to_string();
         assert!(video_flac.contains("没有 Hi-Res"), "got: {video_flac}");
         assert!(validate_youtube_batch_args(&items, "vh1080", Some("m4a")).is_err());
-        let at_cap = vec![items[0].clone(); MAX_YOUTUBE_BATCH_ITEMS];
+        let at_cap = vec![items[0].clone(); 500];
+        assert_eq!(MAX_YOUTUBE_BATCH_ITEMS, 500);
         assert!(validate_youtube_batch_args(&at_cap, "vh1080", None).is_ok());
-        let many = vec![items[0].clone(); MAX_YOUTUBE_BATCH_ITEMS + 1];
+        let many = vec![items[0].clone(); 501];
         let cap = validate_youtube_batch_args(&many, "vh1080", None)
             .unwrap_err()
             .to_string();

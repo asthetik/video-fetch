@@ -32,6 +32,8 @@ export function YoutubeCollectionView({
   const [selected, setSelected] = useState<Map<string, YoutubeVideoItem>>(
     new Map(),
   );
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
   const [dialogOpen, setDialogOpen] = useState(false);
   const [enqueueError, setEnqueueError] = useState<string | null>(null);
   const [selectionNotice, setSelectionNotice] = useState<string | null>(null);
@@ -95,6 +97,15 @@ export function YoutubeCollectionView({
     [url],
   );
 
+  function updateSelected(
+    next: Map<string, YoutubeVideoItem>,
+    limited: boolean,
+  ) {
+    selectedRef.current = next;
+    setSelected(next);
+    setSelectionNotice(limited ? SELECTION_LIMIT_MESSAGE : null);
+  }
+
   useEffect(() => {
     pageRef.current = 1;
     setTitle("");
@@ -105,6 +116,7 @@ export function YoutubeCollectionView({
     setError(null);
     setEnqueueError(null);
     setSelectionNotice(null);
+    selectedRef.current = new Map();
     setSelected(new Map());
     setSummary(null);
     setFailedItems([]);
@@ -125,15 +137,16 @@ export function YoutubeCollectionView({
   }, [active]);
 
   function toggleSelect(item: YoutubeVideoItem) {
-    const result = toggleCollectionSelection(selected, item);
-    setSelected(result.selected);
-    setSelectionNotice(result.limited ? SELECTION_LIMIT_MESSAGE : null);
+    const result = toggleCollectionSelection(selectedRef.current, item);
+    updateSelected(result.selected, result.limited);
   }
 
   function toggleSelectVisible() {
-    const result = toggleVisibleCollectionSelection(selected, items);
-    setSelected(result.selected);
-    setSelectionNotice(result.limited ? SELECTION_LIMIT_MESSAGE : null);
+    const result = toggleVisibleCollectionSelection(
+      selectedRef.current,
+      items,
+    );
+    updateSelected(result.selected, result.limited);
   }
 
   async function handleBatchSubmit(formatId: string, audioFormat: string | null) {
@@ -144,7 +157,7 @@ export function YoutubeCollectionView({
     setFailedItems([]);
     try {
       const result = await api.youtubeEnqueueBatch({
-        items: [...selected.values()].map((item) => ({
+        items: [...selectedRef.current.values()].map((item) => ({
           video_id: item.video_id,
           title: item.title,
           cover: item.cover,
@@ -161,7 +174,7 @@ export function YoutubeCollectionView({
         `已入队 ${result.enqueued} 个，跳过已存在 ${result.skipped_existing} 个，队列重复 ${result.skipped_active} 个${failedNote}`,
       );
       setFailedItems(result.failed);
-      setSelected(new Map());
+      updateSelected(new Map(), false);
       onEnqueued(result.enqueued);
     } catch (err) {
       setEnqueueError(toErrorMessage(err));
@@ -178,9 +191,9 @@ export function YoutubeCollectionView({
   }, [summary]);
 
   useEffect(() => {
-    (enqueueErrorRef.current ?? selectionNoticeRef.current)?.scrollIntoView({
-      block: "nearest",
-    });
+    for (const node of [enqueueErrorRef.current, selectionNoticeRef.current]) {
+      node?.scrollIntoView({ block: "nearest" });
+    }
   }, [enqueueError, selectionNotice]);
 
   useEffect(() => {
@@ -307,10 +320,7 @@ export function YoutubeCollectionView({
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => {
-                  setSelected(new Map());
-                  setSelectionNotice(null);
-                }}
+                onClick={() => updateSelected(new Map(), false)}
               >
                 清空选择
               </button>

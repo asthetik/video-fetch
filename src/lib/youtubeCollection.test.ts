@@ -54,9 +54,9 @@ test("collection view loads and enqueues through the backend APIs", () => {
   assert.match(view, /open=\{dialogOpen && active\}/);
   assert.match(view, /allowFlac=\{false\}/);
   assert.match(view, /data-action="youtube-batch-download"/);
-  assert.match(view, /toggleCollectionSelection\(selected, item\)/);
-  assert.match(view, /toggleVisibleCollectionSelection\(selected, items\)/);
-  assert.match(view, /setSelectionNotice\(result\.limited \? SELECTION_LIMIT_MESSAGE : null\)/);
+  assert.match(view, /toggleCollectionSelection\(selectedRef\.current, item\)/);
+  assert.match(view, /toggleVisibleCollectionSelection\(/);
+  assert.match(view, /updateSelected\(result\.selected, result\.limited\)/);
 });
 
 test("YouTube collection batch dialog hides FLAC and keeps Bilibili default", () => {
@@ -67,6 +67,16 @@ test("YouTube collection batch dialog hides FLAC and keeps Bilibili default", ()
     /AUDIO_TIERS\.filter\(\(tier\) => tier\.audioFormat !== "flac"\)/,
   );
   assert.match(dialog, /audioTiers\.map\(\(t, idx\)/);
+});
+
+test("frontend and backend batch caps stay in sync at 500", () => {
+  const commands = readFileSync(
+    join(SRC, "..", "src-tauri", "src", "commands.rs"),
+    "utf8",
+  );
+  const selection = readFileSync(join(SRC, "lib", "youtubeSelection.ts"), "utf8");
+  assert.match(commands, /const MAX_YOUTUBE_BATCH_ITEMS: usize = 500;/);
+  assert.match(selection, /MAX_YOUTUBE_BATCH_SELECTION = 500;/);
 });
 
 test("API bindings expose the new commands and YouTube placeholder mentions lists", () => {
