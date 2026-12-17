@@ -5,6 +5,7 @@ import json
 import os
 import unittest
 from unittest import mock
+from urllib.parse import urlparse
 
 import check_sidecar_upstream as chk
 import fetch_sidecars as fs
@@ -218,7 +219,7 @@ class TestCollectFindingsNetworkLayer(unittest.TestCase):
         # All three GitHub API calls carry the headers; the plain index page
         # does not.
         for url, headers in calls[:3]:
-            self.assertIn("api.github.com", url)
+            self.assertEqual(urlparse(url).hostname, "api.github.com")
             self.assertIsNotNone(headers)
             self.assertIn("Accept", headers)
         self.assertIsNone(calls[3][1])
@@ -274,7 +275,7 @@ class TestCollectFindingsNetworkLayer(unittest.TestCase):
         ):
             chk.collect_findings()
         for url, headers in seen.items():
-            if "api.github.com" in url:
+            if urlparse(url).hostname == "api.github.com":
                 self.assertEqual(headers.get("Authorization"), "Bearer t0k3n")
 
 

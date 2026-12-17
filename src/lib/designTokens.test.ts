@@ -26,7 +26,7 @@ test("empty-state copy uses the UI font", () => {
   // Counting absences proves nothing about presence: each empty-state rule
   // must actually carry the UI font.
   for (const sel of [".queue-empty", ".logs-viewer-empty", ".empty-state-title"]) {
-    const block = pages.match(new RegExp(`^${sel.replace(".", "\\.")}\\s*\\{[^}]*\}`, "m"))?.[0] ?? "";
+    const block = pages.match(new RegExp(`^${sel.replace(".", "\\.")}\\s*\\{[^}]*}`, "m"))?.[0] ?? "";
     assert.match(
       block,
       /font-family:\s*var\(--font-ui\);/,
