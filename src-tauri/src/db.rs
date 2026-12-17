@@ -657,21 +657,12 @@ impl Db {
     /// Delete done/failed rows, optionally limited to one platform so a
     /// source page's "clear finished" leaves other sources' history intact.
     pub fn delete_finished_jobs_for(&self, platform: Option<&str>) -> AppResult<Vec<String>> {
-        if let Some(platform) = platform {
-            let mut stmt = self.conn.prepare(
-                "DELETE FROM jobs WHERE status IN ('done', 'failed') AND platform = ?1 RETURNING id",
-            )?;
-            let rows = stmt.query_map(params![platform], |row| row.get::<_, String>(0))?;
-            let mut ids = Vec::new();
-            for row in rows {
-                ids.push(row?);
-            }
-            return Ok(ids);
-        }
-        let mut stmt = self
-            .conn
-            .prepare("DELETE FROM jobs WHERE status IN ('done', 'failed') RETURNING id")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut stmt = self.conn.prepare(
+            "DELETE FROM jobs
+             WHERE status IN ('done', 'failed') AND (?1 IS NULL OR platform = ?1)
+             RETURNING id",
+        )?;
+        let rows = stmt.query_map(params![platform], |row| row.get::<_, String>(0))?;
         let mut ids = Vec::new();
         for row in rows {
             ids.push(row?);

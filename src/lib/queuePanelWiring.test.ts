@@ -118,6 +118,14 @@ test("source pages filter the queue and scope bulk actions to their platform", (
   assert.match(queue, /api\.cancelAllJobs\(platform\)/);
   assert.match(queue, /api\.clearFinishedJobs\(platform\)/);
   assert.match(queue, /其他来源还有 \{otherActiveCount\} 个未完成任务/);
+  assert.match(queue, /const cancellableCount = scopedJobs\.filter/);
+  assert.match(queue, /const pausableCount = scopedJobs\.filter/);
+  assert.match(queue, /const resumableCount = scopedJobs\.filter/);
+  assert.match(
+    queue,
+    /job\.platform !== platformScope && isActiveStatus\(job\.status\)/,
+  );
+  assert.match(queue, /!loadError && otherActiveCount === 0 && \(/);
   assert.match(
     app,
     /<DownloadQueue[\s\S]{0,500}?platform=\{activeSource \?\? undefined\}/,
@@ -127,12 +135,12 @@ test("source pages filter the queue and scope bulk actions to their platform", (
 test("clear-finished confirms and warns that history done/failed rows are cleared too", () => {
   assert.match(
     queue,
-    /将清除 \$\{doneJobs\.length\} 条已完成记录，同时清空\$\{platform \? "该来源" : "全部来源"\}在下载历史中的已完成与失败记录。/,
+    /将清除\$\{platform \? "该来源" : "全部来源"\}的 \$\{doneJobs\.length \+ failedTotal\} 条已完成\/失败记录，并同时从下载历史中移除。/,
     "the confirm copy must state the history side effect",
   );
   assert.match(
     queue,
-    /title="清空已完成"[\s\S]{0,600}?onConfirm=\{\(\) => void handleClearFinished\(\)\}/,
+    /title=\{doneJobs\.length > 0 \? "清空已完成" : "清空记录"\}[\s\S]{0,600}?onConfirm=\{\(\) => void handleClearFinished\(\)\}/,
   );
   assert.match(
     queue,
@@ -143,6 +151,11 @@ test("clear-finished confirms and warns that history done/failed rows are cleare
     footer,
     /data-action="clear-finished"[\s\S]{0,120}?清空已完成/,
     "the done footer must expose the clear-finished button",
+  );
+  assert.match(
+    panel,
+    /doneJobs\.length === 0 && \([\s\S]{0,260}?data-action="clear-finished"[\s\S]{0,120}?清空记录/,
+    "failed-only source scopes still need a scoped clear action",
   );
 });
 

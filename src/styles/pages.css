@@ -732,6 +732,12 @@
   padding: 10px 16px 6px;
 }
 
+.queue-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
 .queue-section-label {
   margin: 0;
   font-size: 12px;

@@ -82,13 +82,26 @@ export function QueuePanel({
         <>
           <div className="queue-section-heading">
             <p className="queue-section-label">最近失败</p>
-            <button
-              type="button"
-              className="btn-text queue-section-link"
-              onClick={onOpenHistory}
-            >
-              共 {failedTotal} 条 · 在历史查看
-            </button>
+            <div className="queue-section-actions">
+              {doneJobs.length === 0 && (
+                <button
+                  type="button"
+                  className="btn-text queue-section-link"
+                  data-action="clear-finished"
+                  disabled={busy}
+                  onClick={onClearFinished}
+                >
+                  清空记录
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn-text queue-section-link"
+                onClick={onOpenHistory}
+              >
+                共 {failedTotal} 条 · 在历史查看
+              </button>
+            </div>
           </div>
           <AnimatePresence initial={false}>
             {failed.map(renderTask)}

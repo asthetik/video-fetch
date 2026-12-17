@@ -678,8 +678,8 @@ export function DownloadQueue({
 
       <ConfirmDialog
         open={confirmClearDone && active}
-        title="清空已完成"
-        message={`将清除 ${doneJobs.length} 条已完成记录，同时清空${platform ? "该来源" : "全部来源"}在下载历史中的已完成与失败记录。本地已下载的文件不会被删除。`}
+        title={doneJobs.length > 0 ? "清空已完成" : "清空记录"}
+        message={`将清除${platform ? "该来源" : "全部来源"}的 ${doneJobs.length + failedTotal} 条已完成/失败记录，并同时从下载历史中移除。本地已下载的文件不会被删除。`}
         confirmLabel="清空"
         cancelLabel="关闭"
         danger

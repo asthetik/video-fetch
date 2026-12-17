@@ -1556,6 +1556,13 @@ pub async fn cancel_all_jobs(
     state: State<'_, AppState>,
     platform: Option<String>,
 ) -> AppResult<CancelAllResult> {
+    cancel_all_jobs_impl(&state, platform).await
+}
+
+async fn cancel_all_jobs_impl(
+    state: &AppState,
+    platform: Option<String>,
+) -> AppResult<CancelAllResult> {
     let platform = parse_platform_scope(platform)?;
     let result = state
         .downloads
@@ -1659,6 +1666,13 @@ async fn resume_job_impl(state: &AppState, id: &str) -> AppResult<DownloadJob> {
 #[tauri::command]
 pub async fn pause_all_jobs(
     state: State<'_, AppState>,
+    platform: Option<String>,
+) -> AppResult<PauseAllResult> {
+    pause_all_jobs_impl(&state, platform).await
+}
+
+async fn pause_all_jobs_impl(
+    state: &AppState,
     platform: Option<String>,
 ) -> AppResult<PauseAllResult> {
     let platform = parse_platform_scope(platform)?;
@@ -4242,7 +4256,51 @@ mod space_batch_tests {
             parse_platform_scope(Some("youtube".into())).unwrap(),
             Some("youtube")
         );
+        assert_eq!(
+            parse_platform_scope(Some(" youtube ".into())).unwrap(),
+            Some("youtube")
+        );
         assert!(parse_platform_scope(Some("vimeo".into())).is_err());
+    }
+
+    #[tokio::test]
+    async fn scoped_pause_and_cancel_commands_leave_other_platform_untouched() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| {
+            let mut b_open = yt_batch_test_job("b-open", "AAAAAAAAAAA", JobStatus::Pending, None);
+            b_open.platform = "bilibili".into();
+            let y_open = yt_batch_test_job("y-open", "BBBBBBBBBBB", JobStatus::Pending, None);
+            let mut b_cancel =
+                yt_batch_test_job("b-cancel", "CCCCCCCCCCC", JobStatus::Pending, None);
+            b_cancel.platform = "bilibili".into();
+            let y_cancel = yt_batch_test_job("y-cancel", "DDDDDDDDDDD", JobStatus::Pending, None);
+            vec![b_open, y_open, b_cancel, y_cancel]
+        });
+        let paused = pause_all_jobs_impl(&state, Some(" youtube ".into()))
+            .await
+            .unwrap();
+        assert!(paused.errors.is_empty());
+        assert_eq!(paused.paused, 2, "both YouTube pending rows pause");
+        let jobs = state.downloads.list().unwrap();
+        let status = |id: &str| jobs.iter().find(|j| j.id == id).unwrap().status.clone();
+        assert_eq!(status("b-open"), JobStatus::Pending);
+        assert_eq!(status("b-cancel"), JobStatus::Pending);
+        assert_eq!(status("y-open"), JobStatus::Paused);
+        assert_eq!(status("y-cancel"), JobStatus::Paused);
+
+        let cancelled = cancel_all_jobs_impl(&state, Some("youtube".into()))
+            .await
+            .unwrap();
+        assert!(cancelled.errors.is_empty());
+        assert_eq!(
+            cancelled.cancelled, 2,
+            "paused y-open plus pending y-cancel"
+        );
+        let jobs = state.downloads.list().unwrap();
+        let status = |id: &str| jobs.iter().find(|j| j.id == id).unwrap().status.clone();
+        assert_eq!(status("b-open"), JobStatus::Pending);
+        assert_eq!(status("b-cancel"), JobStatus::Pending);
+        assert_eq!(status("y-open"), JobStatus::Failed);
+        assert_eq!(status("y-cancel"), JobStatus::Failed);
     }
 
     #[tokio::test]
