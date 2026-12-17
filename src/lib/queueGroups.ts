@@ -123,7 +123,11 @@ function groupTitle(jobs: DownloadJob[], sameVideo: boolean): string {
   // The stored title is the raw video title; the " · P<n>" suffix is only a
   // per-row display label, so it must never be stripped here (a real title
   // ending in "· P12" stays intact).
-  return sameVideo ? first.title : `空间批量 · ${jobs.length} 项`;
+  if (sameVideo) {
+    return first.title;
+  }
+  const label = first.platform === "youtube" ? "批量下载" : "空间批量";
+  return `${label} · ${jobs.length} 项`;
 }
 
 /**

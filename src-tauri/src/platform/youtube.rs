@@ -1,3 +1,4 @@
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use url::Url;
 
 use crate::models::{UrlKind, VideoMeta};
@@ -62,6 +63,23 @@ pub enum YoutubeCollection {
     Channel { channel: String, tab: String },
 }
 
+const PATH_SEGMENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+fn encode_path_segment(segment: &str) -> String {
+    utf8_percent_encode(segment, PATH_SEGMENT_ENCODE_SET).to_string()
+}
+
+fn decode_path_segment(segment: &str) -> Option<String> {
+    percent_decode_str(segment)
+        .decode_utf8()
+        .ok()
+        .map(|s| s.into_owned())
+}
+
 impl YoutubeCollection {
     pub fn canonical_url(&self) -> String {
         match self {
@@ -69,14 +87,16 @@ impl YoutubeCollection {
                 format!("https://www.youtube.com/playlist?list={list_id}")
             }
             Self::Channel { channel, tab } => {
-                if channel.starts_with('@')
-                    || channel.starts_with("c/")
-                    || channel.starts_with("user/")
-                {
-                    format!("https://www.youtube.com/{channel}/{tab}")
+                let encoded = if let Some(rest) = channel.strip_prefix('@') {
+                    format!("@{}/{}", encode_path_segment(rest), tab)
+                } else if let Some(rest) = channel.strip_prefix("c/") {
+                    format!("c/{}/{}", encode_path_segment(rest), tab)
+                } else if let Some(rest) = channel.strip_prefix("user/") {
+                    format!("user/{}/{}", encode_path_segment(rest), tab)
                 } else {
-                    format!("https://www.youtube.com/channel/{channel}/{tab}")
-                }
+                    format!("channel/{}/{}", encode_path_segment(channel), tab)
+                };
+                format!("https://www.youtube.com/{encoded}")
             }
         }
     }
@@ -209,21 +229,27 @@ fn is_valid_channel_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn is_valid_channel_slug(slug: &str) -> bool {
+fn is_valid_channel_slug(slug: &str, allow_space: bool) -> bool {
     !slug.is_empty()
         && slug.len() <= 100
         && !slug.starts_with('.')
         && !slug.ends_with('.')
-        && slug
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
+        && !slug.starts_with(' ')
+        && !slug.ends_with(' ')
+        && slug.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || b == b'_'
+                || b == b'-'
+                || b == b'.'
+                || (allow_space && b == b' ')
+        })
 }
 
 fn is_valid_handle(handle: &str) -> bool {
     let Some(rest) = handle.strip_prefix('@') else {
         return false;
     };
-    (3..=30).contains(&rest.len()) && is_valid_channel_slug(rest)
+    (3..=30).contains(&rest.len()) && is_valid_channel_slug(rest, false)
 }
 
 fn parse_collection_tab(segment: Option<&str>) -> Result<String, YoutubeCollectionError> {
@@ -283,29 +309,39 @@ pub fn canonicalize_collection_url(raw: &str) -> Result<YoutubeCollection, Youtu
     }
 
     let (channel, tab_segment) = if first.starts_with('@') {
-        if !is_valid_handle(first) {
+        let Some(handle) = decode_path_segment(first) else {
+            return Err(YoutubeCollectionError::Invalid);
+        };
+        if !is_valid_handle(&handle) {
             return Err(YoutubeCollectionError::Invalid);
         }
         if segments.len() > 2 {
             return Err(YoutubeCollectionError::UnsupportedLink);
         }
-        (first.to_string(), segments.get(1).copied())
+        (handle, segments.get(1).copied())
     } else if first == "channel" {
-        let Some(id) = segments.get(1).copied() else {
+        let Some(raw_id) = segments.get(1).copied() else {
             return Err(YoutubeCollectionError::Invalid);
         };
-        if !is_valid_channel_id(id) {
+        let Some(id) = decode_path_segment(raw_id) else {
+            return Err(YoutubeCollectionError::Invalid);
+        };
+        if !is_valid_channel_id(&id) {
             return Err(YoutubeCollectionError::Invalid);
         }
         if segments.len() > 3 {
             return Err(YoutubeCollectionError::UnsupportedLink);
         }
-        (id.to_string(), segments.get(2).copied())
+        (id, segments.get(2).copied())
     } else if first == "c" || first == "user" {
-        let Some(name) = segments.get(1).copied() else {
+        let Some(raw_name) = segments.get(1).copied() else {
             return Err(YoutubeCollectionError::Invalid);
         };
-        if !is_valid_channel_slug(name) {
+        let Some(name) = decode_path_segment(raw_name) else {
+            return Err(YoutubeCollectionError::Invalid);
+        };
+        let allow_space = first == "c";
+        if !is_valid_channel_slug(&name, allow_space) {
             return Err(YoutubeCollectionError::Invalid);
         }
         if segments.len() > 3 {
@@ -640,6 +676,18 @@ mod tests {
                 "https://www.youtube.com/@somechannel/streams",
             ),
             (
+                "https://www.youtube.com/c/Foo%20Bar/videos",
+                "c/Foo Bar",
+                "videos",
+                "https://www.youtube.com/c/Foo%20Bar/videos",
+            ),
+            (
+                "https://www.youtube.com/@some%2Dchannel/videos",
+                "@some-channel",
+                "videos",
+                "https://www.youtube.com/@some-channel/videos",
+            ),
+            (
                 "https://www.youtube.com/@somechannel/videos?x=1",
                 "@somechannel",
                 "videos",
@@ -678,6 +726,12 @@ mod tests {
             "https://www.youtube.com/@somechannel/playlists",
             "https://www.youtube.com/@somechannel/Videos",
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/user/Foo%20Bar",
+            "https://www.youtube.com/c/Foo%2FBar",
+            "https://www.youtube.com/c/..",
+            "https://www.youtube.com/c/.hidden",
+            "https://www.youtube.com/c/%20",
+            "https://www.youtube.com/c/%20Foo%20",
             "https://www.youtube.com/@somechannel/videos/extra",
             "https://www.youtube.com/channel/UCabc",
             "https://www.youtube.com/channel/",

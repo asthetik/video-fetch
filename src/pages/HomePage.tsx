@@ -63,6 +63,7 @@ export function HomePage({
   const [youtubeCollection, setYoutubeCollection] = useState<{
     url: string;
     kind: "playlist" | "channel";
+    revision: number;
   } | null>(null);
   const [loading, setLoading] = useState(false);
   const [resolveStatus, setResolveStatus] =
@@ -190,6 +191,8 @@ export function HomePage({
           setYoutubeCollection({
             url: nextUrl.trim(),
             kind: kind.kind === "youtube_playlist" ? "playlist" : "channel",
+            // A fresh resolve of the same URL must remount and reload the list.
+            revision: requestId,
           });
           setMeta(null);
           setResolveStatus((s) => reduceResolveStatus(s, { type: "settled_idle" }));
@@ -506,7 +509,7 @@ export function HomePage({
         />
       ) : youtubeCollection ? (
         <YoutubeCollectionView
-          key={`${youtubeCollection.kind}:${youtubeCollection.url}`}
+          key={`${youtubeCollection.kind}:${youtubeCollection.url}:${youtubeCollection.revision}`}
           url={youtubeCollection.url}
           active={active}
           onEnqueued={handleEnqueued}
