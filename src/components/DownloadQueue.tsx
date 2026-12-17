@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Download, History as HistoryIcon } from "lucide-react";
 import { toast } from "sonner";
 import { logUi } from "../lib/activityLog";
@@ -18,7 +18,7 @@ import { useJobFeed } from "../hooks/useJobFeed";
 import { cancelConfirmFor } from "../lib/cancelConfirm";
 import { pendingCancelStillCancelable } from "../lib/pendingCancel";
 import { api } from "../lib/tauri";
-import { isActiveStatus } from "../lib/queueJobs";
+import { filterJobsByPlatform, isActiveStatus } from "../lib/queueJobs";
 import {
   groupQueueTasks,
   partitionQueueTasks,
@@ -56,6 +56,8 @@ interface DownloadQueueProps {
   active: boolean;
   /** Changes when the displayed source changes; clears portaled dialogs. */
   sourceKey?: string;
+  /** Limit the visible queue and bulk actions to this source platform. */
+  platform?: string;
 }
 
 export function DownloadQueue({
@@ -63,6 +65,7 @@ export function DownloadQueue({
   onOpenHistory,
   active,
   sourceKey = "default",
+  platform,
 }: DownloadQueueProps) {
   const {
     jobs,
@@ -84,7 +87,16 @@ export function DownloadQueue({
   const [bulkBusy, setBulkBusy] = useState(false);
   const bulkBusyRef = useRef(false);
 
-  const tasks = groupQueueTasks(jobs);
+  const scopedJobs = useMemo(
+    () => filterJobsByPlatform(jobs, platform),
+    [jobs, platform],
+  );
+  const otherActiveCount = platform
+    ? jobs.filter(
+        (job) => job.platform !== platform && isActiveStatus(job.status),
+      ).length
+    : 0;
+  const tasks = groupQueueTasks(scopedJobs);
   // Group dialogs track the live group, not the snapshot captured when the
   // dialog opened: children settle or disappear while it is open.
   const pendingCancelGroupLive =
@@ -142,11 +154,11 @@ export function DownloadQueue({
     if (!pendingCancel) {
       return;
     }
-    const live = jobs.find((j) => j.id === pendingCancel.id);
+    const live = scopedJobs.find((j) => j.id === pendingCancel.id);
     if (!pendingCancelStillCancelable(live)) {
       setPendingCancel(null);
     }
-  }, [jobs, pendingCancel]);
+  }, [scopedJobs, pendingCancel]);
 
   // Once every child of a pending group cancel settled (or the group left
   // the list) the confirm is a no-op: close it instead of keeping stale copy.
@@ -260,14 +272,14 @@ export function DownloadQueue({
 
   async function handlePauseAll() {
     await runBulk(
-      () => api.pauseAllJobs(),
+      () => api.pauseAllJobs(platform),
       (r) => `已暂停 ${r.paused} 个任务，部分失败：${r.errors?.[0]}`,
     );
   }
 
   async function handleResumeAll() {
     await runBulk(
-      () => api.resumeAllJobs(),
+      () => api.resumeAllJobs(platform),
       (r) => `已继续 ${r.resumed} 个任务，部分失败：${r.errors?.[0]}`,
     );
   }
@@ -420,15 +432,15 @@ export function DownloadQueue({
 
   async function handleCancelAll() {
     await runBulk(
-      () => api.cancelAllJobs(),
+      () => api.cancelAllJobs(platform),
       (r) => `已取消 ${r.cancelled} 个任务，部分失败：${r.errors?.[0]}`,
     );
     setConfirmCancelAll(false);
   }
 
-  // clear_finished_jobs deletes done AND failed rows globally, so the queue's
-  // "清空已完成" also empties the finished entries shown in history; the
-  // confirm copy says so before running.
+  // clear_finished_jobs deletes done AND failed rows for the current source,
+  // so the queue's "清空已完成" also empties that source's finished entries in
+  // history; the confirm copy says so before running.
   async function handleClearFinished() {
     if (bulkBusyRef.current) {
       return;
@@ -436,7 +448,7 @@ export function DownloadQueue({
     bulkBusyRef.current = true;
     setBulkBusy(true);
     try {
-      await api.clearFinishedJobs();
+      await api.clearFinishedJobs(platform);
       setConfirmClearDone(false);
       toast.success("已清空已完成记录");
       await reload({ force: true });
@@ -457,11 +469,15 @@ export function DownloadQueue({
   } = partitionQueueTasks(tasks);
   const hasRows =
     activeTasks.length > 0 || failed.length > 0 || doneJobs.length > 0;
-  const cancellableCount = jobs.filter((j) => isActiveStatus(j.status)).length;
-  const pausableCount = jobs.filter(
+  const cancellableCount = scopedJobs.filter((j) =>
+    isActiveStatus(j.status),
+  ).length;
+  const pausableCount = scopedJobs.filter(
     (j) => j.status === "pending" || j.status === "running",
   ).length;
-  const resumableCount = jobs.filter((j) => j.status === "paused").length;
+  const resumableCount = scopedJobs.filter(
+    (j) => j.status === "paused",
+  ).length;
   const cancelCopy = pendingCancel
     ? cancelConfirmFor(pendingCancel.status)
     : null;
@@ -499,7 +515,7 @@ export function DownloadQueue({
               disabled={bulkBusy}
               onClick={() => void handlePauseAll()}
             >
-              全部暂停
+              {platform ? "暂停当前来源" : "全部暂停"}
             </button>
           )}
           {resumableCount > 0 && (
@@ -510,7 +526,7 @@ export function DownloadQueue({
               disabled={bulkBusy}
               onClick={() => void handleResumeAll()}
             >
-              全部继续
+              {platform ? "继续当前来源" : "全部继续"}
             </button>
           )}
           {cancellableCount > 0 && (
@@ -523,7 +539,7 @@ export function DownloadQueue({
                 setConfirmCancelAll(true);
               }}
             >
-              全部取消
+              {platform ? "取消当前来源" : "全部取消"}
             </button>
           )}
           <IconButton
@@ -533,6 +549,11 @@ export function DownloadQueue({
           />
         </div>
       </div>
+      {otherActiveCount > 0 && (
+        <p className="queue-other-active">
+          其他来源还有 {otherActiveCount} 个未完成任务，切换到对应来源查看
+        </p>
+      )}
       {loading && <p className="queue-empty">加载中…</p>}
       {!loading && loadError &&
         (!hasRows ? (
@@ -556,7 +577,7 @@ export function DownloadQueue({
             </button>
           </div>
         ))}
-      {!loading && !hasRows && !loadError && (
+      {!loading && !hasRows && !loadError && otherActiveCount === 0 && (
         <p className="queue-empty">暂无下载任务</p>
       )}
       {hasRows && (
@@ -575,9 +596,9 @@ export function DownloadQueue({
 
       <ConfirmDialog
         open={confirmCancelAll && active}
-        title="取消全部下载"
+        title={platform ? "取消当前来源下载" : "取消全部下载"}
         message={`将取消 ${cancellableCount} 个未完成的任务（含暂停中的）；未完成任务的已下载部分会被删除，已保存到本地的成品不受影响。`}
-        confirmLabel="全部取消"
+        confirmLabel={platform ? "取消当前来源" : "全部取消"}
         cancelLabel="关闭"
         busy={bulkBusy}
         onCancel={() => {
@@ -657,7 +678,7 @@ export function DownloadQueue({
       <ConfirmDialog
         open={confirmClearDone && active}
         title="清空已完成"
-        message={`将清除 ${doneJobs.length} 条已完成记录，同时清空下载历史中的已完成与失败记录。本地已下载的文件不会被删除。`}
+        message={`将清除 ${doneJobs.length} 条已完成记录，同时清空${platform ? "该来源" : "全部来源"}在下载历史中的已完成与失败记录。本地已下载的文件不会被删除。`}
         confirmLabel="清空"
         cancelLabel="关闭"
         danger

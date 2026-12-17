@@ -106,19 +106,37 @@ test("group actions walk children in order through the single-job APIs", () => {
   assert.match(queue, /case "delete":\n      return group\.jobs;/);
 });
 
+test("source pages filter the queue and scope bulk actions to their platform", () => {
+  const app = readFileSync(join(import.meta.dirname, "..", "App.tsx"), "utf8");
+  assert.match(queue, /filterJobsByPlatform\(jobs, platform\)/);
+  assert.match(queue, /const tasks = groupQueueTasks\(scopedJobs\);/);
+  assert.match(queue, /api\.pauseAllJobs\(platform\)/);
+  assert.match(queue, /暂停当前来源/);
+  assert.match(queue, /继续当前来源/);
+  assert.match(queue, /取消当前来源/);
+  assert.match(queue, /api\.resumeAllJobs\(platform\)/);
+  assert.match(queue, /api\.cancelAllJobs\(platform\)/);
+  assert.match(queue, /api\.clearFinishedJobs\(platform\)/);
+  assert.match(queue, /其他来源还有 \{otherActiveCount\} 个未完成任务/);
+  assert.match(
+    app,
+    /<DownloadQueue[\s\S]{0,500}?platform=\{activeSource \?\? undefined\}/,
+  );
+});
+
 test("clear-finished confirms and warns that history done/failed rows are cleared too", () => {
   assert.match(
     queue,
-    /将清除 \$\{doneJobs\.length\} 条已完成记录，同时清空下载历史中的已完成与失败记录。/,
+    /将清除 \$\{doneJobs\.length\} 条已完成记录，同时清空\$\{platform \? "该来源" : "全部来源"\}在下载历史中的已完成与失败记录。/,
     "the confirm copy must state the history side effect",
   );
   assert.match(
     queue,
-    /title="清空已完成"[\s\S]{0,300}?onConfirm=\{\(\) => void handleClearFinished\(\)\}/,
+    /title="清空已完成"[\s\S]{0,600}?onConfirm=\{\(\) => void handleClearFinished\(\)\}/,
   );
   assert.match(
     queue,
-    /await api\.clearFinishedJobs\(\);\n      setConfirmClearDone\(false\);[\s\S]{0,200}?await reload\(\{ force: true \}\);/,
+    /await api\.clearFinishedJobs\(platform\);\n      setConfirmClearDone\(false\);[\s\S]{0,200}?await reload\(\{ force: true \}\);/,
     "clear-finished must run the backend clear and force a reload",
   );
   assert.match(

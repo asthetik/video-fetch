@@ -69,16 +69,20 @@ export const api = {
   enqueue: (args: EnqueueArgs) => invoke<DownloadJob>("enqueue_download", { args }),
   listJobs: () => invoke<DownloadJob[]>("list_jobs"),
   cancelJob: (id: string) => invoke<DownloadJob>("cancel_job", { id }),
-  cancelAllJobs: () => invoke<CancelAllResult>("cancel_all_jobs"),
-  clearFinishedJobs: () => invoke<ClearFinishedResult>("clear_finished_jobs"),
+  cancelAllJobs: (platform?: string | null) =>
+    invoke<CancelAllResult>("cancel_all_jobs", { platform: platform ?? null }),
+  clearFinishedJobs: (platform?: string | null) =>
+    invoke<ClearFinishedResult>("clear_finished_jobs", { platform: platform ?? null }),
   listLogFiles: () => invoke<[string, LogFileInfo[]]>("list_log_files"),
   readLogTail: (name: string) => invoke<string[]>("read_log_tail", { name }),
   clearLogs: () => invoke<number>("clear_logs"),
   retryJob: (id: string) => invoke<DownloadJob>("retry_job", { id }),
   pauseJob: (id: string) => invoke<DownloadJob>("pause_job", { id }),
   resumeJob: (id: string) => invoke<DownloadJob>("resume_job", { id }),
-  pauseAllJobs: () => invoke<PauseAllResult>("pause_all_jobs"),
-  resumeAllJobs: () => invoke<ResumeAllResult>("resume_all_jobs"),
+  pauseAllJobs: (platform?: string | null) =>
+    invoke<PauseAllResult>("pause_all_jobs", { platform: platform ?? null }),
+  resumeAllJobs: (platform?: string | null) =>
+    invoke<ResumeAllResult>("resume_all_jobs", { platform: platform ?? null }),
   deleteJob: (id: string, deleteFile = false) =>
     invoke<void>("delete_job", { args: { id, deleteFile } }),
   /** Undo a record-only delete from the toast action; only rows this session deleted qualify. */

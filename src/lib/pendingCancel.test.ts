@@ -58,7 +58,7 @@ describe("pendingCancelStillCancelable", () => {
 const WIRED_COMPONENTS = [
   {
     file: join(import.meta.dirname, "..", "components", "DownloadQueue.tsx"),
-    list: "jobs",
+    list: "scopedJobs",
   },
   {
     file: join(import.meta.dirname, "..", "pages", "HistoryPage.tsx"),

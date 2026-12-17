@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { DownloadJob, JobStatus } from "../types";
-import { isActiveStatus, sortJobs } from "./queueJobs.ts";
+import { filterJobsByPlatform, isActiveStatus, sortJobs } from "./queueJobs.ts";
 
 function job(
   id: string,
@@ -50,6 +50,40 @@ describe("sortJobs", () => {
     assert.deepEqual(
       sortJobs(input).map((j) => j.id),
       ["r1", "r2", "f1", "f2"],
+    );
+  });
+});
+
+describe("filterJobsByPlatform", () => {
+  it("keeps only the displayed source and leaves all jobs when unscoped", () => {
+    const jobs = [
+      job("b1", "pending"),
+      { ...job("y1", "running"), platform: "youtube" },
+      { ...job("y2", "done"), platform: "youtube" },
+    ];
+    assert.deepEqual(
+      filterJobsByPlatform(jobs, "youtube").map((j) => j.id),
+      ["y1", "y2"],
+    );
+    assert.deepEqual(
+      filterJobsByPlatform(jobs, "bilibili").map((j) => j.id),
+      ["b1"],
+    );
+    assert.deepEqual(
+      filterJobsByPlatform(jobs, undefined).map((j) => j.id),
+      ["b1", "y1", "y2"],
+    );
+    assert.deepEqual(
+      filterJobsByPlatform(jobs, null).map((j) => j.id),
+      ["b1", "y1", "y2"],
+    );
+    assert.deepEqual(
+      filterJobsByPlatform(jobs, " youtube ").map((j) => j.id),
+      ["y1", "y2"],
+    );
+    assert.deepEqual(
+      filterJobsByPlatform(jobs, "   ").map((j) => j.id),
+      ["b1", "y1", "y2"],
     );
   });
 });
