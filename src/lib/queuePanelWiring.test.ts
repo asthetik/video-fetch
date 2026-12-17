@@ -108,7 +108,7 @@ test("group actions walk children in order through the single-job APIs", () => {
 
 test("source pages filter the queue and scope bulk actions to their platform", () => {
   const app = readFileSync(join(import.meta.dirname, "..", "App.tsx"), "utf8");
-  assert.match(queue, /filterJobsByPlatform\(jobs, platform\)/);
+  assert.match(queue, /filterJobsByPlatform\(jobs, platformScope\)/);
   assert.match(queue, /const tasks = groupQueueTasks\(scopedJobs\);/);
   assert.match(queue, /api\.pauseAllJobs\(platform\)/);
   assert.match(queue, /暂停当前来源/);
