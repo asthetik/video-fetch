@@ -47,7 +47,7 @@ export const SOURCE_CONFIGS: Record<SourceId, SourceConfig> = {
     id: "youtube",
     label: "YouTube",
     icon: "youtube",
-    placeholder: "粘贴 YouTube 视频链接…",
+    placeholder: "粘贴 YouTube 视频、播放列表或频道链接…",
     hasAuth: false,
   },
 };
@@ -112,7 +112,7 @@ export function sourceRejectionForUrl(
 ): string | null {
   const owner = sourceIdForUrl(raw);
   if (!owner) {
-    return "请粘贴哔哩哔哩或 YouTube 视频链接";
+    return "请粘贴哔哩哔哩或 YouTube 视频、播放列表或频道链接";
   }
   if (owner !== sourceId) {
     const label = SOURCE_CONFIGS[owner]?.label ?? owner;

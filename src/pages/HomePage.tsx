@@ -21,6 +21,7 @@ import { AuthChip } from "../components/AuthChip";
 import { whenSettingsWritesSettled } from "../components/settings/useSettingsDraft";
 import { SpaceListView } from "../components/SpaceListView";
 import { UrlBar } from "../components/UrlBar";
+import { YoutubeCollectionView } from "../components/YoutubeCollectionView";
 import { VideoCard } from "../components/VideoCard";
 import type { AuthStatus as AuthStatusType, VideoMeta } from "../types";
 import {
@@ -59,6 +60,10 @@ export function HomePage({
   const [url, setUrl] = useState("");
   const [meta, setMeta] = useState<VideoMeta | null>(null);
   const [space, setSpace] = useState<{ mid: number } | null>(null);
+  const [youtubeCollection, setYoutubeCollection] = useState<{
+    url: string;
+    kind: "playlist" | "channel";
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [resolveStatus, setResolveStatus] =
     useState<ResolveStatus>(initialResolveStatus);
@@ -96,6 +101,7 @@ export function HomePage({
         setLoading(false);
         setMeta(null);
         setSpace(null);
+        setYoutubeCollection(null);
         setResolveStatus((s) =>
           reduceResolveStatus(s, {
             type: "resolve_rejected",
@@ -144,6 +150,7 @@ export function HomePage({
         }
         if (kind.kind === "space") {
           setSpace({ mid: kind.mid });
+          setYoutubeCollection(null);
           setMeta(null);
           setResolveStatus((s) => reduceResolveStatus(s, { type: "settled_idle" }));
           setLoading(false);
@@ -151,6 +158,7 @@ export function HomePage({
         }
         if (kind.kind === "invalid_space") {
           setSpace(null);
+          setYoutubeCollection(null);
           setMeta(null);
           setResolveStatus((s) =>
             reduceResolveStatus(s, {
@@ -161,7 +169,22 @@ export function HomePage({
           setLoading(false);
           return false;
         }
+        if (
+          kind.kind === "youtube_playlist" ||
+          kind.kind === "youtube_channel"
+        ) {
+          setSpace(null);
+          setYoutubeCollection({
+            url: nextUrl.trim(),
+            kind: kind.kind === "youtube_playlist" ? "playlist" : "channel",
+          });
+          setMeta(null);
+          setResolveStatus((s) => reduceResolveStatus(s, { type: "settled_idle" }));
+          setLoading(false);
+          return true;
+        }
         setSpace(null);
+        setYoutubeCollection(null);
         const result = await runtime.resolveUrl(nextUrl, force, requestId);
         if (requestIdRef.current !== requestId) {
           return false;
@@ -286,6 +309,7 @@ export function HomePage({
     setUrl("");
     setMeta(null);
     setSpace(null);
+    setYoutubeCollection(null);
     setPendingFocus(true);
     if (pendingFocusTimerRef.current !== null) {
       clearTimeout(pendingFocusTimerRef.current);
@@ -442,7 +466,7 @@ export function HomePage({
         />
       </div>
 
-      {loading && !meta && !space && (
+      {loading && !meta && !space && !youtubeCollection && (
         <article className="video-card" role="status">
           <div className="sk-note">
             <span className="pending-dot" aria-hidden="true" />
@@ -464,6 +488,13 @@ export function HomePage({
         <SpaceListView
           key={space.mid}
           mid={space.mid}
+          active={active}
+          onEnqueued={handleEnqueued}
+        />
+      ) : youtubeCollection ? (
+        <YoutubeCollectionView
+          key={`${youtubeCollection.kind}:${youtubeCollection.url}`}
+          url={youtubeCollection.url}
           active={active}
           onEnqueued={handleEnqueued}
         />

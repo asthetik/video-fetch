@@ -30,6 +30,7 @@ test("YouTube is registered as a no-auth source with its own copy", () => {
   assert.ok(youtube);
   assert.equal(youtube.hasAuth, false);
   assert.match(youtube.placeholder, /YouTube/);
+  assert.match(youtube.placeholder, /播放列表/);
 });
 
 test("new-download reset signal only bumps its target source", () => {

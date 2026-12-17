@@ -6,6 +6,8 @@ import { ConfirmDialog } from "./ConfirmDialog";
 export interface BatchFormatDialogProps {
   open: boolean;
   count: number;
+  /** YouTube has no lossless source: hide the FLAC tier. Defaults to Bilibili behavior. */
+  allowFlac?: boolean;
   onCancel: () => void;
   onSubmit: (formatId: string, audioFormat: string | null) => void;
 }
@@ -25,7 +27,13 @@ const AUDIO_TIERS = [
   { formatId: "bestaudio", audioFormat: "flac", label: "FLAC（需 Hi-Res 无损音源）" },
 ];
 
-export function BatchFormatDialog({ open, count, onCancel, onSubmit }: BatchFormatDialogProps) {
+export function BatchFormatDialog({
+  open,
+  count,
+  allowFlac = true,
+  onCancel,
+  onSubmit,
+}: BatchFormatDialogProps) {
   const [mode, setMode] = useState<"video" | "audio">("video");
   const [videoTierId, setVideoTierId] = useState(VIDEO_TIERS[0].formatId);
   const [audioIdx, setAudioIdx] = useState(0);
@@ -43,7 +51,11 @@ export function BatchFormatDialog({ open, count, onCancel, onSubmit }: BatchForm
     }
   }, [open]);
 
-  const audioTier = AUDIO_TIERS[audioIdx];
+  const audioTiers = allowFlac
+    ? AUDIO_TIERS
+    : AUDIO_TIERS.filter((tier) => tier.audioFormat !== "flac");
+  const safeAudioIdx = Math.min(audioIdx, Math.max(audioTiers.length - 1, 0));
+  const audioTier = audioTiers[safeAudioIdx] ?? AUDIO_TIERS[0];
   const formatId = mode === "video" ? videoTierId : audioTier.formatId;
   const audioFormat = mode === "audio" ? audioTier.audioFormat : null;
 
@@ -110,10 +122,10 @@ export function BatchFormatDialog({ open, count, onCancel, onSubmit }: BatchForm
                 <select
                   id="batch-audio-tier"
                   className="format-select"
-                  value={audioIdx}
+                  value={safeAudioIdx}
                   onChange={(e) => setAudioIdx(Number(e.target.value))}
                 >
-                  {AUDIO_TIERS.map((t, idx) => (
+                  {audioTiers.map((t, idx) => (
                     <option key={t.audioFormat} value={idx}>
                       {t.label}
                     </option>
