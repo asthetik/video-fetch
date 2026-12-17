@@ -54,20 +54,53 @@ pub fn mixin_key(keys: &WbiKeys) -> String {
         .collect()
 }
 
-pub fn sign_with_wts(keys: &WbiKeys, params: &[(String, String)], wts: &str) -> String {
-    let mut pairs: Vec<(String, String)> = params.to_vec();
-    pairs.push(("wts".into(), wts.to_string()));
+fn encode_query_value(value: &str) -> String {
+    let encoded = utf8_percent_encode(value, ENCODE_SET).to_string();
+    encoded.replace(['!', '\'', '(', ')', '*'], "")
+}
+
+fn unix_wts() -> String {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs().to_string())
+        .unwrap_or_default()
+}
+
+fn render_query(mut pairs: Vec<(String, String)>) -> String {
     pairs.sort_by(|a, b| a.0.cmp(&b.0));
-    let mix = mixin_key(keys);
     let mut query = String::new();
     for (k, v) in pairs {
-        let encoded = utf8_percent_encode(&v, ENCODE_SET).to_string();
         query.push_str(&k);
         query.push('=');
-        query.push_str(&encoded.replace(['!', '\'', '(', ')', '*'], ""));
+        query.push_str(&encode_query_value(&v));
         query.push('&');
     }
-    query.pop();
+    if !query.is_empty() {
+        query.pop();
+    }
+    query
+}
+
+/// Encoded query without a WBI signature, using the same byte encoding as
+/// signed queries (for endpoints that accept unsigned requests when nav has
+/// no keys to sign with).
+pub fn query_string(params: &[(String, String)]) -> String {
+    render_query(params.to_vec())
+}
+
+/// Returns `(w_rid, query)`: `query` is the encoded signed query (including
+/// `wts`, excluding `w_rid`), `w_rid` is its digest. Callers must send the
+/// returned query bytes verbatim so the server hashes exactly what was
+/// signed; `reqwest`'s `.query()` re-encodes spaces as `+`.
+pub fn signed_query_with_wts(
+    keys: &WbiKeys,
+    params: &[(String, String)],
+    wts: &str,
+) -> (String, String) {
+    let mut pairs: Vec<(String, String)> = params.to_vec();
+    pairs.push(("wts".into(), wts.to_string()));
+    let query = render_query(pairs);
+    let mix = mixin_key(keys);
     let bytes: Vec<u8> = query
         .as_bytes()
         .iter()
@@ -77,14 +110,24 @@ pub fn sign_with_wts(keys: &WbiKeys, params: &[(String, String)], wts: &str) -> 
     let mut hasher = Md5::new();
     hasher.update(&bytes);
     let digest = hasher.finalize();
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    let w_rid: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    (w_rid, query)
+}
+
+pub fn sign_with_wts(keys: &WbiKeys, params: &[(String, String)], wts: &str) -> String {
+    signed_query_with_wts(keys, params, wts).0
+}
+
+/// Complete query string signed with the current unix timestamp: the signed
+/// encoded params plus `&w_rid=...`, ready to append verbatim after `?`.
+pub fn signed_query(keys: &WbiKeys, params: &[(String, String)]) -> String {
+    let wts = unix_wts();
+    let (w_rid, query) = signed_query_with_wts(keys, params, &wts);
+    format!("{query}&w_rid={w_rid}")
 }
 
 pub fn sign(keys: &WbiKeys, params: &[(String, String)]) -> (String, String) {
-    let wts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs().to_string())
-        .unwrap_or_default();
+    let wts = unix_wts();
     let w_rid = sign_with_wts(keys, params, &wts);
     (wts, w_rid)
 }
@@ -131,9 +174,8 @@ pub async fn fetch_keys(
         .json()
         .await
         .map_err(|e| crate::error::AppError::Message(format!("nav API JSON 失败: {e}")))?;
-    if body.get("code").and_then(Value::as_i64).unwrap_or(-1) != 0 {
-        return Err(crate::error::AppError::Message("nav API code != 0".into()));
-    }
+    // Guests get `code=-101` from nav but the payload still carries wbi_img;
+    // the presence of both keys — not code == 0 — decides usability.
     parse_nav_keys(&body)
 }
 
@@ -224,5 +266,54 @@ mod tests {
             }
         });
         assert_eq!(parse_nav_keys(&v).unwrap(), keys());
+    }
+
+    #[test]
+    fn parse_nav_keys_tolerates_guest_minus_101_payload() {
+        let v = serde_json::json!({
+            "code": -101,
+            "data": {
+                "isLogin": false,
+                "wbi_img": {
+                    "img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+                    "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"
+                }
+            }
+        });
+        assert_eq!(parse_nav_keys(&v).unwrap(), keys());
+    }
+
+    #[test]
+    fn signed_query_encodes_once_and_appends_matching_w_rid() {
+        let params = vec![
+            ("media_id".to_string(), "123".to_string()),
+            ("keyword".to_string(), "猫 & 狗+1 100% !'()*~😀".to_string()),
+        ];
+        let (w_rid, query) = signed_query_with_wts(&keys(), &params, "1700000000");
+        assert_eq!(
+            query,
+            "keyword=%E7%8C%AB%20%26%20%E7%8B%97%2B1%20100%25%20~%F0%9F%98%80&media_id=123&wts=1700000000"
+        );
+        assert_eq!(w_rid, sign_with_wts(&keys(), &params, "1700000000"));
+        for removed in ['!', '\'', '(', ')', '*'] {
+            assert!(
+                !query.contains(removed),
+                "encodeURIComponent-stripped char {removed:?} must not survive: {query}"
+            );
+        }
+        assert!(query.contains('~'), "tilde must stay unescaped");
+
+        assert_eq!(
+            query_string(&params),
+            "keyword=%E7%8C%AB%20%26%20%E7%8B%97%2B1%20100%25%20~%F0%9F%98%80&media_id=123"
+        );
+        assert_eq!(query_string(&[]), "");
+        let complete = signed_query(&keys(), &params);
+        let (sent_query, sent_rid) = complete.rsplit_once("&w_rid=").unwrap();
+        let wts = sent_query.rsplit_once("&wts=").unwrap().1;
+        let (expected_rid, expected_query) = signed_query_with_wts(&keys(), &params, wts);
+        assert_eq!(sent_query, expected_query);
+        assert_eq!(sent_rid, expected_rid);
+        assert!(!sent_query.contains('+'), "spaces must stay %20, never +");
     }
 }

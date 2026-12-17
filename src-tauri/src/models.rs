@@ -94,6 +94,42 @@ pub struct SpaceInfo {
     pub name: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FavoriteFolder {
+    pub id: u64,
+    pub title: String,
+    pub media_count: u64,
+    pub is_private: bool,
+    pub cover: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CollectionVideoItem {
+    pub bvid: String,
+    pub title: String,
+    pub cover: Option<String>,
+    pub duration_secs: u64,
+    pub uploader: Option<String>,
+    pub play: Option<u64>,
+    pub timestamp: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FavoritePage {
+    pub items: Vec<CollectionVideoItem>,
+    pub folder_total: u64,
+    pub has_more: bool,
+    pub limit_reached: bool,
+    pub skipped_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WatchLaterPage {
+    pub items: Vec<CollectionVideoItem>,
+    pub total: u64,
+    pub skipped_count: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct YoutubeVideoItem {
     pub video_id: String,
@@ -266,6 +302,10 @@ pub struct BatchEnqueueItem {
     /// Source duration in seconds stored with the job for the history page.
     #[serde(default)]
     pub duration_secs: Option<u64>,
+    /// Per-item uploader for mixed-creator batches; falls back to the batch
+    /// args uploader when absent or blank.
+    #[serde(default)]
+    pub uploader: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -452,6 +492,44 @@ mod wire_contract_tests {
             "SpaceInfo",
             &SpaceInfo {
                 name: "某UP主".into(),
+            },
+        );
+        let collection_item = CollectionVideoItem {
+            bvid: "BV1xx411c7mD".into(),
+            title: "示例收藏视频".into(),
+            cover: Some("https://i0.hdslb.com/bfs/archive/fav.jpg".into()),
+            duration_secs: 300,
+            uploader: Some("示例UP主".into()),
+            play: Some(12345),
+            timestamp: Some(1700000000),
+        };
+        assert_matches_fixture(
+            "FavoriteFolder",
+            &FavoriteFolder {
+                id: 12345,
+                title: "示例收藏夹".into(),
+                media_count: 25,
+                is_private: true,
+                cover: Some("https://i0.hdslb.com/bfs/archive/folder.jpg".into()),
+            },
+        );
+        assert_matches_fixture("CollectionVideoItem", &collection_item);
+        assert_matches_fixture(
+            "FavoritePage",
+            &FavoritePage {
+                items: vec![collection_item.clone()],
+                folder_total: 25,
+                has_more: true,
+                limit_reached: false,
+                skipped_count: 1,
+            },
+        );
+        assert_matches_fixture(
+            "WatchLaterPage",
+            &WatchLaterPage {
+                items: vec![collection_item],
+                total: 3,
+                skipped_count: 0,
             },
         );
         let yt_item = YoutubeVideoItem {

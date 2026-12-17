@@ -18,6 +18,13 @@ test("an envelope keeps its message and kind", () => {
   });
 });
 
+test("the auth_expired kind survives for favorites/watch-later gating", () => {
+  assert.deepEqual(
+    toApiError({ kind: "auth_expired", message: "请先登录 B 站" }),
+    { message: "请先登录 B 站", kind: "auth_expired" },
+  );
+});
+
 test("an unknown kind is dropped, the message kept", () => {
   assert.deepEqual(toApiError({ kind: "mystery", message: "x" }), {
     message: "x",

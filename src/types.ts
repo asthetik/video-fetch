@@ -6,7 +6,7 @@ export type AuthStatus = "logged_out" | "logged_in" | "possibly_expired";
  * must branch on (B20): cancelled surfaces stay silent, io/db carry mapped
  * Chinese copy. Generic errors still arrive as bare strings.
  */
-export type ApiErrorKind = "cancelled" | "db" | "io";
+export type ApiErrorKind = "cancelled" | "auth_expired" | "db" | "io";
 
 export interface ErrorEnvelope {
   kind: ApiErrorKind;
@@ -166,6 +166,38 @@ export interface SpaceInfo {
   name: string;
 }
 
+export interface FavoriteFolder {
+  id: number;
+  title: string;
+  media_count: number;
+  is_private: boolean;
+  cover: string | null;
+}
+
+export interface CollectionVideoItem {
+  bvid: string;
+  title: string;
+  cover: string | null;
+  duration_secs: number;
+  uploader: string | null;
+  play: number | null;
+  timestamp: number | null;
+}
+
+export interface FavoritePage {
+  items: CollectionVideoItem[];
+  folder_total: number;
+  has_more: boolean;
+  limit_reached: boolean;
+  skipped_count: number;
+}
+
+export interface WatchLaterPage {
+  items: CollectionVideoItem[];
+  total: number;
+  skipped_count: number;
+}
+
 export interface YoutubeVideoItem {
   video_id: string;
   title: string;
@@ -209,6 +241,8 @@ export interface BatchEnqueueItem {
   cover?: string | null;
   /** Source duration in seconds stored with the job for the history page. */
   duration_secs?: number | null;
+  /** Per-item uploader for mixed-creator batches. */
+  uploader?: string | null;
 }
 
 export interface BatchEnqueueResult {

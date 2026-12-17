@@ -15,7 +15,7 @@
   <a href="https://github.com/asthetik/video-fetch/releases"><img src="https://img.shields.io/github/downloads/asthetik/video-fetch/total" alt="Downloads" /></a>
 </p>
 
-Video Fetch (影取) is a lightweight desktop video downloader supporting Bilibili and public YouTube videos, playlists, and channels. Paste a link, click download.
+Video Fetch (影取) is a lightweight desktop video downloader supporting Bilibili and YouTube videos, playlists, and channels; sign in to Bilibili to browse your own favorite folders and Watch Later for batch download. Paste a link, click download.
 
 <p align="center">
   <img src="docs/images/home.png" alt="Video Fetch home: pick episodes of a multi-part video and download" width="720" />
@@ -28,6 +28,7 @@ Video Fetch (影取) is a lightweight desktop video downloader supporting Bilibi
 - YouTube supports public single videos, playlists, and channels in video / audio-only modes (m4a / mp3); sign-in-only, private, members-only, and live content are not supported yet
 - Bilibili multi-part videos: check the episodes you want and download them all at once
 - Paste a creator’s page link to list every upload; search, sort, and check across pages to add them to the download queue in one go
+- When signed in to Bilibili, browse your own created favorite folders (including the default and private folders) and Watch Later, then batch-download selected items across pages; entries stay hidden while signed out, only your own account data is read, and one batch is capped at 500 items
 - Video / audio-only modes: audio-only lets you pick quality tiers and output formats (Bilibili: 64/132/192 kbps AAC, Hi-Res lossless, m4a / mp3 / FLAC; YouTube: AAC/Opus tiers, m4a / mp3, no FLAC)
 - Sign in to Bilibili to download Premium-exclusive qualities
 - Downloads run in a queue (concurrency limit adjustable in 设置 → 下载); pause, resume, cancel, retry, and the full history are always available
@@ -91,10 +92,11 @@ Compare the printed SHA-256 against the line for the same file name in `SHA256SU
 ## Usage
 
 1. Paste a video link and wait for it to resolve; pasting a creator’s page link, YouTube playlist link, or YouTube channel link lists the videos for selection and batch download
+   Once signed in to Bilibili, the Bilibili page shows 「收藏夹」 (Favorites) and 「稍后再看」 (Watch Later): favorites load 20 items per page with recent/most-played sorting and keyword search, while Watch Later shows the full list; selected items can be batch-downloaded (up to 500 per batch).
 2. Pick a quality (for multi-part videos you can also check episodes); switch to 「仅音频」 (Audio only) to pick the audio quality and output format
 3. Click download
 
-Want Premium qualities? Sign in to Bilibili inside the app, or import a `cookies.txt` file manually.
+Want Premium qualities? Sign in to Bilibili inside the app, or import a `cookies.txt` file manually. Read-only favorites/Watch Later list requests use the in-memory cookie header only and do not depend on `cookies.txt`; downloads keep using the existing sign-in cookie flow.
 
 Files are saved to your system Downloads folder by default; you can change that in 设置 → 下载 → 保存目录 (Settings → Download → Save folder). If the system Downloads folder can’t be resolved, files fall back to `downloads/` inside the app data folder.
 

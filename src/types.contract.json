@@ -213,7 +213,8 @@
     "bvid": "BV1xx411c7mD",
     "title": "空间视频",
     "cover": "https://i0.hdslb.com/bfs/archive/space.jpg",
-    "duration_secs": 300
+    "duration_secs": 300,
+    "uploader": "空间UP主"
   },
   "BatchEnqueueResult": {
     "enqueued": 3,
@@ -243,5 +244,53 @@
     "errors": [
       "一个失败原因"
     ]
+  },
+  "FavoriteFolder": {
+    "id": 12345,
+    "title": "示例收藏夹",
+    "media_count": 25,
+    "is_private": true,
+    "cover": "https://i0.hdslb.com/bfs/archive/folder.jpg"
+  },
+  "CollectionVideoItem": {
+    "bvid": "BV1xx411c7mD",
+    "title": "示例收藏视频",
+    "cover": "https://i0.hdslb.com/bfs/archive/fav.jpg",
+    "duration_secs": 300,
+    "uploader": "示例UP主",
+    "play": 12345,
+    "timestamp": 1700000000
+  },
+  "FavoritePage": {
+    "items": [
+      {
+        "bvid": "BV1xx411c7mD",
+        "title": "示例收藏视频",
+        "cover": "https://i0.hdslb.com/bfs/archive/fav.jpg",
+        "duration_secs": 300,
+        "uploader": "示例UP主",
+        "play": 12345,
+        "timestamp": 1700000000
+      }
+    ],
+    "folder_total": 25,
+    "has_more": true,
+    "limit_reached": false,
+    "skipped_count": 1
+  },
+  "WatchLaterPage": {
+    "items": [
+      {
+        "bvid": "BV1xx411c7mD",
+        "title": "示例收藏视频",
+        "cover": "https://i0.hdslb.com/bfs/archive/fav.jpg",
+        "duration_secs": 300,
+        "uploader": "示例UP主",
+        "play": 12345,
+        "timestamp": 1700000000
+      }
+    ],
+    "total": 3,
+    "skipped_count": 0
   }
 }

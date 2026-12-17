@@ -638,6 +638,13 @@ html.is-macos.is-fullscreen .app > .main {
   display: flex;
 }
 
+.bilibili-entry-row {
+  padding-left: 8px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
 .workspace {
   display: inline-flex;
   align-items: center;

@@ -4,6 +4,7 @@ import { Search } from "lucide-react";
 import { formatDate, formatDuration, formatPlayCount } from "../lib/spaceFormat";
 import { selectionAfterFilterChange } from "../lib/spaceSelection";
 import { api } from "../lib/tauri";
+import { useBilibiliSelection } from "../hooks/useBilibiliSelection";
 import type { SpacePage, SpaceVideoItem } from "../types";
 import { BatchFormatDialog } from "./BatchFormatDialog";
 
@@ -22,7 +23,6 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
   const [keyword, setKeyword] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const [order, setOrder] = useState<"pubdate" | "click">("pubdate");
-  const [selected, setSelected] = useState<Map<string, SpaceVideoItem>>(new Map());
   const [loading, setLoading] = useState(true);
   const [moreLoading, setMoreLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -34,8 +34,18 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
   // The exact request that failed, so retry re-issues it: retrying a failed
   // load-more must re-append, not replace the accumulated pages with one.
   const failedReqRef = useRef<{ pn: number; append: boolean }>({ pn: 1, append: false });
-  const selectAllRef = useRef<HTMLInputElement>(null);
   const summaryRef = useRef<HTMLParagraphElement>(null);
+  const {
+    selected,
+    selectedRef,
+    selectionNotice,
+    selectAllRef,
+    allVisibleSelected,
+    updateSelected,
+    toggleSelect,
+    toggleSelectVisible,
+    clearSelection,
+  } = useBilibiliSelection(items);
 
   const loadPage = useCallback(
     async (pn: number, append: boolean, kw: string, ord: "pubdate" | "click") => {
@@ -77,7 +87,7 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
     setFailedItems([]);
     // A keyword/order change replaces the visible rows; drop the selection so
     // the batch bar never acts on rows the user can no longer see.
-    setSelected((prev) => selectionAfterFilterChange(prev));
+    updateSelected(selectionAfterFilterChange(selectedRef.current), false);
     void loadPage(1, false, keyword, order);
     void api
       .spaceInfo(mid)
@@ -90,7 +100,7 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
     return () => {
       cancelled = true;
     };
-  }, [mid, keyword, order, loadPage]);
+  }, [mid, keyword, order, loadPage, selectedRef, updateSelected]);
 
   useEffect(() => {
     // A tab switch hides the dialog via `open={dialogOpen && active}`; clear
@@ -99,33 +109,6 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
       setDialogOpen(false);
     }
   }, [active]);
-
-  function toggleSelect(item: SpaceVideoItem) {
-    setSelected((prev) => {
-      const next = new Map(prev);
-      if (next.has(item.bvid)) {
-        next.delete(item.bvid);
-      } else {
-        next.set(item.bvid, item);
-      }
-      return next;
-    });
-  }
-
-  function toggleSelectVisible() {
-    setSelected((prev) => {
-      const next = new Map(prev);
-      const allSelected = items.every((i) => next.has(i.bvid));
-      for (const item of items) {
-        if (allSelected) {
-          next.delete(item.bvid);
-        } else {
-          next.set(item.bvid, item);
-        }
-      }
-      return next;
-    });
-  }
 
   function submitSearch(value: string) {
     setKeyword(value.trim());
@@ -136,8 +119,8 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
     setSummary(null);
     setFailedItems([]);
     try {
-      const result = await api.spaceEnqueueBatch({
-        items: [...selected.values()].map((i) => ({
+      const result = await api.bilibiliEnqueueBatch({
+        items: [...selectedRef.current.values()].map((i) => ({
           bvid: i.bvid,
           title: i.title,
           cover: i.cover,
@@ -157,14 +140,12 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
         `已入队 ${result.enqueued} 个，跳过已存在 ${result.skipped_existing} 个，队列重复 ${result.skipped_active} 个${failedNote}`,
       );
       setFailedItems(result.failed);
-      setSelected(new Map());
+      clearSelection();
       onEnqueued(result.enqueued);
     } catch (err) {
       setError(toErrorMessage(err));
     }
   }
-
-  const allVisibleSelected = items.length > 0 && items.every((i) => selected.has(i.bvid));
 
   useEffect(() => {
     // The summary renders below a potentially very long list; pull it into view.
@@ -172,13 +153,6 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
       summaryRef.current?.scrollIntoView({ block: "nearest" });
     }
   }, [summary]);
-
-  useEffect(() => {
-    // "indeterminate" is a DOM property, not an attribute; set it imperatively.
-    if (selectAllRef.current) {
-      selectAllRef.current.indeterminate = selected.size > 0 && !allVisibleSelected;
-    }
-  }, [selected, allVisibleSelected]);
 
   return (
     <div className="space-list-block">
@@ -267,7 +241,7 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
                 ref={selectAllRef}
                 type="checkbox"
                 checked={allVisibleSelected}
-                onChange={toggleSelectVisible}
+                onChange={() => toggleSelectVisible()}
               />
               全选（已加载 {items.length} 项）
             </label>
@@ -322,7 +296,7 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
           <div className="space-batch-bar">
             <span>已选 {selected.size} 个</span>
             <div className="space-batch-actions">
-              <button type="button" className="btn btn-sm" onClick={() => setSelected(new Map())}>
+              <button type="button" className="btn btn-sm" onClick={clearSelection}>
                 清空选择
               </button>
               <button
@@ -338,6 +312,11 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
         </>
       )}
 
+      {selectionNotice && (
+        <p className="url-hint error" role="alert">
+          {selectionNotice}
+        </p>
+      )}
       {summary && (
         <p className="url-hint" ref={summaryRef}>
           {summary}

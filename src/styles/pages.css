@@ -1697,6 +1697,17 @@
   margin: 0;
 }
 
+.favorites-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.favorites-header .page-title {
+  flex: 1;
+  min-width: 0;
+}
+
 .space-header .page-title {
   margin: 0;
   font-size: 16px;

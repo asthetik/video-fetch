@@ -3798,7 +3798,7 @@ mod tests {
         // … while the batch path, given the same uploader input, must skip
         // instead of enqueueing a full re-download. Built through the batch
         // path's own job construction.
-        let args: crate::commands::SpaceBatchArgs = serde_json::from_value(serde_json::json!({
+        let args: crate::commands::BilibiliBatchArgs = serde_json::from_value(serde_json::json!({
             "items": [{ "bvid": "BV1xx", "title": "demo" }],
             "format_id": "80",
             "uploader": "up",

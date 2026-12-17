@@ -10,7 +10,7 @@
  * (B20): cancelled surfaces stay silent, io/db carry mapped Chinese copy.
  * Generic errors arrive as bare strings (no kind).
  */
-export type ApiErrorKind = "cancelled" | "db" | "io";
+export type ApiErrorKind = "cancelled" | "auth_expired" | "db" | "io";
 
 export interface ApiError {
   message: string;
@@ -33,7 +33,10 @@ export function toApiError(err: unknown): ApiError {
   ) {
     const raw = err as { message?: unknown; kind?: unknown };
     const kind =
-      raw.kind === "cancelled" || raw.kind === "db" || raw.kind === "io"
+      raw.kind === "cancelled" ||
+      raw.kind === "auth_expired" ||
+      raw.kind === "db" ||
+      raw.kind === "io"
         ? (raw.kind as ApiErrorKind)
         : undefined;
     return { message: raw.message as string, kind };
