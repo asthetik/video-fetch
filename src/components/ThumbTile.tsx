@@ -49,6 +49,7 @@ export function ThumbTile({ job }: { job: DownloadJob }) {
           src={job.thumbnail_url}
           alt=""
           loading="lazy"
+          referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
         />
       ) : (

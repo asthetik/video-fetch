@@ -111,6 +111,13 @@ test("initial-read and retry auth-status successes fire onStatusChange via apply
     2,
     "initial read and retryStatus must each deliver ready data via applyStatus(next.data)",
   );
+  const reconcileRoutes = hook.match(/applyStatus\(fresh\.data\)/g)?.length ?? 0;
+  assert.equal(
+    reconcileRoutes,
+    1,
+    "the possibly_expired reconciliation read must deliver ready data via applyStatus",
+  );
+  assert.match(hook, /if \(next === "possibly_expired"\)/);
   assert.doesNotMatch(
     hook,
     /setAuthState\(await toLoadState/,

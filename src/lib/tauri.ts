@@ -10,6 +10,9 @@ import type {
   UrlKind,
   SpacePage,
   SpaceInfo,
+  FavoriteFolder,
+  FavoritePage,
+  WatchLaterPage,
   YoutubeListPage,
   YoutubeBatchItem,
   YoutubeBatchEnqueueResult,
@@ -123,13 +126,30 @@ export const api = {
   spaceInfo: (mid: number) => invoke<SpaceInfo>("space_info", { mid }),
   spaceListVideos: (mid: number, pn: number, keyword: string, order: string) =>
     invoke<SpacePage>("space_list_videos", { mid, pn, keyword, order }),
-  spaceEnqueueBatch: (args: {
+  bilibiliFavoritesFolders: () =>
+    invoke<FavoriteFolder[]>("bilibili_favorites_folders"),
+  bilibiliFavoriteVideos: (
+    mediaId: number,
+    pn: number,
+    order: string,
+    keyword: string,
+  ) =>
+    invoke<FavoritePage>("bilibili_favorite_videos", {
+      mediaId,
+      pn,
+      order,
+      keyword,
+    }),
+  bilibiliWatchlater: () => invoke<WatchLaterPage>("bilibili_watchlater"),
+  bilibiliEnqueueBatch: (args: {
     items: BatchEnqueueItem[];
     format_id: string;
     audio_format?: string | null;
-    /** Space owner name from `spaceInfo`; feeds the skip-existing prediction. */
+    /** Batch-level uploader fallback for items without their own uploader. */
     uploader?: string;
-  }) => invoke<BatchEnqueueResult>("space_enqueue_batch", { args }),
+    /** Queue label source; defaults to the space batch label. */
+    source?: "space" | "favorites" | "watchlater";
+  }) => invoke<BatchEnqueueResult>("bilibili_enqueue_batch", { args }),
   youtubeListVideos: (url: string, page: number) =>
     invoke<YoutubeListPage>("youtube_list_videos", { url, page }),
   youtubeEnqueueBatch: (args: {

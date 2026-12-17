@@ -1019,6 +1019,154 @@ pub async fn space_info(state: State<'_, AppState>, mid: u64) -> AppResult<model
     }
 }
 
+/// Read the Bilibili cookie header from the in-memory auth store only.
+/// Favorites/Watch Later reads must not materialize or refresh `cookies.txt`.
+fn bilibili_cookie_header(auth: &AuthManager) -> AppResult<String> {
+    if auth.auth_status() != AuthStatus::LoggedIn {
+        return Err(crate::bilibili_favorites::login_required_error());
+    }
+    let Some(stored) = auth.cookies()? else {
+        return Err(crate::bilibili_favorites::login_required_error());
+    };
+    if !cookies::has_bilibili_sessdata(&stored) {
+        return Err(crate::bilibili_favorites::login_required_error());
+    }
+    let header = cookies::cookie_header_for_bilibili(&stored);
+    if header.is_empty() {
+        return Err(crate::bilibili_favorites::login_required_error());
+    }
+    Ok(header)
+}
+
+async fn bilibili_favorites_folders_for(
+    client: &reqwest::Client,
+    auth: &AuthManager,
+    base_url: &str,
+) -> AppResult<Vec<models::FavoriteFolder>> {
+    let cookie_header = bilibili_cookie_header(auth)?;
+    let nav =
+        crate::bilibili_favorites::fetch_nav_at(client, base_url, Some(&cookie_header)).await?;
+    let login = crate::bilibili_favorites::require_login(nav)?;
+    crate::bilibili_favorites::fetch_favorite_folders_at(
+        client,
+        base_url,
+        login.keys.as_ref(),
+        login.mid,
+        Some(&cookie_header),
+    )
+    .await
+}
+
+async fn bilibili_favorite_videos_for(
+    client: &reqwest::Client,
+    auth: &AuthManager,
+    base_url: &str,
+    media_id: u64,
+    pn: u32,
+    order: Option<String>,
+    keyword: Option<String>,
+) -> AppResult<models::FavoritePage> {
+    let query = crate::bilibili_favorites::validate_favorite_query(
+        media_id,
+        pn,
+        order.as_deref(),
+        keyword.as_deref(),
+    )?;
+    let cookie_header = bilibili_cookie_header(auth)?;
+    let nav =
+        crate::bilibili_favorites::fetch_nav_at(client, base_url, Some(&cookie_header)).await?;
+    let login = crate::bilibili_favorites::require_login(nav)?;
+    crate::bilibili_favorites::fetch_favorite_videos_at(
+        client,
+        base_url,
+        login.keys.as_ref(),
+        &query,
+        Some(&cookie_header),
+    )
+    .await
+}
+
+async fn bilibili_watchlater_for(
+    client: &reqwest::Client,
+    auth: &AuthManager,
+    base_url: &str,
+) -> AppResult<models::WatchLaterPage> {
+    let cookie_header = bilibili_cookie_header(auth)?;
+    crate::bilibili_favorites::fetch_watch_later_at(client, base_url, Some(&cookie_header)).await
+}
+
+/// A backend -101 means the stored session is dead even when local cookie
+/// presence still reads `logged_in`; persist `possibly_expired` for the
+/// session revision the request started under and notify the AuthChip.
+fn notify_login_required<T>(
+    window: &tauri::WebviewWindow,
+    auth: &AuthManager,
+    session_revision: u64,
+    result: AppResult<T>,
+) -> AppResult<T> {
+    if let Err(err) = &result
+        && crate::bilibili_favorites::is_login_required_error(err)
+        && auth.mark_possibly_expired(session_revision)
+    {
+        let _ = window
+            .app_handle()
+            .emit("auth://status", models::AuthStatus::PossiblyExpired);
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn bilibili_favorites_folders(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<models::FavoriteFolder>> {
+    ensure_main_window_label(window.label())?;
+    let client = state.http_client.clone();
+    let session_revision = state.auth.session_revision();
+    let result =
+        bilibili_favorites_folders_for(&client, &state.auth, crate::bilibili_favorites::API_BASE)
+            .await;
+    notify_login_required(&window, &state.auth, session_revision, result)
+}
+
+#[tauri::command]
+pub async fn bilibili_favorite_videos(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    media_id: u64,
+    pn: u32,
+    order: Option<String>,
+    keyword: Option<String>,
+) -> AppResult<models::FavoritePage> {
+    ensure_main_window_label(window.label())?;
+    let client = state.http_client.clone();
+    let session_revision = state.auth.session_revision();
+    let result = bilibili_favorite_videos_for(
+        &client,
+        &state.auth,
+        crate::bilibili_favorites::API_BASE,
+        media_id,
+        pn,
+        order,
+        keyword,
+    )
+    .await;
+    notify_login_required(&window, &state.auth, session_revision, result)
+}
+
+#[tauri::command]
+pub async fn bilibili_watchlater(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> AppResult<models::WatchLaterPage> {
+    ensure_main_window_label(window.label())?;
+    let client = state.http_client.clone();
+    let session_revision = state.auth.session_revision();
+    let result =
+        bilibili_watchlater_for(&client, &state.auth, crate::bilibili_favorites::API_BASE).await;
+    notify_login_required(&window, &state.auth, session_revision, result)
+}
+
 /// Multi-P enqueues share one backend-minted batch id; a single-P enqueue
 /// stays a standalone row with no batch.
 fn batch_id_for_pages(page_count: usize) -> Option<String> {
@@ -1026,7 +1174,7 @@ fn batch_id_for_pages(page_count: usize) -> Option<String> {
 }
 
 /// Async so the per-item DB/FS loop of a multi-P selection runs on the async
-/// runtime (the `space_enqueue_batch` precedent) instead of the main thread.
+/// runtime (the `bilibili_enqueue_batch` precedent) instead of the main thread.
 #[tauri::command]
 pub async fn enqueue_download(
     window: tauri::WebviewWindow,
@@ -1198,7 +1346,7 @@ async fn enqueue_download_impl(state: &AppState, args: EnqueueArgs) -> AppResult
 }
 
 #[derive(Debug, Deserialize)]
-pub struct SpaceBatchArgs {
+pub struct BilibiliBatchArgs {
     pub items: Vec<models::BatchEnqueueItem>,
     pub format_id: String,
     #[serde(default)]
@@ -1210,6 +1358,19 @@ pub struct SpaceBatchArgs {
     /// callers / serde default) falls back to the empty-string expansion.
     #[serde(default)]
     pub uploader: String,
+    /// Source feature for the queue label (`space` default, `favorites`,
+    /// `watchlater`). Encoded into the backend-minted batch id.
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+fn bilibili_batch_id(source: Option<&str>) -> String {
+    let prefix = match source.map(str::trim) {
+        Some("favorites") => "favorites",
+        Some("watchlater") => "watchlater",
+        _ => "space",
+    };
+    crate::download::new_batch_id_for(prefix)
 }
 
 fn record_batch_outcome(
@@ -1223,13 +1384,18 @@ fn record_batch_outcome(
     }
 }
 
+/// Maximum selected videos accepted by one Bilibili batch enqueue call
+/// (mirrored by the frontend shared selection cap).
+const MAX_BILIBILI_BATCH_ITEMS: usize = 500;
+
 /// Maximum selected videos accepted by one YouTube batch enqueue call
 /// (mirrored by the frontend selection cap).
 const MAX_YOUTUBE_BATCH_ITEMS: usize = 500;
 
 /// Pure batch-argument guards, extracted for testability: known tier, non-empty
-/// items, audio mode carries an audio format, FLAC only on uncapped tiers.
-fn validate_space_batch_args(
+/// items, 500-item cap, audio mode carries an audio format, FLAC only on
+/// uncapped tiers.
+fn validate_bilibili_batch_args(
     items: &[models::BatchEnqueueItem],
     format_id: &str,
     audio_format: Option<&str>,
@@ -1240,6 +1406,11 @@ fn validate_space_batch_args(
     if items.is_empty() {
         return Err(AppError::Message("请至少选择一个视频".into()));
     }
+    if items.len() > MAX_BILIBILI_BATCH_ITEMS {
+        return Err(AppError::Message(format!(
+            "一次最多批量下载 {MAX_BILIBILI_BATCH_ITEMS} 个视频"
+        )));
+    }
     if audio_format.is_none() && format_id.starts_with("bestaudio") {
         return Err(AppError::Message("音频批量必须指定音频格式".into()));
     }
@@ -1249,11 +1420,26 @@ fn validate_space_batch_args(
     Ok(())
 }
 
+/// Per-item uploader wins when present; otherwise fall back to the batch
+/// uploader so legacy space batches keep their single-uploader prediction.
+fn effective_batch_uploader(args: &BilibiliBatchArgs, item: &models::BatchEnqueueItem) -> String {
+    item.uploader
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let name = args.uploader.trim();
+            (!name.is_empty()).then(|| name.to_string())
+        })
+        .unwrap_or_default()
+}
+
 /// Build the DownloadJob for one batch item from the shared batch args. Pure
 /// so tests can pin the exact skip-existing prediction inputs — the uploader
 /// included — that the batch path feeds `enqueue_classified`.
 pub(crate) fn batch_item_to_job(
-    args: &SpaceBatchArgs,
+    args: &BilibiliBatchArgs,
     item: &models::BatchEnqueueItem,
     audio_format: &Option<String>,
     output_template: &str,
@@ -1274,10 +1460,11 @@ pub(crate) fn batch_item_to_job(
         format_id: args.format_id.clone(),
         audio_format: audio_format.clone(),
         title,
-        // The space owner's name from the batch args — the same prediction
-        // input the single-video path records, so a `%(uploader)s` template
-        // expands identically for the dedup and the conflict pre-check.
-        uploader: args.uploader.clone(),
+        // Per-item uploader (favorites/Watch Later can mix creators) falls
+        // back to the batch args uploader for legacy space batches — the same
+        // prediction input the single-video path records, so a `%(uploader)s`
+        // template expands identically for dedup and the conflict pre-check.
+        uploader: effective_batch_uploader(args, item),
         output_template: output_template.to_string(),
         status: JobStatus::Pending,
         progress: 0.0,
@@ -1295,23 +1482,23 @@ pub(crate) fn batch_item_to_job(
 /// Batch enqueue: no per-video resolve; the unified tier goes straight to yt-dlp (spec §4.4).
 /// Async so the per-item DB/disk loop never blocks the main thread on large batches.
 #[tauri::command]
-pub async fn space_enqueue_batch(
+pub async fn bilibili_enqueue_batch(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
-    args: SpaceBatchArgs,
+    args: BilibiliBatchArgs,
 ) -> AppResult<models::BatchEnqueueResult> {
     ensure_main_window_label(window.label())?;
-    space_enqueue_batch_impl(&state, args).await
+    bilibili_enqueue_batch_impl(&state, args).await
 }
 
-/// [`space_enqueue_batch`] body, split out so tests can drive the shared
+/// [`bilibili_enqueue_batch`] body, split out so tests can drive the shared
 /// batch-key assignment without a Tauri `State`.
-async fn space_enqueue_batch_impl(
+async fn bilibili_enqueue_batch_impl(
     state: &AppState,
-    args: SpaceBatchArgs,
+    args: BilibiliBatchArgs,
 ) -> AppResult<models::BatchEnqueueResult> {
     let audio_format = normalize_audio_format(args.audio_format.clone())?;
-    validate_space_batch_args(&args.items, &args.format_id, audio_format.as_deref())?;
+    validate_bilibili_batch_args(&args.items, &args.format_id, audio_format.as_deref())?;
     let settings = state
         .settings
         .lock()
@@ -1320,8 +1507,9 @@ async fn space_enqueue_batch_impl(
     naming::validate_output_template(&settings.filename_template).map_err(AppError::Message)?;
     let _ = rematerialize_cookies(state)?;
     // One batch id per call: skipped and failed items never reach the DB, so
-    // the stored batch holds exactly the jobs this call enqueued.
-    let batch_id = crate::download::new_batch_id();
+    // the stored batch holds exactly the jobs this call enqueued. The source
+    // prefix lets the queue distinguish favorites/watch-later from space.
+    let batch_id = bilibili_batch_id(args.source.as_deref());
 
     let mut result = models::BatchEnqueueResult {
         enqueued: 0,
@@ -1349,7 +1537,7 @@ async fn space_enqueue_batch_impl(
     }
     tracing::info!(
         target: "core",
-        "space: 批量入队 成功 {} / 已存在 {} / 队列重复 {} / 失败 {}",
+        "bilibili: 批量入队 成功 {} / 已存在 {} / 队列重复 {} / 失败 {}",
         result.enqueued,
         result.skipped_existing,
         result.skipped_active,
@@ -3103,7 +3291,7 @@ mod tests {
     /// the main thread, where a cancel-all of 20 jobs (serial taskkill + multi-GB
     /// wipes) or a multi-P enqueue freezes the window. The `AsyncFn` bound fails
     /// to build if a command reverts to a blocking `fn` returning `AppResult`.
-    /// `space_enqueue_batch` is the already-async canary: if the bound itself
+    /// `bilibili_enqueue_batch` is the already-async canary: if the bound itself
     /// were wrong, that line would fail too.
     #[test]
     fn heavy_commands_are_async() {
@@ -3117,9 +3305,17 @@ mod tests {
             F: AsyncFn(A, B, C) -> T,
         {
         }
-        assert_async3(space_enqueue_batch);
+        fn assert_async6<A, B, C, D, E, G, T, F>(_f: F)
+        where
+            F: AsyncFn(A, B, C, D, E, G) -> T,
+        {
+        }
+        assert_async3(bilibili_enqueue_batch);
         assert_async3(youtube_enqueue_batch);
         assert_async3(youtube_list_videos);
+        assert_async2(bilibili_favorites_folders);
+        assert_async6(bilibili_favorite_videos);
+        assert_async2(bilibili_watchlater);
         // The three-argument forms take the injected `window` guard param
         // (see ensure_main_window_label).
         assert_async3(enqueue_download);
@@ -3357,8 +3553,8 @@ mod tests {
         let src = include_str!("commands.rs");
         assert_eq!(
             src.matches(&needle).count(),
-            11,
-            "exactly eleven commands must guard on the caller's window label"
+            14,
+            "exactly fourteen commands must guard on the caller's window label"
         );
     }
 
@@ -3870,7 +4066,7 @@ mod space_batch_tests {
     }
 
     #[test]
-    fn space_batch_args_validation() {
+    fn bilibili_batch_args_validation() {
         let items = |n: usize| {
             (0..n)
                 .map(|i| models::BatchEnqueueItem {
@@ -3878,16 +4074,28 @@ mod space_batch_tests {
                     title: "t".into(),
                     cover: None,
                     duration_secs: None,
+                    uploader: None,
                 })
                 .collect::<Vec<_>>()
         };
-        assert!(validate_space_batch_args(&items(1), "vh1080", None).is_ok());
-        assert!(validate_space_batch_args(&items(1), "bestvideo+bestaudio/best", None).is_ok());
-        assert!(validate_space_batch_args(&items(1), "worstvideo", None).is_err());
-        assert!(validate_space_batch_args(&items(0), "vh1080", None).is_err());
-        assert!(validate_space_batch_args(&items(1), "bestaudio", None).is_err());
-        assert!(validate_space_batch_args(&items(1), "bestaudio", Some("flac")).is_ok());
-        assert!(validate_space_batch_args(&items(1), "bestaudio[abr<=192]", Some("flac")).is_err());
+        assert!(validate_bilibili_batch_args(&items(1), "vh1080", None).is_ok());
+        assert!(validate_bilibili_batch_args(&items(1), "bestvideo+bestaudio/best", None).is_ok());
+        assert!(validate_bilibili_batch_args(&items(1), "worstvideo", None).is_err());
+        assert!(validate_bilibili_batch_args(&items(0), "vh1080", None).is_err());
+        assert!(validate_bilibili_batch_args(&items(1), "bestaudio", None).is_err());
+        assert!(validate_bilibili_batch_args(&items(1), "bestaudio", Some("flac")).is_ok());
+        assert!(
+            validate_bilibili_batch_args(&items(1), "bestaudio[abr<=192]", Some("flac")).is_err()
+        );
+        assert_eq!(MAX_BILIBILI_BATCH_ITEMS, 500);
+        assert!(
+            validate_bilibili_batch_args(&items(MAX_BILIBILI_BATCH_ITEMS), "vh1080", None).is_ok()
+        );
+        let cap =
+            validate_bilibili_batch_args(&items(MAX_BILIBILI_BATCH_ITEMS + 1), "vh1080", None)
+                .unwrap_err()
+                .to_string();
+        assert_eq!(cap, "一次最多批量下载 500 个视频");
     }
 
     #[test]
@@ -3901,7 +4109,7 @@ mod space_batch_tests {
     /// instead of failing to deserialize.
     #[test]
     fn batch_item_uploader_defaults_to_empty_when_absent() {
-        let args: SpaceBatchArgs = serde_json::from_value(serde_json::json!({
+        let args: BilibiliBatchArgs = serde_json::from_value(serde_json::json!({
             "items": [{ "bvid": "BV1xx", "title": "demo" }],
             "format_id": "80",
         }))
@@ -3911,11 +4119,63 @@ mod space_batch_tests {
         assert_eq!(job.uploader, "");
     }
 
+    /// Per-item uploaders (favorites/Watch Later can mix creators) take
+    /// precedence; blank/missing items fall back to the batch args uploader,
+    /// and both empty stays the empty-string expansion.
+    #[test]
+    fn batch_item_uploader_prefers_item_then_args_and_trims() {
+        let args: BilibiliBatchArgs = serde_json::from_value(serde_json::json!({
+            "items": [{ "bvid": "BV1xx", "title": "demo", "uploader": "  Item UP  " }],
+            "format_id": "80",
+            "uploader": "Args UP",
+        }))
+        .unwrap();
+        assert_eq!(args.items[0].uploader.as_deref(), Some("  Item UP  "));
+        assert_eq!(effective_batch_uploader(&args, &args.items[0]), "Item UP");
+        let job = batch_item_to_job(
+            &args,
+            &args.items[0],
+            &None,
+            "%(uploader)s/%(title)s [%(id)s].%(ext)s",
+        );
+        assert_eq!(job.uploader, "Item UP");
+
+        let blank_item: BilibiliBatchArgs = serde_json::from_value(serde_json::json!({
+            "items": [{ "bvid": "BV1xx", "title": "demo", "uploader": "   " }],
+            "format_id": "80",
+            "uploader": "  Args UP  ",
+        }))
+        .unwrap();
+        assert_eq!(
+            effective_batch_uploader(&blank_item, &blank_item.items[0]),
+            "Args UP"
+        );
+        let job = batch_item_to_job(
+            &blank_item,
+            &blank_item.items[0],
+            &None,
+            "%(uploader)s/%(title)s [%(id)s].%(ext)s",
+        );
+        assert_eq!(job.uploader, "Args UP");
+
+        let both_blank: BilibiliBatchArgs = serde_json::from_value(serde_json::json!({
+            "items": [{ "bvid": "BV1xx", "title": "demo" }],
+            "format_id": "80",
+            "uploader": "  ",
+        }))
+        .unwrap();
+        assert_eq!(
+            effective_batch_uploader(&both_blank, &both_blank.items[0]),
+            ""
+        );
+        assert!(both_blank.items[0].uploader.is_none());
+    }
+
     /// The supplied uploader must reach the job so the skip-existing
     /// prediction expands `%(uploader)s` like the single-video path.
     #[test]
     fn batch_item_job_carries_the_supplied_uploader() {
-        let args: SpaceBatchArgs = serde_json::from_value(serde_json::json!({
+        let args: BilibiliBatchArgs = serde_json::from_value(serde_json::json!({
             "items": [{ "bvid": "BV1xx", "title": "demo" }],
             "format_id": "80",
             "uploader": "up",
@@ -4015,9 +4275,9 @@ mod space_batch_tests {
     }
 
     #[tokio::test]
-    async fn space_enqueue_batch_shares_one_batch_id_across_enqueued_rows_only() {
+    async fn bilibili_enqueue_batch_shares_one_batch_id_across_enqueued_rows_only() {
         let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
-        let args: SpaceBatchArgs = serde_json::from_value(serde_json::json!({
+        let args: BilibiliBatchArgs = serde_json::from_value(serde_json::json!({
             "format_id": "vh1080",
             "uploader": "up",
             "items": [
@@ -4027,7 +4287,7 @@ mod space_batch_tests {
             ]
         }))
         .unwrap();
-        let result = space_enqueue_batch_impl(&state, args).await.unwrap();
+        let result = bilibili_enqueue_batch_impl(&state, args).await.unwrap();
         assert_eq!(result.enqueued, 2);
         assert_eq!(result.failed.len(), 1, "invalid bvid is rejected");
 
@@ -4044,6 +4304,34 @@ mod space_batch_tests {
         }
     }
 
+    #[tokio::test]
+    async fn mixed_uploader_batch_writes_each_jobs_uploader_with_args_fallback() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let args: BilibiliBatchArgs = serde_json::from_value(serde_json::json!({
+            "format_id": "vh1080",
+            "uploader": "Space Owner",
+            "items": [
+                { "bvid": "BV1xx411c7mD", "title": "视频一", "uploader": "UP A" },
+                { "bvid": "BV1yy411c7mE", "title": "视频二", "uploader": "   " },
+                { "bvid": "BV1zz411c7mF", "title": "视频三" }
+            ]
+        }))
+        .unwrap();
+        let result = bilibili_enqueue_batch_impl(&state, args).await.unwrap();
+        assert_eq!(result.enqueued, 3);
+        let rows = state.downloads.list().unwrap();
+        let uploader_for = |video_id: &str| {
+            rows.iter()
+                .find(|row| row.video_id == video_id)
+                .unwrap()
+                .uploader
+                .as_str()
+        };
+        assert_eq!(uploader_for("BV1xx411c7mD"), "UP A");
+        assert_eq!(uploader_for("BV1yy411c7mE"), "Space Owner");
+        assert_eq!(uploader_for("BV1zz411c7mF"), "Space Owner");
+    }
+
     #[test]
     fn multi_page_enqueues_mint_one_batch_id_and_singles_none() {
         assert!(batch_id_for_pages(1).is_none());
@@ -4054,8 +4342,17 @@ mod space_batch_tests {
     }
 
     #[test]
+    fn bilibili_batch_id_encodes_the_source_feature_prefix() {
+        assert!(bilibili_batch_id(None).starts_with("batch-space-"));
+        assert!(bilibili_batch_id(Some("space")).starts_with("batch-space-"));
+        assert!(bilibili_batch_id(Some("favorites")).starts_with("batch-favorites-"));
+        assert!(bilibili_batch_id(Some("watchlater")).starts_with("batch-watchlater-"));
+        assert!(bilibili_batch_id(Some("unknown")).starts_with("batch-space-"));
+    }
+
+    #[test]
     fn batch_item_job_is_bilibili_and_waits_for_the_batch_id() {
-        let args: SpaceBatchArgs = serde_json::from_value(serde_json::json!({
+        let args: BilibiliBatchArgs = serde_json::from_value(serde_json::json!({
             "items": [{ "bvid": "BV1xx", "title": "demo" }],
             "format_id": "80",
         }))
@@ -4064,7 +4361,7 @@ mod space_batch_tests {
         assert_eq!(job.platform, "bilibili");
         assert!(
             job.batch_id.is_none(),
-            "space_enqueue_batch assigns the shared batch id"
+            "bilibili_enqueue_batch assigns the shared batch id"
         );
     }
 
@@ -5799,5 +6096,307 @@ mod resolve_orchestrator_tests {
                 .any(|(event, _)| *event == RESOLVE_COMPLETE_EVENT),
             "YouTube resolve must emit complete"
         );
+    }
+}
+
+#[cfg(test)]
+mod bilibili_favorites_command_tests {
+    use super::*;
+    use crate::bilibili_favorites::test_support::TestServer;
+    use std::fs;
+
+    const SENTINEL: &str = "sentinel-cookie-value";
+
+    fn logged_in_auth(cache: &Path) -> AuthManager {
+        let auth = AuthManager::new(cache.to_path_buf());
+        auth.save_cookies_from_webview(vec![Cookie {
+            domain: ".bilibili.com".into(),
+            include_subdomains: true,
+            path: "/".into(),
+            secure: true,
+            expiration: 0,
+            name: "SESSDATA".into(),
+            value: SENTINEL.into(),
+        }])
+        .unwrap();
+        auth
+    }
+
+    #[tokio::test]
+    async fn marked_possibly_expired_auth_rejects_cookie_header_without_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = logged_in_auth(dir.path());
+        assert!(auth.mark_possibly_expired(auth.session_revision()));
+        let err = bilibili_cookie_header(&auth).unwrap_err();
+        assert!(
+            crate::bilibili_favorites::is_login_required_error(&err),
+            "a persisted possibly_expired marker must keep favorites gated"
+        );
+        assert_eq!(auth.auth_status(), AuthStatus::PossiblyExpired);
+    }
+
+    fn nav_body() -> String {
+        serde_json::json!({
+            "code": 0,
+            "data": {
+                "isLogin": true,
+                "mid": 42,
+                "uname": "tester",
+                "wbi_img": {
+                    "img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+                    "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"
+                }
+            }
+        })
+        .to_string()
+    }
+
+    fn folders_body() -> String {
+        serde_json::json!({
+            "code": 0,
+            "data": {"list": [{"id": 99, "title": "收藏夹", "media_count": 1, "attr": 1}]}
+        })
+        .to_string()
+    }
+
+    fn watchlater_body() -> String {
+        serde_json::json!({
+            "code": 0,
+            "data": {
+                "count": 1,
+                "list": [{
+                    "bvid": "BV1xx411c7mD",
+                    "title": "稍后",
+                    "pic": "//i0.hdslb.com/a.jpg",
+                    "duration": 61,
+                    "owner": {"name": "UP"},
+                    "state": 0,
+                    "stat": {"view": 5},
+                    "add_at": 1700
+                }]
+            }
+        })
+        .to_string()
+    }
+
+    fn video_body() -> String {
+        serde_json::json!({
+            "code": 0,
+            "data": {
+                "info": {"media_count": 1},
+                "has_more": false,
+                "medias": [{
+                    "bvid": "BV1xx411c7mD",
+                    "title": "demo",
+                    "duration": 10
+                }]
+            }
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn favorites_read_commands_do_not_touch_existing_cookies_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let auth = logged_in_auth(&cache);
+        let jar = cache.join("cookies.txt");
+        fs::write(&jar, "original-jar-contents").unwrap();
+        let before = fs::metadata(&jar).unwrap().modified().unwrap();
+
+        let server = TestServer::start(vec![
+            (200, nav_body()),
+            (200, folders_body()),
+            (200, nav_body()),
+            (200, video_body()),
+        ]);
+        let client = reqwest::Client::new();
+        let folders = bilibili_favorites_folders_for(&client, &auth, server.base_url())
+            .await
+            .unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].id, 99);
+        assert!(folders[0].is_private);
+
+        let page = bilibili_favorite_videos_for(
+            &client,
+            &auth,
+            server.base_url(),
+            99,
+            1,
+            Some("mtime".into()),
+            Some("猫".into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.items.len(), 1);
+
+        for _ in 0..4 {
+            let request = server.next();
+            assert_eq!(
+                request.cookie.as_deref(),
+                Some("SESSDATA=sentinel-cookie-value")
+            );
+            assert_eq!(
+                request.referer.as_deref(),
+                Some("https://www.bilibili.com/")
+            );
+        }
+        assert_eq!(fs::read_to_string(&jar).unwrap(), "original-jar-contents");
+        assert_eq!(fs::metadata(&jar).unwrap().modified().unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn watchlater_read_does_not_create_cookies_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let auth = logged_in_auth(&cache);
+        let jar = cache.join("cookies.txt");
+        assert!(!jar.exists());
+
+        let server = TestServer::start(vec![(200, watchlater_body())]);
+        let page = bilibili_watchlater_for(&reqwest::Client::new(), &auth, server.base_url())
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        let request = server.next();
+        assert_eq!(request.url, "/x/v2/history/toview");
+        assert_eq!(
+            request.cookie.as_deref(),
+            Some("SESSDATA=sentinel-cookie-value")
+        );
+        assert!(!jar.exists(), "read path must not materialize cookies.txt");
+    }
+
+    #[tokio::test]
+    async fn favorites_commands_reject_bad_inputs_and_logged_out_before_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let auth = AuthManager::new(cache);
+        let client = reqwest::Client::new();
+        let unreachable = "http://127.0.0.1:9";
+        assert!(
+            crate::bilibili_favorites::is_login_required_error(
+                &bilibili_cookie_header(&auth).unwrap_err()
+            ),
+            "the local missing-session guard must use the typed auth_expired kind"
+        );
+
+        for message in [
+            bilibili_favorites_folders_for(&client, &auth, unreachable)
+                .await
+                .unwrap_err()
+                .to_string(),
+            bilibili_watchlater_for(&client, &auth, unreachable)
+                .await
+                .unwrap_err()
+                .to_string(),
+            bilibili_favorite_videos_for(&client, &auth, unreachable, 1, 1, None, None)
+                .await
+                .unwrap_err()
+                .to_string(),
+        ] {
+            assert_eq!(message, "请先登录 B 站");
+        }
+        assert_eq!(
+            bilibili_favorite_videos_for(&client, &auth, unreachable, 0, 1, None, None)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "收藏夹 ID 无效"
+        );
+        assert_eq!(
+            bilibili_favorite_videos_for(&client, &auth, unreachable, 1, 0, None, None)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "收藏夹页码无效"
+        );
+        assert_eq!(
+            bilibili_favorite_videos_for(
+                &client,
+                &auth,
+                unreachable,
+                1,
+                1,
+                Some("pubtime".into()),
+                None
+            )
+            .await
+            .unwrap_err()
+            .to_string(),
+            "不支持的收藏夹排序方式"
+        );
+        assert_eq!(
+            bilibili_favorite_videos_for(
+                &client,
+                &auth,
+                unreachable,
+                1,
+                1,
+                None,
+                Some("bad\nkeyword".into())
+            )
+            .await
+            .unwrap_err()
+            .to_string(),
+            "搜索关键词包含无效字符"
+        );
+    }
+
+    #[test]
+    fn favorites_commands_emit_possibly_expired_on_login_required() {
+        let src = include_str!("commands.rs").replace("\r\n", "\n");
+        let needle = [
+            "notify_login_required(",
+            "&window, &state.auth, session_revision, result)",
+        ]
+        .concat();
+        assert_eq!(
+            src.matches(&needle).count(),
+            3,
+            "all three favorites commands must surface backend -101 to AuthChip"
+        );
+        let revision_needle =
+            ["let session_revision = state.auth.", "session_revision();"].concat();
+        assert_eq!(
+            src.matches(&revision_needle).count(),
+            3,
+            "each favorites command must capture the session revision before the request"
+        );
+        assert!(
+            src.contains("emit(\"auth://status\", models::AuthStatus::PossiblyExpired)"),
+            "the helper must emit possibly_expired so AuthChip leaves the stale logout state"
+        );
+        assert!(
+            src.contains("auth.mark_possibly_expired(session_revision)"),
+            "the helper must guard against stale -101 responses by revision"
+        );
+    }
+
+    #[test]
+    fn favorites_read_helpers_never_call_materialize_cookies() {
+        let src = include_str!("commands.rs").replace("\r\n", "\n");
+        for signature in [
+            "\nfn bilibili_cookie_header(",
+            "\nasync fn bilibili_favorites_folders_for(",
+            "\nasync fn bilibili_favorite_videos_for(",
+            "\nasync fn bilibili_watchlater_for(",
+        ] {
+            let body = src
+                .split(signature)
+                .nth(1)
+                .unwrap_or_else(|| panic!("missing {signature}"))
+                .split("\n}\n")
+                .next()
+                .expect("function body");
+            assert!(
+                !body.contains("materialize_cookies_file"),
+                "{signature} must stay on the in-memory cookie header path"
+            );
+        }
     }
 }

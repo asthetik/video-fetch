@@ -10,6 +10,9 @@ pub enum ErrorKind {
     /// A voluntary user cancellation (file dialog, login window, a resolve
     /// superseded by a newer one): surfaces stay silent instead of toasting.
     Cancelled,
+    /// The server rejected the stored Bilibili session (-101); surfaces hide
+    /// signed-in entries and prompt re-login.
+    AuthExpired,
     /// A database access failed; the message carries mapped Chinese copy.
     Db,
     /// A filesystem access failed; the message carries mapped Chinese copy.

@@ -7,6 +7,16 @@ import type { LoadState } from "./asyncAction";
  * that actually returned logged_out, never as a stand-in for a failure.
  */
 
+/** Whether a confirmed status carries a usable Bilibili session. */
+export function hasUsableCookies(status: AuthStatus): boolean {
+  return status === "logged_in";
+}
+
+/** Whether a LoadState (loading/error/ready) confirms a usable Bilibili session. */
+export function canUseBilibiliAuth(state: LoadState<AuthStatus>): boolean {
+  return state.status === "ready" && hasUsableCookies(state.data);
+}
+
 export type AuthLabelTone = "ok" | "warn" | "muted" | "error";
 
 /** Settings-row label for the current auth read. */

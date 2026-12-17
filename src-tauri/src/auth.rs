@@ -2,6 +2,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::cookies::{self, Cookie};
@@ -13,6 +14,7 @@ use crate::models::AuthStatus;
 
 const COOKIES_FILENAME: &str = "cookies.txt";
 const AUTH_JSON_FILENAME: &str = "auth_cookies.json";
+const EXPIRED_MARKER_FILENAME: &str = "auth_possibly_expired.marker";
 
 pub trait AuthStore: Send + Sync {
     fn get(&self) -> AppResult<Option<String>>;
@@ -153,19 +155,85 @@ impl AuthStore for MemoryStore {
 pub struct AuthManager<S: AuthStore = FileStore> {
     store: S,
     cache_dir: PathBuf,
+    revision: AtomicU64,
+    state_lock: Mutex<()>,
 }
 
 impl AuthManager<FileStore> {
     pub fn new(cache_dir: PathBuf) -> Self {
         let store = FileStore::new(&cache_dir);
-        Self { store, cache_dir }
+        Self {
+            store,
+            cache_dir,
+            revision: AtomicU64::new(0),
+            state_lock: Mutex::new(()),
+        }
     }
 }
 
 impl<S: AuthStore> AuthManager<S> {
     #[cfg(test)]
     pub fn with_store(store: S, cache_dir: PathBuf) -> Self {
-        Self { store, cache_dir }
+        Self {
+            store,
+            cache_dir,
+            revision: AtomicU64::new(0),
+            state_lock: Mutex::new(()),
+        }
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.state_lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn expired_marker_path(&self) -> PathBuf {
+        self.cache_dir.join(EXPIRED_MARKER_FILENAME)
+    }
+
+    fn clear_expired_marker(&self) -> AppResult<()> {
+        match fs::remove_file(self.expired_marker_path()) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Monotonic session revision; callers capture it before a network read
+    /// and pass it to [`Self::mark_possibly_expired`] so a stale -101 cannot
+    /// overwrite a newer login/logout.
+    pub fn session_revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    /// Persist a server-side -101 rejection for the session revision the
+    /// request started under. Returns false when the session changed in the
+    /// meantime or there is no stored session to mark.
+    pub fn mark_possibly_expired(&self, expected_revision: u64) -> bool {
+        let _guard = self.lock_state();
+        if self.revision.load(Ordering::SeqCst) != expected_revision {
+            return false;
+        }
+        match self.load_cookies() {
+            Ok(Some(cookies)) if evaluate_auth_status(Some(&cookies)) != AuthStatus::LoggedOut => {}
+            _ => return false,
+        }
+        let path = self.expired_marker_path();
+        if path.exists() {
+            return true;
+        }
+        let Some(parent) = path.parent() else {
+            return false;
+        };
+        if fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+        match fs::write(&path, b"1") {
+            Ok(()) => {
+                let _ = restrict_private_file_perms(&path);
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     pub fn import_cookies_text(&self, text: &str) -> AppResult<AuthStatus> {
@@ -180,17 +248,27 @@ impl<S: AuthStore> AuthManager<S> {
 
     pub fn auth_status(&self) -> AuthStatus {
         match self.load_cookies() {
-            Ok(cookies) => evaluate_auth_status(cookies.as_deref()),
+            Ok(Some(cookies)) if !cookies.is_empty() => {
+                if self.expired_marker_path().exists() {
+                    AuthStatus::PossiblyExpired
+                } else {
+                    evaluate_auth_status(Some(&cookies))
+                }
+            }
+            Ok(_) => AuthStatus::LoggedOut,
             Err(_) => AuthStatus::LoggedOut,
         }
     }
 
     pub fn clear_auth(&self) -> AppResult<()> {
+        let _guard = self.lock_state();
         self.store.delete()?;
         // A kill between staging and rename can strand a staging sibling
         // with SESSDATA inside; logout must not leave it behind. Serialized
         // with the writers so a concurrent materialize is not half deleted.
         cookies::remove_jar_and_stranded(&self.cookies_file_path())?;
+        self.clear_expired_marker()?;
+        self.revision.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
@@ -206,8 +284,12 @@ impl<S: AuthStore> AuthManager<S> {
         &self,
         cookies: Option<&[Cookie]>,
     ) -> AppResult<Option<PathBuf>> {
+        let _guard = self.lock_state();
         match cookies {
-            Some(cookies) if evaluate_auth_status(Some(cookies)) == AuthStatus::LoggedIn => {
+            Some(cookies)
+                if evaluate_auth_status(Some(cookies)) == AuthStatus::LoggedIn
+                    && !self.expired_marker_path().exists() =>
+            {
                 fs::create_dir_all(&self.cache_dir)?;
                 let path = self.cookies_file_path();
                 cookies::write_netscape_file(&path, cookies)?;
@@ -248,7 +330,10 @@ impl<S: AuthStore> AuthManager<S> {
         }
 
         let json = serde_json::to_string(&cookies).map_err(|e| AppError::Message(e.to_string()))?;
+        let _guard = self.lock_state();
         self.store.set(&json)?;
+        self.clear_expired_marker()?;
+        self.revision.fetch_add(1, Ordering::SeqCst);
         Ok(evaluate_auth_status(Some(&cookies)))
     }
 
@@ -384,6 +469,51 @@ mod tests {
     fn auth_status_logged_out_when_empty() {
         let mgr = test_manager();
         assert_eq!(mgr.auth_status(), AuthStatus::LoggedOut);
+        assert!(!mgr.mark_possibly_expired(mgr.session_revision()));
+    }
+
+    #[test]
+    fn mark_possibly_expired_persists_until_login_or_logout() {
+        let mgr = test_manager();
+        mgr.import_cookies_text(SAMPLE).unwrap();
+        let revision = mgr.session_revision();
+        assert_eq!(mgr.auth_status(), AuthStatus::LoggedIn);
+        assert!(mgr.mark_possibly_expired(revision));
+        assert_eq!(mgr.auth_status(), AuthStatus::PossiblyExpired);
+        assert!(
+            mgr.materialize_cookies_file().unwrap().is_none(),
+            "a possibly_expired session must not materialize cookies.txt"
+        );
+
+        mgr.import_cookies_text(SAMPLE).unwrap();
+        assert_eq!(mgr.auth_status(), AuthStatus::LoggedIn);
+        assert!(mgr.materialize_cookies_file().unwrap().is_some());
+
+        let revision = mgr.session_revision();
+        assert!(mgr.mark_possibly_expired(revision));
+        mgr.clear_auth().unwrap();
+        assert_eq!(mgr.auth_status(), AuthStatus::LoggedOut);
+
+        mgr.import_cookies_text(SAMPLE).unwrap();
+        let stale = mgr.session_revision();
+        mgr.import_cookies_text(SAMPLE).unwrap();
+        assert!(!mgr.mark_possibly_expired(stale));
+        assert_eq!(mgr.auth_status(), AuthStatus::LoggedIn);
+    }
+
+    #[test]
+    fn possibly_expired_marker_survives_restart_until_relogin() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = AuthManager::new(dir.path().to_path_buf());
+        mgr.import_cookies_text(SAMPLE).unwrap();
+        assert!(mgr.mark_possibly_expired(mgr.session_revision()));
+        assert_eq!(mgr.auth_status(), AuthStatus::PossiblyExpired);
+        drop(mgr);
+
+        let mgr = AuthManager::new(dir.path().to_path_buf());
+        assert_eq!(mgr.auth_status(), AuthStatus::PossiblyExpired);
+        mgr.import_cookies_text(SAMPLE).unwrap();
+        assert_eq!(mgr.auth_status(), AuthStatus::LoggedIn);
     }
 
     #[test]

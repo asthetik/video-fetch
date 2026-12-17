@@ -12,6 +12,7 @@ import {
   sortFormats,
 } from "../lib/formatSorting";
 import { IconButton } from "./IconButton";
+import { CoverThumb } from "./CoverThumb";
 
 interface VideoCardProps {
   runtime: SourceRuntime;
@@ -224,11 +225,7 @@ export function VideoCard({
     <article className="video-card">
       <div className="video-top">
         <div className="video-thumb-wrap">
-          {meta.thumbnail ? (
-            <img className="video-thumb" src={meta.thumbnail} alt="" />
-          ) : (
-            <div className="video-thumb video-thumb-empty" aria-hidden="true" />
-          )}
+          <CoverThumb src={meta.thumbnail} variant="card" />
           {meta.pages.length > 1 && (
             <span className="thumb-badge">{meta.pages.length} P</span>
           )}

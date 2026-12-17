@@ -4,6 +4,7 @@
 #[doc(hidden)]
 pub mod activity_log;
 mod auth;
+mod bilibili_favorites;
 mod bilibili_view;
 #[cfg(test)]
 mod build_pins;
@@ -26,13 +27,14 @@ mod youtube_list;
 mod ytdlp;
 
 use commands::{
-    build_app_state, cancel_all_jobs, cancel_job, check_download_conflict, clear_auth,
-    clear_finished_jobs, clear_logs, delete_job, detect_url, enqueue_download, get_auth_status,
-    get_cookie_notice, get_db_notice, get_engine_versions, get_save_dir_notice, get_settings,
-    import_cookies_path, list_jobs, list_log_files, log_ui_events, next_resolve_id, open_path,
-    pause_all_jobs, pause_job, pick_cookies_file, pick_save_dir, preview_name, read_log_tail,
-    resolve_url, restore_deleted_job, resume_all_jobs, resume_job, retry_job, save_settings,
-    set_window_theme, space_enqueue_batch, space_info, space_list_videos, start_bilibili_login,
+    bilibili_enqueue_batch, bilibili_favorite_videos, bilibili_favorites_folders,
+    bilibili_watchlater, build_app_state, cancel_all_jobs, cancel_job, check_download_conflict,
+    clear_auth, clear_finished_jobs, clear_logs, delete_job, detect_url, enqueue_download,
+    get_auth_status, get_cookie_notice, get_db_notice, get_engine_versions, get_save_dir_notice,
+    get_settings, import_cookies_path, list_jobs, list_log_files, log_ui_events, next_resolve_id,
+    open_path, pause_all_jobs, pause_job, pick_cookies_file, pick_save_dir, preview_name,
+    read_log_tail, resolve_url, restore_deleted_job, resume_all_jobs, resume_job, retry_job,
+    save_settings, set_window_theme, space_info, space_list_videos, start_bilibili_login,
     youtube_enqueue_batch, youtube_list_videos,
 };
 use tauri::Manager;
@@ -115,9 +117,12 @@ pub fn run() {
             space_list_videos,
             youtube_list_videos,
             space_info,
+            bilibili_favorites_folders,
+            bilibili_favorite_videos,
+            bilibili_watchlater,
             check_download_conflict,
             enqueue_download,
-            space_enqueue_batch,
+            bilibili_enqueue_batch,
             youtube_enqueue_batch,
             list_jobs,
             cancel_job,

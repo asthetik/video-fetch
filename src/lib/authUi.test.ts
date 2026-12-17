@@ -94,3 +94,24 @@ test("a possibly-expired read offers re-login, not just logout", () => {
   // The stale dot styling stays so the user still sees the degraded state.
   assert.equal(view.stateClass, "possibly_expired");
 });
+
+test("hasUsableCookies and canUseBilibiliAuth only accept confirmed logged_in", async () => {
+  const { canUseBilibiliAuth, hasUsableCookies } = await import("./authUi.ts");
+  assert.equal(hasUsableCookies("logged_in"), true);
+  assert.equal(hasUsableCookies("logged_out"), false);
+  assert.equal(hasUsableCookies("possibly_expired"), false);
+  assert.equal(canUseBilibiliAuth({ status: "loading" }), false);
+  assert.equal(canUseBilibiliAuth({ status: "error", message: "x" }), false);
+  assert.equal(
+    canUseBilibiliAuth({ status: "ready", data: "logged_in" }),
+    true,
+  );
+  assert.equal(
+    canUseBilibiliAuth({ status: "ready", data: "logged_out" }),
+    false,
+  );
+  assert.equal(
+    canUseBilibiliAuth({ status: "ready", data: "possibly_expired" }),
+    false,
+  );
+});

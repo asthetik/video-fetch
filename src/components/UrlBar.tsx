@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { SourceGlyph } from "./SourceGlyph";
 import {
   EMPTY_RESOLVE_GATE,
   gateInputChange,
   gateResolveOutcome,
   gateSkipAction,
+  shouldCancelPendingDebounce,
   type ResolveGate,
 } from "../lib/resolveGate";
 import { isRetryVisible } from "../lib/retryButton";
@@ -20,6 +21,8 @@ interface UrlBarProps {
   onDiscard: () => void;
   /** Bumped by 新建下载 / ⌘N: forget the dedup gate and pending attempt. */
   resetSignal?: number;
+  /** Bumped when another view opens: cancel only an unfired auto-resolve debounce. */
+  cancelPendingSignal?: number;
   /** Bumped when focus should move to the input (after a reset). */
   focusToken?: number;
   /** Composer placeholder; defaults to the Bilibili copy for existing callers. */
@@ -36,6 +39,7 @@ export function UrlBar({
   onResolve,
   onDiscard,
   resetSignal,
+  cancelPendingSignal,
   focusToken,
   placeholder = "粘贴哔哩哔哩视频链接或 UP 主空间地址…",
   icon,
@@ -56,6 +60,10 @@ export function UrlBar({
   urlRef.current = url;
   const inputRef = useRef<HTMLInputElement>(null);
   const lastResetRef = useRef(resetSignal ?? 0);
+  const lastCancelRef = useRef(cancelPendingSignal ?? 0);
+  const cancelSignalRef = useRef(cancelPendingSignal);
+  cancelSignalRef.current = cancelPendingSignal;
+  const debounceCancelSignalRef = useRef<number | undefined>(undefined);
   const lastFocusRef = useRef(focusToken ?? 0);
 
   const runResolve = useCallback(
@@ -112,7 +120,10 @@ export function UrlBar({
       const { schedule, gate } = gateInputChange(gateRef.current, nextUrl);
       gateRef.current = gate;
       if (schedule) {
+        debounceCancelSignalRef.current = cancelSignalRef.current;
         debounceRef.current = setTimeout(() => {
+          debounceRef.current = null;
+          debounceCancelSignalRef.current = undefined;
           runResolve(nextUrl.trim());
         }, 300);
         return;
@@ -140,12 +151,35 @@ export function UrlBar({
     if (debounceRef.current) {
       clearTimeout(debounceRef.current);
       debounceRef.current = null;
+      debounceCancelSignalRef.current = undefined;
     }
     gateRef.current = EMPTY_RESOLVE_GATE;
     pendingRef.current = null;
     attemptRef.current += 1;
     resultShownRef.current = false;
   }, [resetSignal]);
+
+  useLayoutEffect(() => {
+    if (
+      cancelPendingSignal === undefined ||
+      lastCancelRef.current === cancelPendingSignal
+    ) {
+      return;
+    }
+    lastCancelRef.current = cancelPendingSignal;
+    if (
+      debounceRef.current &&
+      shouldCancelPendingDebounce(
+        debounceCancelSignalRef.current,
+        cancelPendingSignal,
+      )
+    ) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+      debounceCancelSignalRef.current = undefined;
+      gateRef.current = gateInputChange(gateRef.current, urlRef.current).gate;
+    }
+  }, [cancelPendingSignal]);
 
   useEffect(() => {
     if (focusToken === undefined || lastFocusRef.current === focusToken) {

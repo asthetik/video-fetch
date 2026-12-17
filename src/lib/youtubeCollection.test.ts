@@ -80,6 +80,7 @@ test("frontend and backend batch caps stay in sync at 500", () => {
   );
   const selection = readFileSync(join(SRC, "lib", "youtubeSelection.ts"), "utf8");
   assert.match(commands, /const MAX_YOUTUBE_BATCH_ITEMS: usize = 500;/);
+  assert.match(commands, /const MAX_BILIBILI_BATCH_ITEMS: usize = 500;/);
   assert.match(selection, /MAX_YOUTUBE_BATCH_SELECTION = 500;/);
 });
 
@@ -88,6 +89,10 @@ test("API bindings expose the new commands and YouTube placeholder mentions list
   assert.match(
     api,
     /invoke<YoutubeBatchEnqueueResult>\("youtube_enqueue_batch", \{ args \}\)/,
+  );
+  assert.match(
+    api,
+    /invoke<BatchEnqueueResult>\("bilibili_enqueue_batch", \{ args \}\)/,
   );
   assert.match(sources, /粘贴 YouTube 视频、播放列表或频道链接/);
 });

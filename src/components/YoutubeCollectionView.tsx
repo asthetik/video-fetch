@@ -9,6 +9,7 @@ import {
 } from "../lib/youtubeSelection";
 import type { YoutubeVideoItem } from "../types";
 import { BatchFormatDialog } from "./BatchFormatDialog";
+import { CoverThumb } from "./CoverThumb";
 
 interface YoutubeCollectionViewProps {
   url: string;
@@ -272,14 +273,7 @@ export function YoutubeCollectionView({
                 onChange={() => toggleSelect(item)}
                 onClick={(e) => e.stopPropagation()}
               />
-              {item.cover && (
-                <img
-                  className="space-thumb"
-                  src={item.cover}
-                  alt=""
-                  loading="lazy"
-                />
-              )}
+              <CoverThumb src={item.cover} />
               <div className="space-row-main">
                 <p className="space-title">{item.title}</p>
                 <p className="space-meta">
