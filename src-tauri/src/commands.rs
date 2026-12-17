@@ -1225,13 +1225,6 @@ fn record_batch_outcome(
 
 /// Fixed tier set offered by the batch dialog (spec §4.4). Anything else is
 /// rejected instead of flowing an arbitrary selector string into yt-dlp -f.
-const BATCH_FORMAT_TIERS: &[&str] = &[
-    "bestvideo+bestaudio/best",
-    "vh1080",
-    "vh720",
-    "vh480",
-    "bestaudio",
-];
 const MAX_YOUTUBE_BATCH_ITEMS: usize = 500;
 
 /// Pure batch-argument guards, extracted for testability: known tier, non-empty
@@ -1241,7 +1234,7 @@ fn validate_space_batch_args(
     format_id: &str,
     audio_format: Option<&str>,
 ) -> AppResult<()> {
-    if crate::ytdlp::youtube_batch_format_selector(format_id).is_none() {
+    if !crate::ytdlp::BATCH_FORMAT_TIERS.contains(&format_id) {
         return Err(AppError::Message(format!("不支持的批量档位: {format_id}")));
     }
     if items.is_empty() {
@@ -1391,7 +1384,7 @@ fn validate_youtube_batch_args(
     format_id: &str,
     audio_format: Option<&str>,
 ) -> AppResult<()> {
-    if !BATCH_FORMAT_TIERS.contains(&format_id) {
+    if crate::ytdlp::youtube_batch_format_selector(format_id).is_none() {
         return Err(AppError::Message(format!("不支持的批量档位: {format_id}")));
     }
     if items.is_empty() {

@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
 use crate::models::{YoutubeListPage, YoutubeVideoItem};
-use crate::ytdlp::{DownloadChildren, SAMPLE_TIMEOUT, WAIT_EXIT_GRACE, YtDlpConfig};
+use crate::ytdlp::{DownloadChildren, METADATA_TIMEOUT, WAIT_EXIT_GRACE, YtDlpConfig};
 
 pub const YOUTUBE_LIST_PAGE_SIZE: u32 = 50;
 /// Bound the page number so a malformed IPC payload cannot ask for an
@@ -179,7 +179,7 @@ pub async fn fetch_collection_via_ytdlp(
         children,
         "list:youtube",
         cmd,
-        SAMPLE_TIMEOUT,
+        METADATA_TIMEOUT,
         WAIT_EXIT_GRACE,
     )
     .await?;
@@ -339,6 +339,13 @@ mod tests {
         let page = parse_flat_playlist(&second, 51, 100).unwrap();
         assert_eq!(page.total, Some(120));
         assert!(page.has_more, "120 > 100 means another page exists");
+
+        let exact_end = serde_json::json!({"playlist_count": 50, "entries": []});
+        let page = parse_flat_playlist(&exact_end, 1, 50).unwrap();
+        assert!(
+            !page.has_more,
+            "end == playlist_count must not advertise a next page"
+        );
 
         let last = serde_json::json!({"playlist_count": 9999, "entries": []});
         let page = parse_flat_playlist(&last, 4951, 5000).unwrap();

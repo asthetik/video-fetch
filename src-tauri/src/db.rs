@@ -1637,6 +1637,53 @@ mod tests {
             JobConflict::None,
             "container still distinguishes audio conflicts"
         );
+
+        // Reverse direction: a stored generic batch selector must also match
+        // a later single-video exact-id request at the same quality.
+        let mut batch_video = sample_job_for_db("yt-batch-video");
+        batch_video.video_id = "ABCDEFGHIJL".into();
+        batch_video.platform = "youtube".into();
+        batch_video.format_id = vh1080.into();
+        batch_video.status = JobStatus::Done;
+        batch_video.output_path = Some("virtual/batch.mp4".into());
+        db.insert_job(&batch_video).unwrap();
+        assert_eq!(
+            db.find_job_conflict(
+                "youtube",
+                "ABCDEFGHIJL",
+                1,
+                "299+bestaudio[ext=m4a]/299+bestaudio/bestvideo[height<=1080]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]",
+                None,
+            )
+            .unwrap(),
+            JobConflict::Done,
+            "a stored batch 1080p row must match a single 1080p request"
+        );
+        assert_eq!(
+            db.find_job_conflict(
+                "youtube",
+                "ABCDEFGHIJL",
+                1,
+                "137+bestaudio[ext=m4a]/137+bestaudio/bestvideo[height<=720]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]",
+                None,
+            )
+            .unwrap(),
+            JobConflict::None
+        );
+        let mut batch_audio = sample_job_for_db("yt-batch-audio");
+        batch_audio.video_id = "ABCDEFGHIJM".into();
+        batch_audio.platform = "youtube".into();
+        batch_audio.format_id = "bestaudio".into();
+        batch_audio.audio_format = Some("m4a".into());
+        batch_audio.status = JobStatus::Done;
+        batch_audio.output_path = Some("virtual/batch.m4a".into());
+        db.insert_job(&batch_audio).unwrap();
+        assert_eq!(
+            db.find_job_conflict("youtube", "ABCDEFGHIJM", 1, "251", Some("m4a"))
+                .unwrap(),
+            JobConflict::Done,
+            "a stored bestaudio m4a row must match a single exact m4a request"
+        );
     }
 
     #[test]

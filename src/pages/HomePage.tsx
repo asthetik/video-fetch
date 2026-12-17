@@ -169,6 +169,19 @@ export function HomePage({
           setLoading(false);
           return false;
         }
+        if (kind.kind === "invalid_youtube_link") {
+          setSpace(null);
+          setYoutubeCollection(null);
+          setMeta(null);
+          setResolveStatus((s) =>
+            reduceResolveStatus(s, {
+              type: "settled_page_error",
+              message: "不支持该 YouTube 链接，请粘贴有效的视频、播放列表或频道链接",
+            }),
+          );
+          setLoading(false);
+          return false;
+        }
         if (
           kind.kind === "youtube_playlist" ||
           kind.kind === "youtube_channel"

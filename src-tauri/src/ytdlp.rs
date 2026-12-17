@@ -904,6 +904,14 @@ pub fn dash_format_selector(format_id: &str) -> String {
     format!("{format_id}+bestaudio/bestvideo+bestaudio/best")
 }
 
+pub(crate) const BATCH_FORMAT_TIERS: &[&str] = &[
+    "bestvideo+bestaudio/best",
+    "vh1080",
+    "vh720",
+    "vh480",
+    "bestaudio",
+];
+
 fn youtube_batch_height_selector(height: u32) -> String {
     format!(
         "bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={height}]+bestaudio[ext=m4a]/bestvideo[height<={height}]+bestaudio/best[height<={height}]"
@@ -914,6 +922,9 @@ fn youtube_batch_height_selector(height: u32) -> String {
 /// The frontend only sends the tier id; arbitrary selector strings never cross
 /// IPC. Returns None for a tier the batch contract does not allow.
 pub(crate) fn youtube_batch_format_selector(tier: &str) -> Option<String> {
+    if !BATCH_FORMAT_TIERS.contains(&tier) {
+        return None;
+    }
     match tier {
         "bestvideo+bestaudio/best" => {
             Some("bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best".to_string())
@@ -1318,7 +1329,7 @@ pub(crate) fn explain_youtube_failure(message: &str) -> Option<String> {
         "age-restricted",
         "age restricted",
     ]) {
-        return Some("该视频有年龄限制，当前版本暂不支持需要登录的视频".into());
+        return Some("该内容有年龄限制，当前版本暂不支持需要登录的内容".into());
     }
     if has(&[
         "sign in to confirm you're not a bot",

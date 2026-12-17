@@ -148,6 +148,7 @@ pub enum UrlKind {
     InvalidSpace,
     YoutubePlaylist { list_id: String },
     YoutubeChannel { channel: String, tab: String },
+    InvalidYoutubeLink,
     Unknown,
 }
 
@@ -316,6 +317,10 @@ mod url_kind_tests {
                 "channel": "@somechannel",
                 "tab": "videos"
             })
+        );
+        assert_eq!(
+            serde_json::to_value(UrlKind::InvalidYoutubeLink).unwrap()["kind"],
+            "invalid_youtube_link"
         );
     }
 }
@@ -518,6 +523,7 @@ mod wire_contract_tests {
                 tab: "videos".into(),
             })
             .unwrap(),
+            serde_json::to_value(UrlKind::InvalidYoutubeLink).unwrap(),
             serde_json::to_value(UrlKind::Unknown).unwrap(),
         ];
         let fixture_kinds = contract()["UrlKind"]

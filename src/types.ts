@@ -143,6 +143,7 @@ export type UrlKind =
       channel: string;
       tab: "videos" | "shorts" | "streams";
     }
+  | { kind: "invalid_youtube_link" }
   | { kind: "unknown" };
 
 export interface SpaceVideoItem {

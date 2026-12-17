@@ -2,6 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toErrorMessage } from "../lib/asyncAction";
 import { formatDuration } from "../lib/spaceFormat";
 import { api } from "../lib/tauri";
+import {
+  SELECTION_LIMIT_MESSAGE,
+  toggleCollectionSelection,
+  toggleVisibleCollectionSelection,
+} from "../lib/youtubeSelection";
 import type { YoutubeVideoItem } from "../types";
 import { BatchFormatDialog } from "./BatchFormatDialog";
 
@@ -29,6 +34,7 @@ export function YoutubeCollectionView({
   );
   const [dialogOpen, setDialogOpen] = useState(false);
   const [enqueueError, setEnqueueError] = useState<string | null>(null);
+  const [selectionNotice, setSelectionNotice] = useState<string | null>(null);
   const [summary, setSummary] = useState<string | null>(null);
   const [failedItems, setFailedItems] = useState<
     { video_id: string; error: string }[]
@@ -42,6 +48,8 @@ export function YoutubeCollectionView({
   });
   const selectAllRef = useRef<HTMLInputElement>(null);
   const summaryRef = useRef<HTMLParagraphElement>(null);
+  const enqueueErrorRef = useRef<HTMLParagraphElement>(null);
+  const selectionNoticeRef = useRef<HTMLParagraphElement>(null);
 
   const loadPage = useCallback(
     async (page: number, append: boolean) => {
@@ -96,6 +104,7 @@ export function YoutubeCollectionView({
     setHasMore(false);
     setError(null);
     setEnqueueError(null);
+    setSelectionNotice(null);
     setSelected(new Map());
     setSummary(null);
     setFailedItems([]);
@@ -116,37 +125,22 @@ export function YoutubeCollectionView({
   }, [active]);
 
   function toggleSelect(item: YoutubeVideoItem) {
-    setSelected((prev) => {
-      const next = new Map(prev);
-      if (next.has(item.video_id)) {
-        next.delete(item.video_id);
-      } else {
-        next.set(item.video_id, item);
-      }
-      return next;
-    });
+    const result = toggleCollectionSelection(selected, item);
+    setSelected(result.selected);
+    setSelectionNotice(result.limited ? SELECTION_LIMIT_MESSAGE : null);
   }
 
   function toggleSelectVisible() {
-    setSelected((prev) => {
-      const next = new Map(prev);
-      const allSelected =
-        items.length > 0 && items.every((item) => next.has(item.video_id));
-      for (const item of items) {
-        if (allSelected) {
-          next.delete(item.video_id);
-        } else {
-          next.set(item.video_id, item);
-        }
-      }
-      return next;
-    });
+    const result = toggleVisibleCollectionSelection(selected, items);
+    setSelected(result.selected);
+    setSelectionNotice(result.limited ? SELECTION_LIMIT_MESSAGE : null);
   }
 
   async function handleBatchSubmit(formatId: string, audioFormat: string | null) {
     setDialogOpen(false);
     setSummary(null);
     setEnqueueError(null);
+    setSelectionNotice(null);
     setFailedItems([]);
     try {
       const result = await api.youtubeEnqueueBatch({
@@ -182,6 +176,12 @@ export function YoutubeCollectionView({
       summaryRef.current?.scrollIntoView({ block: "nearest" });
     }
   }, [summary]);
+
+  useEffect(() => {
+    (enqueueErrorRef.current ?? selectionNoticeRef.current)?.scrollIntoView({
+      block: "nearest",
+    });
+  }, [enqueueError, selectionNotice]);
 
   useEffect(() => {
     if (selectAllRef.current) {
@@ -307,7 +307,10 @@ export function YoutubeCollectionView({
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => setSelected(new Map())}
+                onClick={() => {
+                  setSelected(new Map());
+                  setSelectionNotice(null);
+                }}
               >
                 清空选择
               </button>
@@ -324,8 +327,13 @@ export function YoutubeCollectionView({
         </>
       )}
 
+      {selectionNotice && (
+        <p className="url-hint error" role="alert" ref={selectionNoticeRef}>
+          {selectionNotice}
+        </p>
+      )}
       {enqueueError && (
-        <p className="url-hint error" role="alert">
+        <p className="url-hint error" role="alert" ref={enqueueErrorRef}>
           {enqueueError}
         </p>
       )}

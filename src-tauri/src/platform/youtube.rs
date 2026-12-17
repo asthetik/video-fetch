@@ -351,10 +351,12 @@ impl VideoPlatform for YoutubePlatform {
     fn classify_url(&self, url: &str) -> UrlKind {
         if extract_video_id(url).is_some() {
             UrlKind::Video
+        } else if !is_youtube_host(url) {
+            UrlKind::Unknown
         } else if let Ok(collection) = canonicalize_collection_url(url) {
             collection.url_kind()
         } else {
-            UrlKind::Unknown
+            UrlKind::InvalidYoutubeLink
         }
     }
 
@@ -552,6 +554,18 @@ mod tests {
                 channel: "@somechannel".into(),
                 tab: "videos".into()
             }
+        );
+        assert_eq!(
+            YoutubePlatform::new().classify_url("https://www.youtube.com/results?search_query=x"),
+            UrlKind::InvalidYoutubeLink
+        );
+        assert_eq!(
+            YoutubePlatform::new().classify_url("https://www.youtube.com/playlist?list="),
+            UrlKind::InvalidYoutubeLink
+        );
+        assert_eq!(
+            YoutubePlatform::new().classify_url("https://example.com/x"),
+            UrlKind::Unknown
         );
     }
 

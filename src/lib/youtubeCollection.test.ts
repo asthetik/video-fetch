@@ -19,6 +19,7 @@ const sources = readFileSync(join(SRC, "lib", "sources.ts"), "utf8");
 test("HomePage routes YouTube playlist/channel kinds into the collection view", () => {
   assert.match(home, /kind\.kind === "youtube_playlist"/);
   assert.match(home, /kind\.kind === "youtube_channel"/);
+  assert.match(home, /kind\.kind === "invalid_youtube_link"/);
   assert.match(home, /<YoutubeCollectionView/);
   assert.match(home, /url: nextUrl\.trim\(\)/);
   assert.match(home, /key=\{\`\$\{youtubeCollection\.kind\}:\$\{youtubeCollection\.url\}\`\}/);
@@ -47,9 +48,15 @@ test("collection view loads and enqueues through the backend APIs", () => {
   assert.match(view, /role="status"/);
   assert.match(view, /role="alert"/);
   assert.match(view, /if \(inFlightRef\.current\) return;/);
+  assert.match(view, /failedReqRef\.current = \{ page, append \};/);
+  assert.match(view, /loadPage\(failed\.page, failed\.append\)/);
+  assert.match(view, /scrollIntoView/);
   assert.match(view, /open=\{dialogOpen && active\}/);
   assert.match(view, /allowFlac=\{false\}/);
   assert.match(view, /data-action="youtube-batch-download"/);
+  assert.match(view, /toggleCollectionSelection\(selected, item\)/);
+  assert.match(view, /toggleVisibleCollectionSelection\(selected, items\)/);
+  assert.match(view, /setSelectionNotice\(result\.limited \? SELECTION_LIMIT_MESSAGE : null\)/);
 });
 
 test("YouTube collection batch dialog hides FLAC and keeps Bilibili default", () => {
