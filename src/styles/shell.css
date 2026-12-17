@@ -647,7 +647,7 @@ html.is-macos.is-fullscreen .app > .main {
 }
 
 .workspace-row {
-  padding: 0 76px 0 8px;
+  padding: 0 0 0 8px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -655,12 +655,14 @@ html.is-macos.is-fullscreen .app > .main {
 
 .workspace-spacer {
   flex: 1;
+  min-width: 0;
 }
 
 .bilibili-entry-row {
   display: inline-flex;
   gap: 2px;
   align-items: center;
+  flex: none;
 }
 
 .bilibili-entry-btn {
@@ -675,6 +677,10 @@ html.is-macos.is-fullscreen .app > .main {
   color: var(--ink-2);
   font-size: 12.5px;
   line-height: 18px;
+  /* The entry labels are two CJK words: without these they shrink to one
+     glyph per line in a narrow window. */
+  white-space: nowrap;
+  flex: none;
   cursor: pointer;
   transition: background-color var(--micro-ms) var(--ease),
     color var(--micro-ms) var(--ease);

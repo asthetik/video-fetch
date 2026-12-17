@@ -7,6 +7,7 @@ import { api } from "../lib/tauri";
 import { useBilibiliSelection } from "../hooks/useBilibiliSelection";
 import type { SpacePage, SpaceVideoItem } from "../types";
 import { BatchFormatDialog } from "./BatchFormatDialog";
+import { CoverThumb } from "./CoverThumb";
 
 interface SpaceListViewProps {
   mid: number;
@@ -259,7 +260,7 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
                 onChange={() => toggleSelect(item)}
                 onClick={(e) => e.stopPropagation()}
               />
-              {item.cover && <img className="space-thumb" src={item.cover} alt="" loading="lazy" />}
+              <CoverThumb src={item.cover} />
               <div className="space-row-main">
                 <p className="space-title">{item.title}</p>
                 <p className="space-meta">

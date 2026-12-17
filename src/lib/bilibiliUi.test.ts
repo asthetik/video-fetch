@@ -10,6 +10,15 @@ const collections = readFileSync(
   "utf8",
 );
 const space = readFileSync(join(SRC, "components", "SpaceListView.tsx"), "utf8");
+const youtube = readFileSync(
+  join(SRC, "components", "YoutubeCollectionView.tsx"),
+  "utf8",
+);
+const videoCard = readFileSync(join(SRC, "components", "VideoCard.tsx"), "utf8");
+const coverThumb = readFileSync(
+  join(SRC, "components", "CoverThumb.tsx"),
+  "utf8",
+);
 const api = readFileSync(join(SRC, "lib", "tauri.ts"), "utf8");
 const authUi = readFileSync(join(SRC, "lib", "authUi.ts"), "utf8");
 const pagesCss = readFileSync(join(SRC, "styles", "pages.css"), "utf8");
@@ -243,23 +252,28 @@ test("D workbench guards pagination, filters, errors, selection, and enqueue", (
   );
 });
 
-test("D workbench size and page layout keep the shared queue visible", () => {
-  assert.match(
+test("D workbench grows with the page: one scroll region, sticky rail and batch bar", () => {
+  // No fixed height and no inner scroller: the workbench grows with the list
+  // so 「加载更多」 and the last rows are reachable by scrolling the page.
+  assert.doesNotMatch(
     pagesCss,
-    /\.bilibili-workbench\s*\{[^}]*height: clamp\(360px, calc\(100vh - 340px\), 540px\);/,
+    /\.bilibili-workbench\s*\{[^}]*height: clamp\(/,
+  );
+  assert.doesNotMatch(
+    pagesCss,
+    /\.bili-wb-scroll\s*\{[^}]*overflow-y: auto;/,
   );
   assert.match(
     pagesCss,
-    /\.bili-wb-rail\s*\{[^}]*overflow-y: auto;/,
+    /\.bili-wb-rail\s*\{[^}]*position: sticky;[^}]*overflow-y: auto;/,
   );
+  assert.match(pagesCss, /\.bili-rail-item\s*\{[^}]*flex: none;/);
+  // The primary action stays reachable from anywhere in a 300-item list.
   assert.match(
     pagesCss,
-    /\.bili-rail-item\s*\{[^}]*flex: none;/,
+    /\.bili-batch-bar\s*\{[^}]*position: sticky;[^}]*bottom: 0;/,
   );
-  assert.match(
-    pagesCss,
-    /\.bili-wb-scroll\s*\{[^}]*min-height: 0;[^}]*overflow-y: auto;/,
-  );
+  assert.match(collections, /className="bili-batch-spacer"/);
   assert.match(
     pagesCss,
     /\.bilibili-workbench \.space-meta\s*\{[^}]*flex-wrap: wrap;/,
@@ -269,6 +283,16 @@ test("D workbench size and page layout keep the shared queue visible", () => {
     /\.bilibili-workbench \.space-row \.space-thumb\s*\{\s*width: 72px;/,
   );
   assert.doesNotMatch(pagesCss, /\n  \.space-row \.space-thumb \{/);
+});
+
+test("cover thumbnails send no Referer: the B 站 CDN 403s every other Referer", () => {
+  assert.match(coverThumb, /referrerPolicy="no-referrer"/);
+  assert.match(coverThumb, /cover-thumb-fallback/);
+  assert.match(collections, /<CoverThumb src=\{item\.cover\} \/>/);
+  assert.match(space, /<CoverThumb src=\{item\.cover\} \/>/);
+  assert.match(youtube, /<CoverThumb src=\{item\.cover\} \/>/);
+  assert.match(videoCard, /<CoverThumb src=\{meta\.thumbnail\} variant="card" \/>/);
+  assert.match(pagesCss, /\.cover-thumb-fallback\s*\{/);
 });
 
 test("SpaceListView shares the capped selection hook and renamed batch command", () => {

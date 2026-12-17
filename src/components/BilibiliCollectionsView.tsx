@@ -12,6 +12,7 @@ import { formatDate, formatDuration, formatPlayCount } from "../lib/spaceFormat"
 import { api } from "../lib/tauri";
 import type { CollectionVideoItem, FavoriteFolder } from "../types";
 import { BatchFormatDialog } from "./BatchFormatDialog";
+import { CoverThumb } from "./CoverThumb";
 
 export type CollectionViewKind = "favorites" | "watchlater";
 
@@ -680,14 +681,7 @@ export function BilibiliCollectionsView({
                     onChange={() => toggleSelect(item)}
                     onClick={(event) => event.stopPropagation()}
                   />
-                  {item.cover && (
-                    <img
-                      className="space-thumb"
-                      src={item.cover}
-                      alt=""
-                      loading="lazy"
-                    />
-                  )}
+                  <CoverThumb src={item.cover} />
                   <div className="space-row-main">
                     <p className="space-title">{item.title}</p>
                     <p className="space-meta">
@@ -754,28 +748,31 @@ export function BilibiliCollectionsView({
         </div>
 
         {selected.size > 0 && (
-          <div className="bili-batch-bar">
-            <span>
-              已选 <b>{selected.size}</b> 项
-            </span>
-            <div className="space-batch-actions">
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={clearSelection}
-              >
-                清空选择
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                data-action="collections-batch-download"
-                onClick={() => setDialogOpen(true)}
-              >
-                下载已选
-              </button>
+          <>
+            <div className="bili-batch-spacer" />
+            <div className="bili-batch-bar">
+              <span>
+                已选 <b>{selected.size}</b> 项
+              </span>
+              <div className="space-batch-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={clearSelection}
+                >
+                  清空选择
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  data-action="collections-batch-download"
+                  onClick={() => setDialogOpen(true)}
+                >
+                  下载已选
+                </button>
+              </div>
             </div>
-          </div>
+          </>
         )}
       </div>
 

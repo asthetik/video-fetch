@@ -1720,11 +1720,17 @@
   gap: 12px;
   align-items: center;
   margin: 0;
+  /* In a narrow window the search field drops under the sort control
+     instead of pushing the toolbar past the column edge. */
+  flex-wrap: wrap;
+  min-width: 0;
 }
 
 .space-search-wrap {
   position: relative;
-  flex: 1;
+  /* 180px is the narrowest usable search field: below it the wrapper drops
+     onto its own row instead of squeezing the field to a stub. */
+  flex: 1 1 180px;
   min-width: 0;
   display: flex;
 }
@@ -1740,6 +1746,7 @@
 
 .space-search {
   flex: 1;
+  min-width: 0;
   height: 34px;
   padding: 0 10px 0 30px;
   border: none;
@@ -1821,6 +1828,23 @@
   flex-shrink: 0;
 }
 
+/* Fallback tile for a cover that is missing or refused by the CDN: the box
+   keeps the row's 16:9 slot, so titles stay aligned across rows. The dark
+   scrim carries the glyph: the pale empty tokens are a light tint in the
+   light theme, where a bare white glyph would sit at ~1.4:1. */
+.cover-thumb-fallback {
+  display: inline-grid;
+  place-items: center;
+  background:
+    linear-gradient(rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0.45)),
+    linear-gradient(
+      135deg,
+      var(--thumb-empty-from) 0%,
+      var(--thumb-empty-to) 100%
+    );
+  color: #ffffff;
+}
+
 .space-row-main {
   min-width: 0;
   flex: 1;
@@ -1897,22 +1921,32 @@
 }
 
 
-/* Bilibili collections workbench (D): persistent folder rail + video pane. */
+/* Bilibili collections workbench: a folder rail beside a list card.
+   Both columns grow with the page — one scroll region, like the space and
+   YouTube list blocks — and the rail follows the scroll, so switching
+   folders never needs a scroll back up. */
 .bilibili-workbench {
   display: flex;
-  height: clamp(360px, calc(100vh - 340px), 540px);
+  align-items: flex-start;
+  gap: 12px;
   margin-top: 8px;
-  background: var(--surface);
-  border-radius: var(--r-panel);
-  box-shadow: var(--elev-panel);
-  overflow: hidden;
+  /* Never wider than the column it lives in: the window can be as narrow as
+     720px, and a two-column workbench must not push the page sideways. */
+  min-width: 0;
+  max-width: 100%;
 }
 
 .bili-wb-rail {
   width: 212px;
   flex: none;
+  /* The folder list is a bounded master list: it stays visible while the
+     video list scrolls, and scrolls on its own when the folders overflow. */
+  position: sticky;
+  top: 0;
+  max-height: calc(100vh - 64px);
   background: var(--surface-3);
-  border-right: 0.5px solid var(--border-l2);
+  border: 0.5px solid var(--border-l2);
+  border-radius: var(--r-lg);
   padding: 12px 9px;
   display: flex;
   flex-direction: column;
@@ -1969,6 +2003,9 @@
 }
 
 .bili-rail-tile {
+  /* Scrim keeps the white initial above 4.5:1 on the lighter tints: the rose
+     and violet gradients land at 3.6:1 / 4.4:1 on their own. */
+  --tile-scrim: linear-gradient(rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.18));
   color: #fff;
   font-size: 11px;
   font-weight: 650;
@@ -1976,27 +2013,33 @@
 }
 
 .bili-rail-tile.tint-0 {
-  background: linear-gradient(140deg, #6d8fe8, #5676cf);
+  background: var(--tile-scrim),
+    linear-gradient(140deg, #6d8fe8, #5676cf);
 }
 
 .bili-rail-tile.tint-1 {
-  background: linear-gradient(140deg, #d98299, #c66a83);
+  background: var(--tile-scrim),
+    linear-gradient(140deg, #d98299, #c66a83);
 }
 
 .bili-rail-tile.tint-2 {
-  background: linear-gradient(140deg, #b88743, #9a6d2c);
+  background: var(--tile-scrim),
+    linear-gradient(140deg, #b88743, #9a6d2c);
 }
 
 .bili-rail-tile.tint-3 {
-  background: linear-gradient(140deg, #5fa68e, #4a8c76);
+  background: var(--tile-scrim),
+    linear-gradient(140deg, #5fa68e, #4a8c76);
 }
 
 .bili-rail-tile.tint-4 {
-  background: linear-gradient(140deg, #8f86d8, #766dc2);
+  background: var(--tile-scrim),
+    linear-gradient(140deg, #8f86d8, #766dc2);
 }
 
 .bili-rail-tile.tint-5 {
-  background: linear-gradient(140deg, #6f95aa, #587e94);
+  background: var(--tile-scrim),
+    linear-gradient(140deg, #6f95aa, #587e94);
 }
 
 .bili-rail-text {
@@ -2007,9 +2050,9 @@
 }
 
 .bili-rail-text strong {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
-  line-height: 17px;
+  line-height: 18px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2019,15 +2062,16 @@
   font-weight: 600;
 }
 
+/* 12px on --ink-2 keeps the count line at 5.3:1 in the light theme; the
+   previous 10.5px on --ink-3 sat at 3.5:1 there, below the AA floor. */
 .bili-rail-text small {
-  font-size: 10.5px;
-  line-height: 14px;
-  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-2);
 }
 
 .bili-rail-item.active .bili-rail-text small {
   color: var(--blue-ink);
-  opacity: 0.76;
 }
 
 .bili-rail-lock {
@@ -2046,9 +2090,9 @@
 
 .bili-rail-label {
   padding: 10px 8px 4px;
-  font-size: 10.5px;
-  line-height: 15px;
-  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-2);
   letter-spacing: 0.03em;
 }
 
@@ -2069,6 +2113,9 @@
   display: flex;
   flex-direction: column;
   padding: 16px 18px 14px;
+  background: var(--surface);
+  border-radius: var(--r-panel);
+  box-shadow: var(--elev-panel);
 }
 
 .bili-wb-head {
@@ -2108,10 +2155,8 @@
 }
 
 .bili-wb-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding-right: 2px;
+  /* The list grows with the page: the page itself is the only scroller, so
+     「加载更多」 and the last rows are reachable without an inner scroll. */
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2147,7 +2192,7 @@
   border-radius: 999px;
   background: var(--warn-soft);
   color: var(--warn-ink);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 550;
   line-height: 1;
 }
@@ -2156,16 +2201,26 @@
   flex: none;
 }
 
+/* Height matches .bili-batch-bar so the last rows clear the sticky bar. */
+.bili-batch-spacer {
+  height: 57px;
+}
+
 .bili-batch-bar {
+  /* Sticks to the viewport bottom while the list scrolls: the primary
+     action stays reachable from anywhere in a 300-item collection. */
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
   flex: none;
   margin-top: 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 10px 8px 14px;
-  border: 0.5px solid var(--border-l3);
-  border-radius: var(--r-md);
+  padding: 10px 14px;
+  border: 0;
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
   background: var(--surface);
   box-shadow: var(--sticky-shadow);
   font-size: 12.5px;
