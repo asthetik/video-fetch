@@ -5,7 +5,7 @@ import {
   toLoadState,
   type LoadState,
 } from "../lib/asyncAction";
-import { canUseBilibiliAuth, hasUsableCookies } from "../lib/authUi";
+import { canUseBilibiliAuth } from "../lib/authUi";
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import {
@@ -260,6 +260,26 @@ export function HomePage({
     [runtime],
   );
 
+  const applyAuthUpdate = useCallback(
+    (next: LoadState<AuthStatusType>) => {
+      const prevUsable = canUseBilibiliAuth(authRef.current);
+      const nextUsable = canUseBilibiliAuth(next);
+      setAuthState(next);
+      authRef.current = next;
+      if (!nextUsable) {
+        setBilibiliView(null);
+      }
+      if (
+        prevUsable !== nextUsable &&
+        metaRef.current &&
+        urlRef.current.trim()
+      ) {
+        void handleResolve(urlRef.current.trim(), false, false);
+      }
+    },
+    [handleResolve],
+  );
+
   /**
    * Retire an in-flight resolve whose input is gone. The request-id bump makes
    * every pending response and event inert; the spinner is settled here
@@ -303,23 +323,22 @@ export function HomePage({
   }, []);
 
   const handleAuthInvalid = useCallback(() => {
-    // The server rejected the session (-101): hide entries immediately, then
-    // reconcile with the persisted auth read so stale local state cannot keep
-    // the UI and backend disagreeing.
-    const expired: LoadState<AuthStatusType> = {
-      status: "ready",
-      data: "possibly_expired",
-    };
-    setBilibiliView(null);
-    setAuthState(expired);
-    authRef.current = expired;
+    // A -101 from the server is reconciled against the persisted auth read
+    // before mutating UI state, so a stale rejection from an old session cannot
+    // hide entries or close a workbench opened under a newer session.
     const generation = ++authRefreshRef.current;
     void toLoadState(() => api.getAuthStatus()).then((next) => {
       if (authRefreshRef.current !== generation) return;
-      setAuthState(next);
-      authRef.current = next;
+      applyAuthUpdate(next);
     });
-  }, []);
+  }, [applyAuthUpdate]);
+
+  const handleChipStatusChange = useCallback(
+    (status: AuthStatusType) => {
+      applyAuthUpdate({ status: "ready", data: status });
+    },
+    [applyAuthUpdate],
+  );
 
   useEffect(() => {
     if (!authUsable) {
@@ -489,27 +508,13 @@ export function HomePage({
     if (runtime.hasAuth) {
       void listen<AuthStatusType>("auth://status", (event) => {
         const next = event.payload;
-        const prev = authRef.current;
-        const prevUsable = canUseBilibiliAuth(prev);
         if (next === "possibly_expired") {
           // A possibly_expired event can race with a newer login/logout;
           // reconcile with the backend's persisted auth state before applying.
           const generation = ++authRefreshRef.current;
           void toLoadState(() => api.getAuthStatus()).then((fresh) => {
             if (authRefreshRef.current !== generation) return;
-            const nextUsable = canUseBilibiliAuth(fresh);
-            setAuthState(fresh);
-            authRef.current = fresh;
-            if (!nextUsable) {
-              setBilibiliView(null);
-            }
-            if (
-              prevUsable !== nextUsable &&
-              metaRef.current &&
-              urlRef.current.trim()
-            ) {
-              void handleResolve(urlRef.current.trim(), false, false);
-            }
+            applyAuthUpdate(fresh);
           });
           return;
         }
@@ -518,27 +523,14 @@ export function HomePage({
           status: "ready",
           data: next,
         };
-        setAuthState(nextState);
-        authRef.current = nextState;
-        if (!hasUsableCookies(next)) {
-          setBilibiliView(null);
-        }
-        // Resolve cache is keyed by cookie scope (logged_in vs guest); re-resolve when usability flips.
-        if (
-          prevUsable !== hasUsableCookies(next) &&
-          metaRef.current &&
-          urlRef.current.trim()
-        ) {
-          // Prefer new-scope cache; do not clear card while loading.
-          void handleResolve(urlRef.current.trim(), false, false);
-        }
+        applyAuthUpdate(nextState);
       }).then(listeners.track);
     }
 
     return () => {
       listeners.dispose();
     };
-  }, [handleResolve, runtime.hasAuth]);
+  }, [applyAuthUpdate, runtime.hasAuth]);
 
   function handleEnqueued(count: number) {
     onQueueRefresh();
@@ -558,7 +550,9 @@ export function HomePage({
 
   return (
     <>
-      {runtime.hasAuth && <AuthChip />}
+      {runtime.hasAuth && (
+        <AuthChip onStatusChange={handleChipStatusChange} />
+      )}
       <div className="hero-group">
           <div className="workspace-row">
             <button
@@ -616,6 +610,7 @@ export function HomePage({
           onResolve={(next) => handleResolve(next)}
           onDiscard={discardResolve}
           cancelPendingSignal={pendingResolveCancelSignal}
+          collectionsOpen={collectionsOpen}
           resetSignal={newDownloadSignal}
           focusToken={focusToken}
           placeholder={sourceConfig.placeholder}
@@ -680,7 +675,7 @@ export function HomePage({
               <VideoCard
                 runtime={runtime}
                 meta={meta}
-                active={active && !collectionsOpen}
+                active={active}
                 refreshing={loading}
                 formatsLoading={resolveStatus.formatsLoading}
                 formatsError={resolveStatus.formatsError}

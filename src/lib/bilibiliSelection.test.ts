@@ -38,9 +38,18 @@ test("Bilibili select-all-visible clips at the limit and deselect-all clears", (
   const result = toggleVisibleBilibiliSelection(new Map(), items);
   assert.equal(result.limited, true);
   assert.equal(result.selected.size, MAX_BILIBILI_BATCH_SELECTION);
-  const deselect = toggleVisibleBilibiliSelection(result.selected, items);
+
+  // At the cap the select-all click is a limited no-op, not a hidden clear.
+  const cappedAgain = toggleVisibleBilibiliSelection(result.selected, items);
+  assert.equal(cappedAgain.limited, true);
+  assert.equal(cappedAgain.selected.size, MAX_BILIBILI_BATCH_SELECTION);
+
+  // When every visible row is selected, the checkbox is a real toggle-off.
+  const visible = items.slice(0, MAX_BILIBILI_BATCH_SELECTION);
+  const deselect = toggleVisibleBilibiliSelection(result.selected, visible);
   assert.equal(deselect.limited, false);
   assert.equal(deselect.selected.size, 0);
+
   const reselect = toggleVisibleBilibiliSelection(deselect.selected, items);
   assert.equal(reselect.limited, true);
   assert.equal(reselect.selected.size, MAX_BILIBILI_BATCH_SELECTION);

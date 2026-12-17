@@ -621,7 +621,7 @@ pub async fn resolve_url(
     let (cookies, cookie_header) = if kind == platform::Platform::Bilibili {
         // Load cookies once: the same snapshot feeds the yt-dlp fallback file and the
         // playurl/nav Cookie header (avoids two cookie-file reads per resolve).
-        let stored_cookies = state.auth.cookies()?;
+        let stored_cookies = state.auth.usable_cookies()?;
         let cookies = state
             .auth
             .materialize_cookies_file_from(stored_cookies.as_deref())?;
@@ -881,7 +881,7 @@ pub async fn space_list_videos(
         .unwrap_or(crate::space::SpaceOrder::Pubdate);
     let keyword = keyword.unwrap_or_default();
 
-    let stored_cookies = state.auth.cookies()?;
+    let stored_cookies = state.auth.usable_cookies()?;
     let cookie_header = stored_cookies
         .as_deref()
         .map(cookies::cookie_header_for_bilibili)
@@ -981,7 +981,7 @@ pub async fn space_info(state: State<'_, AppState>, mid: u64) -> AppResult<model
         return Ok(models::SpaceInfo { name });
     }
 
-    let stored_cookies = state.auth.cookies()?;
+    let stored_cookies = state.auth.usable_cookies()?;
     let cookie_header = stored_cookies
         .as_deref()
         .map(cookies::cookie_header_for_bilibili)
@@ -1022,10 +1022,7 @@ pub async fn space_info(state: State<'_, AppState>, mid: u64) -> AppResult<model
 /// Read the Bilibili cookie header from the in-memory auth store only.
 /// Favorites/Watch Later reads must not materialize or refresh `cookies.txt`.
 fn bilibili_cookie_header(auth: &AuthManager) -> AppResult<String> {
-    if auth.auth_status() != AuthStatus::LoggedIn {
-        return Err(crate::bilibili_favorites::login_required_error());
-    }
-    let Some(stored) = auth.cookies()? else {
+    let Some(stored) = auth.usable_cookies()? else {
         return Err(crate::bilibili_favorites::login_required_error());
     };
     if !cookies::has_bilibili_sessdata(&stored) {
@@ -1522,6 +1519,16 @@ async fn bilibili_enqueue_batch_impl(
             result.failed.push(models::BatchEnqueueFailed {
                 bvid: item.bvid.clone(),
                 error: "无效的视频 ID".into(),
+            });
+            continue;
+        }
+        if effective_batch_uploader(&args, item).is_empty()
+            && settings.skip_existing
+            && settings.filename_template.contains("%(uploader")
+        {
+            result.failed.push(models::BatchEnqueueFailed {
+                bvid: item.bvid.clone(),
+                error: "缺少 UP 主信息，无法按当前命名模板预测文件名，请单独解析后下载".into(),
             });
             continue;
         }
@@ -4302,6 +4309,24 @@ mod space_batch_tests {
             assert_eq!(row.batch_id.as_deref(), Some(batch.as_str()));
             assert_eq!(row.platform, "bilibili");
         }
+    }
+
+    #[tokio::test]
+    async fn bilibili_enqueue_batch_rejects_missing_uploader_with_uploader_template() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        state.settings.lock().unwrap().filename_template =
+            "%(uploader)s/%(title)s [%(id)s].%(ext)s".into();
+        let args: BilibiliBatchArgs = serde_json::from_value(serde_json::json!({
+            "format_id": "vh1080",
+            "uploader": "",
+            "items": [{ "bvid": "BV1xx411c7mD", "title": "demo" }],
+        }))
+        .unwrap();
+        let result = bilibili_enqueue_batch_impl(&state, args).await.unwrap();
+        assert_eq!(result.enqueued, 0);
+        assert_eq!(result.failed.len(), 1);
+        assert!(result.failed[0].error.contains("UP 主信息"));
+        assert!(state.downloads.list().unwrap().is_empty());
     }
 
     #[tokio::test]

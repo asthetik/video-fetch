@@ -56,6 +56,9 @@ pub(crate) struct FavoriteQuery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NavContext {
     pub is_login: bool,
+    /// True only when the nav endpoint itself returned -101 (guest/session
+    /// rejected), as opposed to an anomalous code-0 payload with a bad shape.
+    pub auth_rejected: bool,
     pub mid: Option<u64>,
     pub uname: Option<String>,
     pub keys: Option<WbiKeys>,
@@ -306,6 +309,7 @@ pub(crate) fn parse_nav_response(v: &Value) -> AppResult<NavContext> {
     if code == -101 {
         return Ok(NavContext {
             is_login: false,
+            auth_rejected: true,
             mid: None,
             uname: None,
             keys,
@@ -336,6 +340,7 @@ pub(crate) fn parse_nav_response(v: &Value) -> AppResult<NavContext> {
         .map(str::to_string);
     Ok(NavContext {
         is_login,
+        auth_rejected: false,
         mid: if is_login { mid } else { None },
         uname: if is_login { uname } else { None },
         keys,
@@ -343,13 +348,15 @@ pub(crate) fn parse_nav_response(v: &Value) -> AppResult<NavContext> {
 }
 
 pub(crate) fn require_login(nav: NavContext) -> AppResult<LoggedInNav> {
+    let anomaly = || AppError::Message("B 站登录状态异常，请稍后重试".into());
     if !nav.is_login {
-        return Err(login_required_error());
+        return Err(if nav.auth_rejected {
+            login_required_error()
+        } else {
+            anomaly()
+        });
     }
-    let mid = nav
-        .mid
-        .filter(|mid| *mid > 0)
-        .ok_or_else(login_required_error)?;
+    let mid = nav.mid.filter(|mid| *mid > 0).ok_or_else(anomaly)?;
     // Keys may be absent from a partial/risk-control nav payload; the
     // favorites endpoints accept unsigned GETs (verified 2026-12-17), so keep
     // them optional and sign whenever keys are available.
@@ -418,6 +425,12 @@ fn html_tag_end(input: &str, start: usize) -> Option<usize> {
         i += 1;
     }
     let name_start = i;
+    if !bytes
+        .get(name_start)
+        .is_some_and(|byte| byte.is_ascii_alphabetic())
+    {
+        return None;
+    }
     while i < bytes.len() && i - name_start <= MAX_TAG_NAME_BYTES && is_tag_name_byte(bytes[i]) {
         i += 1;
     }
@@ -780,7 +793,7 @@ pub(crate) async fn fetch_favorite_folders_at(
         let url = format!("{}?{}", api_url(base_url, FAVORITES_FOLDERS_PATH), query);
         let response = get_text(client, &url, cookie_header, "favorites/folders").await?;
         let value = parse_response_value("favorites/folders", &response, false)?;
-        if !retried_with_fresh_keys && keys.is_none() && unsigned_request_rejected(&value) {
+        if !retried_with_fresh_keys && unsigned_request_rejected(&value) {
             retried_with_fresh_keys = true;
             if let Some(fresh) = fetch_fresh_wbi_keys(client, base_url, cookie_header).await {
                 keys = Some(fresh);
@@ -814,7 +827,7 @@ pub(crate) async fn fetch_favorite_videos_at(
         );
         let response = get_text(client, &url, cookie_header, "favorites/videos").await?;
         let value = parse_response_value("favorites/videos", &response, false)?;
-        if !retried_with_fresh_keys && keys.is_none() && unsigned_request_rejected(&value) {
+        if !retried_with_fresh_keys && unsigned_request_rejected(&value) {
             retried_with_fresh_keys = true;
             if let Some(fresh) = fetch_fresh_wbi_keys(client, base_url, cookie_header).await {
                 keys = Some(fresh);
@@ -1067,6 +1080,7 @@ mod tests {
     fn nav_guest_minus_101_keeps_keys_but_requires_login() {
         let guest = parse_nav_response(&nav_json(-101, false)).unwrap();
         assert!(!guest.is_login);
+        assert!(guest.auth_rejected);
         assert_eq!(guest.mid, None);
         assert_eq!(guest.keys, Some(keys()));
         let err = require_login(guest).unwrap_err().to_string();
@@ -1078,7 +1092,13 @@ mod tests {
         }))
         .unwrap();
         assert!(!logged_in_but_flag_false.is_login);
-        assert!(require_login(logged_in_but_flag_false).is_err());
+        assert!(!logged_in_but_flag_false.auth_rejected);
+        let anomaly = require_login(logged_in_but_flag_false).unwrap_err();
+        assert_eq!(anomaly.to_string(), "B 站登录状态异常，请稍后重试");
+        assert!(
+            !is_login_required_error(&anomaly),
+            "a malformed code-0 nav payload must not persist the expired marker"
+        );
 
         for mid in [json!(0), Value::Null] {
             let missing_mid = parse_nav_response(&json!({
@@ -1091,7 +1111,9 @@ mod tests {
                 "mid {mid} must not count as logged in"
             );
             assert_eq!(missing_mid.mid, None);
-            assert!(require_login(missing_mid).is_err());
+            let err = require_login(missing_mid).unwrap_err();
+            assert_eq!(err.to_string(), "B 站登录状态异常，请稍后重试");
+            assert!(!is_login_required_error(&err));
         }
     }
 
@@ -1421,6 +1443,9 @@ mod tests {
         assert_eq!(clean_api_text("A <B and C > D"), "A <B and C > D");
         assert_eq!(clean_api_text("x <b and later> y"), "x <b and later> y");
         assert_eq!(clean_api_text("a < b > c"), "a < b > c");
+        assert_eq!(clean_api_text("Part <3> 猫"), "Part <3> 猫");
+        assert_eq!(clean_api_text("Part &lt;3&gt; 猫"), "Part <3> 猫");
+        assert_eq!(clean_api_text("<1> <-x> <_x> <:x>"), "<1> <-x> <_x> <:x>");
         assert_eq!(
             clean_api_text("<em class=\"keyword\">猫</em> <span>狗</span> <br/> <b>fox</b>"),
             "猫 狗  fox"
@@ -1559,6 +1584,40 @@ mod tests {
         let retry = server.next();
         assert!(retry.url.starts_with(FAVORITES_FOLDERS_PATH));
         assert!(retry.url.contains("wts="));
+        assert!(retry.url.contains("w_rid="));
+    }
+
+    #[tokio::test]
+    async fn fetch_folders_retries_signed_forbidden_with_fresh_keys_once() {
+        let server = TestServer::start(vec![
+            (
+                200,
+                json!({"code": -403, "message": "forbidden"}).to_string(),
+            ),
+            (200, nav_json(0, true).to_string()),
+            (
+                200,
+                json!({"code": 0, "data": {"list": [{"id": 9, "title": "fav", "attr": 0}]}})
+                    .to_string(),
+            ),
+        ]);
+        let client = reqwest::Client::new();
+        let folders = fetch_favorite_folders_at(
+            &client,
+            server.base_url(),
+            Some(&keys()),
+            42,
+            Some("SESSDATA=secret"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(folders.len(), 1);
+        let first = server.next();
+        assert!(first.url.starts_with(FAVORITES_FOLDERS_PATH));
+        assert!(first.url.contains("w_rid="));
+        assert_eq!(server.next().url, NAV_PATH);
+        let retry = server.next();
+        assert!(retry.url.starts_with(FAVORITES_FOLDERS_PATH));
         assert!(retry.url.contains("w_rid="));
     }
 

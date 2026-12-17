@@ -150,10 +150,27 @@ pub fn parse_nav_keys(v: &Value) -> AppResult<WbiKeys> {
             .unwrap_or("")
             .to_string()
     };
-    Ok(WbiKeys {
-        img_key: stem(img),
-        sub_key: stem(sub),
-    })
+    let img_key = stem(img);
+    let sub_key = stem(sub);
+    let valid = |key: &str| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit());
+    if !valid(&img_key) || !valid(&sub_key) {
+        return Err(crate::error::AppError::Message(
+            "nav API wbi_img 无效".into(),
+        ));
+    }
+    Ok(WbiKeys { img_key, sub_key })
+}
+
+fn decode_nav_keys(body: &Value) -> AppResult<WbiKeys> {
+    let code = body.get("code").and_then(Value::as_i64).unwrap_or(-1);
+    if code != 0 && code != -101 {
+        return Err(crate::error::AppError::Message(format!(
+            "nav API code={code}"
+        )));
+    }
+    // Guests get `code=-101` from nav but the payload still carries wbi_img;
+    // parse_nav_keys validates both key stems before the cache accepts them.
+    parse_nav_keys(body)
 }
 
 pub async fn fetch_keys(
@@ -174,9 +191,7 @@ pub async fn fetch_keys(
         .json()
         .await
         .map_err(|e| crate::error::AppError::Message(format!("nav API JSON 失败: {e}")))?;
-    // Guests get `code=-101` from nav but the payload still carries wbi_img;
-    // the presence of both keys — not code == 0 — decides usability.
-    parse_nav_keys(&body)
+    decode_nav_keys(&body)
 }
 
 /// In-memory WBI key cache with a 24h TTL; callers retry via `invalidate` on risk-control rejections.
@@ -281,6 +296,33 @@ mod tests {
             }
         });
         assert_eq!(parse_nav_keys(&v).unwrap(), keys());
+    }
+
+    #[test]
+    fn decode_nav_keys_rejects_nonzero_codes_and_empty_or_short_stems() {
+        let good = serde_json::json!({
+            "code": 0,
+            "data": {"wbi_img": {
+                "img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+                "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"
+            }}
+        });
+        assert!(decode_nav_keys(&good).is_ok());
+        let mut risk = good.clone();
+        risk["code"] = serde_json::json!(-412);
+        assert!(decode_nav_keys(&risk).is_err());
+        let mut guest = good.clone();
+        guest["code"] = serde_json::json!(-101);
+        assert_eq!(decode_nav_keys(&guest).unwrap(), keys());
+        for img_url in [
+            "https://i0.hdslb.com/bfs/wbi/",
+            "https://i0.hdslb.com/bfs/wbi/abc.png",
+            "https://i0.hdslb.com/bfs/wbi/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz.png",
+        ] {
+            let mut bad = good.clone();
+            bad["data"]["wbi_img"]["img_url"] = serde_json::json!(img_url);
+            assert!(decode_nav_keys(&bad).is_err(), "must reject {img_url}");
+        }
     }
 
     #[test]

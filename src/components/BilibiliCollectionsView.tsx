@@ -180,9 +180,17 @@ export function BilibiliCollectionsView({
         setLoading(true);
       }
       try {
-        const wait =
-          FAVORITE_PAGE_REQUEST_GAP_MS -
-          (Date.now() - pacingRef.current.lastRequestAt);
+        const elapsed = Math.max(
+          0,
+          Date.now() - pacingRef.current.lastRequestAt,
+        );
+        const wait = Math.max(
+          0,
+          Math.min(
+            FAVORITE_PAGE_REQUEST_GAP_MS,
+            FAVORITE_PAGE_REQUEST_GAP_MS - elapsed,
+          ),
+        );
         if (wait > 0) {
           await new Promise<void>((resolve) => setTimeout(resolve, wait));
         }

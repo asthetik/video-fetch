@@ -21,6 +21,7 @@ const coverThumb = readFileSync(
 );
 const api = readFileSync(join(SRC, "lib", "tauri.ts"), "utf8");
 const authUi = readFileSync(join(SRC, "lib", "authUi.ts"), "utf8");
+const authChip = readFileSync(join(SRC, "components", "AuthChip.tsx"), "utf8");
 const pagesCss = readFileSync(join(SRC, "styles", "pages.css"), "utf8");
 const shellCss = readFileSync(join(SRC, "styles", "shell.css"), "utf8");
 const urlBar = readFileSync(join(SRC, "components", "UrlBar.tsx"), "utf8");
@@ -94,6 +95,13 @@ test("HomePage defaults to no collection view and entry click toggles show/hide"
     /gateRef\.current = gateInputChange\(gateRef\.current, urlRef\.current\)\.gate;/,
   );
   assert.match(urlBar, /useLayoutEffect\(\(\) => \{/);
+  assert.match(urlBar, /collectionsOpen\?: boolean;/);
+  assert.match(urlBar, /cancelledUrlRef\.current = pendingUrl \|\| null;/);
+  assert.match(
+    urlBar,
+    /if \(cancelled && urlRef\.current\.trim\(\) === cancelled\) \{\s*scheduleResolve\(cancelled\);/,
+  );
+  assert.match(home, /collectionsOpen=\{collectionsOpen\}/);
   assert.match(shellCss, /\.bilibili-entry-btn\[aria-pressed="true"\]/);
   assert.match(shellCss, /\.workspace-spacer/);
 });
@@ -119,16 +127,12 @@ test("HomePage keeps the shown collection view across page switches and clears o
   );
   assert.match(home, /onUrlChange=\{\(next\) => \{\s*setUrl\(next\);\s*\}\}/);
   assert.match(home, /if \(!authUsable\) \{\s*setBilibiliView\(null\);/);
-  assert.match(
-    home,
-    /!hasUsableCookies\(next\)[\s\S]{0,120}setBilibiliView\(null\)/,
-  );
   const newDownload =
     /if \(newDownloadSignal === lastNewDownloadRef\.current\)[\s\S]{0,600}/.exec(
       home,
     )?.[0] ?? "";
   assert.match(newDownload, /setBilibiliView\(null\);/);
-  assert.match(home, /setAuthState\(expired\)/);
+  assert.doesNotMatch(home, /setAuthState\(expired\)/);
   assert.match(home, /toLoadState\(\(\) => api\.getAuthStatus\(\)\)/);
   assert.match(home, /authRefreshRef\.current !== generation/);
   assert.match(home, /authRefreshRef\.current \+= 1/);
@@ -139,6 +143,7 @@ test("HomePage keeps the source view mounted and hidden while collections are op
   assert.match(home, /"source-view source-view-hidden"/);
   assert.match(home, /key="source-view" className=\{sourceViewClass\}/);
   assert.match(home, /active=\{active && !collectionsOpen\}/);
+  assert.match(home, /<VideoCard[\s\S]{0,220}active=\{active\}\n/);
   assert.match(shellCss, /\.source-view\s*\{\s*display: contents;/);
   assert.match(
     shellCss,
@@ -152,8 +157,23 @@ test("auth refresh applies fresh reads and reconciles possibly_expired events", 
   )?.[0] ?? "";
   assert.ok(invalid, "handleAuthInvalid body present");
   assert.doesNotMatch(invalid, /hasUsableCookies\(next\.data\)/);
-  assert.match(invalid, /setAuthState\(next\);\s*authRef\.current = next;/);
+  assert.doesNotMatch(invalid, /possibly_expired|setBilibiliView\(null\)/);
+  assert.match(invalid, /applyAuthUpdate\(next\);/);
+  const apply =
+    /const applyAuthUpdate = useCallback\([\s\S]*?\n  \);/.exec(home)?.[0] ?? "";
+  assert.match(apply, /setAuthState\(next\);\s*authRef\.current = next;/);
+  assert.match(apply, /if \(!nextUsable\) \{\s*setBilibiliView\(null\);/);
+  assert.match(apply, /prevUsable !== nextUsable/);
+  assert.match(apply, /handleResolve\(urlRef\.current\.trim\(\), false, false\)/);
   assert.match(home, /if \(next === "possibly_expired"\)/);
+  assert.match(home, /<AuthChip onStatusChange=\{handleChipStatusChange\}/);
+  assert.match(authChip, /onStatusChange\?: \(status: AuthStatusType\) => void;/);
+  assert.match(authChip, /useAuthActions\(onStatusChange\)/);
+  assert.match(
+    home,
+    /const handleChipStatusChange = useCallback\([\s\S]*?applyAuthUpdate\(\{ status: "ready", data: status \}\);/,
+  );
+  assert.match(collections, /Math\.min\(\s*FAVORITE_PAGE_REQUEST_GAP_MS/);
 });
 
 test("D workbench defaults to folder rail with no auto-selected folder and supports watch later", () => {
