@@ -1224,6 +1224,7 @@ const BATCH_FORMAT_TIERS: &[&str] = &[
     "vh480",
     "bestaudio",
 ];
+const MAX_YOUTUBE_BATCH_ITEMS: usize = 500;
 
 /// Pure batch-argument guards, extracted for testability: known tier, non-empty
 /// items, audio mode carries an audio format, FLAC only on uncapped tiers.
@@ -1232,7 +1233,7 @@ fn validate_space_batch_args(
     format_id: &str,
     audio_format: Option<&str>,
 ) -> AppResult<()> {
-    if !BATCH_FORMAT_TIERS.contains(&format_id) {
+    if crate::ytdlp::youtube_batch_format_selector(format_id).is_none() {
         return Err(AppError::Message(format!("不支持的批量档位: {format_id}")));
     }
     if items.is_empty() {
@@ -1348,6 +1349,175 @@ async fn space_enqueue_batch_impl(
     tracing::info!(
         target: "core",
         "space: 批量入队 成功 {} / 已存在 {} / 队列重复 {} / 失败 {}",
+        result.enqueued,
+        result.skipped_existing,
+        result.skipped_active,
+        result.failed.len()
+    );
+    Ok(result)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct YoutubeBatchArgs {
+    pub items: Vec<models::YoutubeBatchItem>,
+    pub format_id: String,
+    #[serde(default)]
+    pub audio_format: Option<String>,
+    #[serde(default)]
+    pub uploader: String,
+}
+
+fn record_youtube_batch_outcome(
+    result: &mut models::YoutubeBatchEnqueueResult,
+    kind: crate::download::EnqueueKind,
+) {
+    match kind {
+        crate::download::EnqueueKind::Enqueued => result.enqueued += 1,
+        crate::download::EnqueueKind::AlreadyExists => result.skipped_existing += 1,
+        crate::download::EnqueueKind::DuplicateActive => result.skipped_active += 1,
+    }
+}
+
+fn validate_youtube_batch_args(
+    items: &[models::YoutubeBatchItem],
+    format_id: &str,
+    audio_format: Option<&str>,
+) -> AppResult<()> {
+    if !BATCH_FORMAT_TIERS.contains(&format_id) {
+        return Err(AppError::Message(format!("不支持的批量档位: {format_id}")));
+    }
+    if items.is_empty() {
+        return Err(AppError::Message("请至少选择一个视频".into()));
+    }
+    if items.len() > MAX_YOUTUBE_BATCH_ITEMS {
+        return Err(AppError::Message(format!(
+            "一次最多批量下载 {MAX_YOUTUBE_BATCH_ITEMS} 个视频"
+        )));
+    }
+    if audio_format == Some("flac") {
+        return Err(AppError::Message(
+            "YouTube 没有 Hi-Res 无损音源，无法下载 FLAC".into(),
+        ));
+    }
+    if format_id.starts_with("bestaudio") {
+        match audio_format {
+            Some("m4a" | "mp3") => {}
+            Some(other) => {
+                return Err(AppError::Message(format!(
+                    "YouTube 批量仅支持 m4a 或 mp3 音频格式: {other}"
+                )));
+            }
+            None => return Err(AppError::Message("音频批量必须指定音频格式".into())),
+        }
+    } else if audio_format.is_some() {
+        return Err(AppError::Message("视频批量不能指定音频格式".into()));
+    }
+    Ok(())
+}
+
+pub(crate) fn youtube_batch_item_to_job(
+    args: &YoutubeBatchArgs,
+    item: &models::YoutubeBatchItem,
+    audio_format: &Option<String>,
+    output_template: &str,
+    selector: &str,
+) -> DownloadJob {
+    let title = if item.title.is_empty() {
+        item.video_id.clone()
+    } else {
+        item.title.clone()
+    };
+    let uploader = item
+        .uploader
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&args.uploader)
+        .to_string();
+    DownloadJob {
+        id: String::new(),
+        url: format!("https://www.youtube.com/watch?v={}", item.video_id),
+        video_id: item.video_id.clone(),
+        page_index: 1,
+        format_id: selector.to_string(),
+        audio_format: audio_format.clone(),
+        title,
+        uploader,
+        output_template: output_template.to_string(),
+        status: JobStatus::Pending,
+        progress: 0.0,
+        error: None,
+        output_path: None,
+        thumbnail_url: item
+            .cover
+            .as_deref()
+            .and_then(crate::youtube_list::normalize_youtube_cover),
+        duration_secs: item.duration_secs,
+        file_size: None,
+        created_at: None,
+        batch_id: None,
+        platform: platform::Platform::YouTube.as_str().to_string(),
+    }
+}
+
+#[tauri::command]
+pub async fn youtube_enqueue_batch(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    args: YoutubeBatchArgs,
+) -> AppResult<models::YoutubeBatchEnqueueResult> {
+    ensure_main_window_label(window.label())?;
+    youtube_enqueue_batch_impl(&state, args).await
+}
+
+async fn youtube_enqueue_batch_impl(
+    state: &AppState,
+    args: YoutubeBatchArgs,
+) -> AppResult<models::YoutubeBatchEnqueueResult> {
+    let audio_format = normalize_audio_format(args.audio_format.clone())?;
+    validate_youtube_batch_args(&args.items, &args.format_id, audio_format.as_deref())?;
+    let selector = crate::ytdlp::youtube_batch_format_selector(&args.format_id)
+        .ok_or_else(|| AppError::Message(format!("不支持的批量档位: {}", args.format_id)))?;
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| AppError::Message("settings lock poisoned".into()))?
+        .clone();
+    naming::validate_output_template(&settings.filename_template).map_err(AppError::Message)?;
+    // YouTube never reads or materializes Bilibili cookies.
+    let batch_id = crate::download::new_batch_id();
+    let mut result = models::YoutubeBatchEnqueueResult {
+        enqueued: 0,
+        skipped_existing: 0,
+        skipped_active: 0,
+        failed: Vec::new(),
+    };
+    for item in &args.items {
+        if !platform::is_youtube_video_id(&item.video_id) {
+            result.failed.push(models::YoutubeBatchEnqueueFailed {
+                video_id: item.video_id.clone(),
+                error: "无效的视频 ID".into(),
+            });
+            continue;
+        }
+        let mut job = youtube_batch_item_to_job(
+            &args,
+            item,
+            &audio_format,
+            &settings.filename_template,
+            &selector,
+        );
+        job.batch_id = Some(batch_id.clone());
+        match state.downloads.enqueue_classified(&mut job, false) {
+            Ok(kind) => record_youtube_batch_outcome(&mut result, kind),
+            Err(e) => result.failed.push(models::YoutubeBatchEnqueueFailed {
+                video_id: item.video_id.clone(),
+                error: e.to_string(),
+            }),
+        }
+    }
+    tracing::info!(
+        target: "core",
+        "youtube: 批量入队 成功 {} / 已存在 {} / 队列重复 {} / 失败 {}",
         result.enqueued,
         result.skipped_existing,
         result.skipped_active,
@@ -2899,6 +3069,7 @@ mod tests {
         {
         }
         assert_async3(space_enqueue_batch);
+        assert_async3(youtube_enqueue_batch);
         assert_async3(youtube_list_videos);
         // The three-argument forms take the injected `window` guard param
         // (see ensure_main_window_label).
@@ -3137,8 +3308,8 @@ mod tests {
         let src = include_str!("commands.rs");
         assert_eq!(
             src.matches(&needle).count(),
-            10,
-            "exactly ten commands must guard on the caller's window label"
+            11,
+            "exactly eleven commands must guard on the caller's window label"
         );
     }
 
@@ -3847,6 +4018,199 @@ mod space_batch_tests {
             "space_enqueue_batch assigns the shared batch id"
         );
     }
+
+    #[test]
+    fn youtube_batch_args_validation() {
+        let items = vec![models::YoutubeBatchItem {
+            video_id: "dQw4w9WgXcQ".into(),
+            title: "t".into(),
+            cover: None,
+            duration_secs: None,
+            uploader: None,
+        }];
+        assert!(validate_youtube_batch_args(&items, "vh1080", None).is_ok());
+        assert!(validate_youtube_batch_args(&items, "bestvideo+bestaudio/best", None).is_ok());
+        assert!(validate_youtube_batch_args(&items, "vh720", None).is_ok());
+        assert!(validate_youtube_batch_args(&items, "vh480", None).is_ok());
+        assert!(validate_youtube_batch_args(&items, "bestaudio", Some("m4a")).is_ok());
+        assert!(validate_youtube_batch_args(&items, "bestaudio", Some("mp3")).is_ok());
+        assert!(validate_youtube_batch_args(&items, "worstvideo", None).is_err());
+        assert!(validate_youtube_batch_args(&[], "vh1080", None).is_err());
+        assert!(validate_youtube_batch_args(&items, "bestaudio", None).is_err());
+        let flac = validate_youtube_batch_args(&items, "bestaudio", Some("flac"))
+            .unwrap_err()
+            .to_string();
+        assert!(flac.contains("没有 Hi-Res"), "got: {flac}");
+        let video_flac = validate_youtube_batch_args(&items, "vh1080", Some("flac"))
+            .unwrap_err()
+            .to_string();
+        assert!(video_flac.contains("没有 Hi-Res"), "got: {video_flac}");
+        assert!(validate_youtube_batch_args(&items, "vh1080", Some("m4a")).is_err());
+        let at_cap = vec![items[0].clone(); MAX_YOUTUBE_BATCH_ITEMS];
+        assert!(validate_youtube_batch_args(&at_cap, "vh1080", None).is_ok());
+        let many = vec![items[0].clone(); MAX_YOUTUBE_BATCH_ITEMS + 1];
+        let cap = validate_youtube_batch_args(&many, "vh1080", None)
+            .unwrap_err()
+            .to_string();
+        assert!(cap.contains("最多批量下载"), "got: {cap}");
+    }
+
+    #[test]
+    fn record_youtube_batch_outcome_counts_kinds() {
+        let mut r = models::YoutubeBatchEnqueueResult {
+            enqueued: 0,
+            skipped_existing: 0,
+            skipped_active: 0,
+            failed: Vec::new(),
+        };
+        record_youtube_batch_outcome(&mut r, EnqueueKind::Enqueued);
+        record_youtube_batch_outcome(&mut r, EnqueueKind::AlreadyExists);
+        record_youtube_batch_outcome(&mut r, EnqueueKind::DuplicateActive);
+        record_youtube_batch_outcome(&mut r, EnqueueKind::Enqueued);
+        assert_eq!(r.enqueued, 2);
+        assert_eq!(r.skipped_existing, 1);
+        assert_eq!(r.skipped_active, 1);
+    }
+
+    #[tokio::test]
+    async fn youtube_enqueue_batch_shares_batch_id_and_reports_invalid_items() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let args: YoutubeBatchArgs = serde_json::from_value(serde_json::json!({
+            "format_id": "vh1080",
+            "uploader": "List Owner",
+            "items": [
+                { "video_id": "dQw4w9WgXcQ", "title": "一", "cover": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", "duration_secs": 212 },
+                { "video_id": "bad", "title": "坏项" },
+                { "video_id": "ABCDEFGHIJK", "title": "", "uploader": "Other Channel", "cover": "https://evil.example/cover.jpg" }
+            ]
+        }))
+        .unwrap();
+        let result = youtube_enqueue_batch_impl(&state, args).await.unwrap();
+        assert_eq!(result.enqueued, 2);
+        assert_eq!(result.failed.len(), 1);
+        assert_eq!(result.failed[0].video_id, "bad");
+
+        let rows = state.downloads.list().unwrap();
+        assert_eq!(rows.len(), 2);
+        let selector = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]";
+        let batch = rows[0].batch_id.clone().expect("batch rows carry an id");
+        assert!(batch.starts_with("batch-"));
+        let first = rows.iter().find(|j| j.video_id == "dQw4w9WgXcQ").unwrap();
+        assert_eq!(first.platform, "youtube");
+        assert_eq!(first.url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!(first.format_id, selector);
+        assert_eq!(first.uploader, "List Owner");
+        assert_eq!(
+            first.thumbnail_url.as_deref(),
+            Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg")
+        );
+        assert_eq!(first.duration_secs, Some(212));
+        assert_eq!(first.batch_id.as_deref(), Some(batch.as_str()));
+        let second = rows.iter().find(|j| j.video_id == "ABCDEFGHIJK").unwrap();
+        assert_eq!(second.title, "ABCDEFGHIJK");
+        assert_eq!(second.uploader, "Other Channel");
+        assert_eq!(second.thumbnail_url, None, "off-host cover is dropped");
+        assert_eq!(second.batch_id.as_deref(), Some(batch.as_str()));
+    }
+
+    fn yt_batch_test_job(
+        id: &str,
+        video_id: &str,
+        status: JobStatus,
+        output_path: Option<PathBuf>,
+    ) -> DownloadJob {
+        DownloadJob {
+            uploader: String::new(),
+            id: id.into(),
+            url: format!("https://www.youtube.com/watch?v={video_id}"),
+            video_id: video_id.into(),
+            page_index: 1,
+            format_id: "bestaudio".into(),
+            audio_format: None,
+            title: "demo".into(),
+            output_template: "%(title)s [%(id)s].%(ext)s".into(),
+            status,
+            progress: 0.0,
+            error: None,
+            output_path: output_path.map(|p| p.to_string_lossy().into()),
+            thumbnail_url: None,
+            duration_secs: None,
+            file_size: None,
+            created_at: None,
+            batch_id: None,
+            platform: "youtube".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn youtube_enqueue_batch_counts_existing_active_and_coexists_with_single_jobs() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|root| {
+            let save = root.join("save");
+            std::fs::create_dir_all(&save).unwrap();
+            let existing = save.join("existing.mp4");
+            std::fs::write(&existing, b"video").unwrap();
+            let mut bili_same = yt_batch_test_job(
+                "bili-same",
+                "CCCCCCCCCCC",
+                JobStatus::Done,
+                Some(existing.clone()),
+            );
+            bili_same.platform = "bilibili".into();
+            vec![
+                yt_batch_test_job("done-yt", "AAAAAAAAAAA", JobStatus::Done, Some(existing)),
+                yt_batch_test_job("active-yt", "BBBBBBBBBBB", JobStatus::Pending, None),
+                bili_same,
+            ]
+        });
+        let args: YoutubeBatchArgs = serde_json::from_value(serde_json::json!({
+            "format_id": "vh720",
+            "uploader": "Owner",
+            "items": [
+                { "video_id": "AAAAAAAAAAA", "title": "existing" },
+                { "video_id": "BBBBBBBBBBB", "title": "active" },
+                { "video_id": "CCCCCCCCCCC", "title": "new" }
+            ]
+        }))
+        .unwrap();
+        let result = youtube_enqueue_batch_impl(&state, args).await.unwrap();
+        assert_eq!(result.enqueued, 1);
+        assert_eq!(result.skipped_existing, 1);
+        assert_eq!(result.skipped_active, 1);
+        assert!(result.failed.is_empty());
+        let rows = state.downloads.list().unwrap();
+        assert_eq!(
+            rows.len(),
+            4,
+            "existing rows coexist with the new batch row"
+        );
+        assert!(rows.iter().any(|j| j.id == "done-yt"));
+        assert!(rows.iter().any(|j| j.id == "active-yt"));
+        assert!(
+            rows.iter().any(|j| j.id == "bili-same"),
+            "a same-id Bilibili row must not suppress the YouTube batch item"
+        );
+        let new_row = rows.iter().find(|j| j.video_id == "CCCCCCCCCCC").unwrap();
+        assert_eq!(new_row.platform, "youtube");
+        assert!(new_row.batch_id.is_some());
+    }
+
+    #[tokio::test]
+    async fn youtube_enqueue_batch_builds_exact_audio_jobs() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let args: YoutubeBatchArgs = serde_json::from_value(serde_json::json!({
+            "format_id": "bestaudio",
+            "audio_format": "m4a",
+            "uploader": "Owner",
+            "items": [{ "video_id": "dQw4w9WgXcQ", "title": "audio" }]
+        }))
+        .unwrap();
+        let result = youtube_enqueue_batch_impl(&state, args).await.unwrap();
+        assert_eq!(result.enqueued, 1);
+        let rows = state.downloads.list().unwrap();
+        assert_eq!(rows[0].format_id, "bestaudio");
+        assert_eq!(rows[0].audio_format.as_deref(), Some("m4a"));
+        assert_eq!(rows[0].platform, "youtube");
+    }
 }
 
 #[cfg(test)]
@@ -4494,6 +4858,26 @@ mod restart_cookie_tests {
         assert_eq!(job_status(&app.state, "job-a3"), JobStatus::Paused);
         assert_eq!(job_status(&app.state, "job-a4"), JobStatus::Paused);
         assert_eq!(app.seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn youtube_batch_enqueue_never_materializes_bilibili_cookies() {
+        let app = test_app(0, true);
+        login_without_cookies_file(&app.state);
+        // A directory where cookies.txt belongs makes Bilibili materialize fail.
+        std::fs::create_dir(&app.cookies_file).unwrap();
+        let args: YoutubeBatchArgs = serde_json::from_value(serde_json::json!({
+            "format_id": "vh720",
+            "uploader": "Owner",
+            "items": [{ "video_id": "dQw4w9WgXcQ", "title": "demo" }]
+        }))
+        .unwrap();
+        let result = youtube_enqueue_batch_impl(&app.state, args).await.unwrap();
+        assert_eq!(result.enqueued, 1);
+        assert!(
+            app.cookies_file.is_dir(),
+            "Bilibili cookie file must stay untouched"
+        );
     }
 }
 

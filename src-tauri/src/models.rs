@@ -112,6 +112,32 @@ pub struct YoutubeListPage {
     pub has_more: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct YoutubeBatchItem {
+    pub video_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub cover: Option<String>,
+    #[serde(default)]
+    pub duration_secs: Option<u64>,
+    #[serde(default)]
+    pub uploader: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct YoutubeBatchEnqueueFailed {
+    pub video_id: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct YoutubeBatchEnqueueResult {
+    pub enqueued: u32,
+    pub skipped_existing: u32,
+    pub skipped_active: u32,
+    pub failed: Vec<YoutubeBatchEnqueueFailed>,
+}
+
 /// Classification of a user-pasted URL; drives the home page's video/list split.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -445,6 +471,35 @@ mod wire_contract_tests {
                 }],
                 total: Some(25),
                 has_more: true,
+            },
+        );
+        assert_matches_fixture(
+            "YoutubeBatchItem",
+            &YoutubeBatchItem {
+                video_id: "dQw4w9WgXcQ".into(),
+                title: "示例视频".into(),
+                cover: Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg".into()),
+                duration_secs: Some(212),
+                uploader: Some("Example Channel".into()),
+            },
+        );
+        assert_matches_fixture(
+            "YoutubeBatchEnqueueFailed",
+            &YoutubeBatchEnqueueFailed {
+                video_id: "bad".into(),
+                error: "无效的视频 ID".into(),
+            },
+        );
+        assert_matches_fixture(
+            "YoutubeBatchEnqueueResult",
+            &YoutubeBatchEnqueueResult {
+                enqueued: 2,
+                skipped_existing: 1,
+                skipped_active: 0,
+                failed: vec![YoutubeBatchEnqueueFailed {
+                    video_id: "bad".into(),
+                    error: "无效的视频 ID".into(),
+                }],
             },
         );
 

@@ -33,7 +33,7 @@ use commands::{
     pause_all_jobs, pause_job, pick_cookies_file, pick_save_dir, preview_name, read_log_tail,
     resolve_url, restore_deleted_job, resume_all_jobs, resume_job, retry_job, save_settings,
     set_window_theme, space_enqueue_batch, space_info, space_list_videos, start_bilibili_login,
-    youtube_list_videos,
+    youtube_enqueue_batch, youtube_list_videos,
 };
 use tauri::Manager;
 
@@ -118,6 +118,7 @@ pub fn run() {
             check_download_conflict,
             enqueue_download,
             space_enqueue_batch,
+            youtube_enqueue_batch,
             list_jobs,
             cancel_job,
             cancel_all_jobs,

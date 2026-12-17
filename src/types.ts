@@ -181,6 +181,26 @@ export interface YoutubeListPage {
   has_more: boolean;
 }
 
+export interface YoutubeBatchItem {
+  video_id: string;
+  title: string;
+  cover?: string | null;
+  duration_secs?: number | null;
+  uploader?: string | null;
+}
+
+export interface YoutubeBatchEnqueueFailed {
+  video_id: string;
+  error: string;
+}
+
+export interface YoutubeBatchEnqueueResult {
+  enqueued: number;
+  skipped_existing: number;
+  skipped_active: number;
+  failed: YoutubeBatchEnqueueFailed[];
+}
+
 export interface BatchEnqueueItem {
   bvid: string;
   title: string;

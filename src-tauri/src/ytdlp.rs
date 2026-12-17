@@ -904,6 +904,28 @@ pub fn dash_format_selector(format_id: &str) -> String {
     format!("{format_id}+bestaudio/bestvideo+bestaudio/best")
 }
 
+fn youtube_batch_height_selector(height: u32) -> String {
+    format!(
+        "bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={height}]+bestaudio[ext=m4a]/bestvideo[height<={height}]+bestaudio/best[height<={height}]"
+    )
+}
+
+/// Fixed batch quality tiers expanded into backend-owned YouTube selectors.
+/// The frontend only sends the tier id; arbitrary selector strings never cross
+/// IPC. Returns None for a tier the batch contract does not allow.
+pub(crate) fn youtube_batch_format_selector(tier: &str) -> Option<String> {
+    match tier {
+        "bestvideo+bestaudio/best" => {
+            Some("bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best".to_string())
+        }
+        "vh1080" => Some(youtube_batch_height_selector(1080)),
+        "vh720" => Some(youtube_batch_height_selector(720)),
+        "vh480" => Some(youtube_batch_height_selector(480)),
+        "bestaudio" => Some("bestaudio".to_string()),
+        _ => None,
+    }
+}
+
 pub(crate) struct DownloadFormatPlan {
     pub selector: String,
     pub extract_audio: Option<String>,
@@ -3356,6 +3378,57 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(flac.contains("没有 Hi-Res"), "got: {flac}");
+    }
+
+    #[test]
+    fn youtube_batch_selectors_are_fixed_and_pass_through_the_plan() {
+        for (tier, expected_prefix, height) in [
+            ("bestvideo+bestaudio/best", "bestvideo[ext=mp4]+", None),
+            ("vh1080", "bestvideo[height<=1080][ext=mp4]+", Some(1080)),
+            ("vh720", "bestvideo[height<=720][ext=mp4]+", Some(720)),
+            ("vh480", "bestvideo[height<=480][ext=mp4]+", Some(480)),
+        ] {
+            let selector = youtube_batch_format_selector(tier).unwrap();
+            assert!(selector.starts_with(expected_prefix), "{tier}: {selector}");
+            if let Some(height) = height {
+                assert!(selector.contains(&format!("best[height<={height}]")));
+            }
+            let plan = download_format_plan(Platform::YouTube, &selector, None);
+            assert_eq!(plan.selector, selector);
+            assert!(plan.extract_audio.is_none());
+            assert!(!should_apply_format_sort(Platform::YouTube, &selector));
+        }
+        assert_eq!(
+            youtube_batch_format_selector("bestvideo+bestaudio/best").as_deref(),
+            Some("bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best")
+        );
+        assert_eq!(
+            youtube_batch_format_selector("vh1080").as_deref(),
+            Some(
+                "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]"
+            )
+        );
+        assert_eq!(
+            youtube_batch_format_selector("vh720").as_deref(),
+            Some(
+                "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]"
+            )
+        );
+        assert_eq!(
+            youtube_batch_format_selector("vh480").as_deref(),
+            Some(
+                "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best[height<=480]"
+            )
+        );
+        assert_eq!(
+            youtube_batch_format_selector("bestaudio").as_deref(),
+            Some("bestaudio")
+        );
+        let audio = download_format_plan(Platform::YouTube, "bestaudio", Some("m4a"));
+        assert_eq!(audio.selector, "bestaudio");
+        assert_eq!(audio.extract_audio.as_deref(), Some("m4a"));
+        assert!(youtube_batch_format_selector("worstvideo").is_none());
+        assert!(youtube_batch_format_selector("--exec rm").is_none());
     }
 
     #[test]

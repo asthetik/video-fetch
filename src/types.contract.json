@@ -119,6 +119,28 @@
     "total": 25,
     "has_more": true
   },
+  "YoutubeBatchItem": {
+    "video_id": "dQw4w9WgXcQ",
+    "title": "示例视频",
+    "cover": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+    "duration_secs": 212,
+    "uploader": "Example Channel"
+  },
+  "YoutubeBatchEnqueueFailed": {
+    "video_id": "bad",
+    "error": "无效的视频 ID"
+  },
+  "YoutubeBatchEnqueueResult": {
+    "enqueued": 2,
+    "skipped_existing": 1,
+    "skipped_active": 0,
+    "failed": [
+      {
+        "video_id": "bad",
+        "error": "无效的视频 ID"
+      }
+    ]
+  },
   "UrlKind": [
     {
       "kind": "video"

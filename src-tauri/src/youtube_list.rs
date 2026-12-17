@@ -19,7 +19,7 @@ pub fn page_window(page: u32) -> AppResult<(u64, u64)> {
     Ok((start, end))
 }
 
-fn allowed_yt_cover(url: &str) -> Option<String> {
+pub(crate) fn normalize_youtube_cover(url: &str) -> Option<String> {
     let normalized = crate::space::normalize_cover(url);
     let parsed = url::Url::parse(&normalized).ok()?;
     if parsed.scheme() != "https" {
@@ -43,7 +43,7 @@ fn entry_cover(entry: &Value) -> Option<String> {
                     .get("url")
                     .and_then(Value::as_str)
                     .filter(|url| !url.is_empty())
-                    .and_then(allowed_yt_cover)
+                    .and_then(normalize_youtube_cover)
             })
         });
     from_thumbs.or_else(|| {
@@ -51,7 +51,7 @@ fn entry_cover(entry: &Value) -> Option<String> {
             .get("thumbnail")
             .and_then(Value::as_str)
             .filter(|url| !url.is_empty())
-            .and_then(allowed_yt_cover)
+            .and_then(normalize_youtube_cover)
     })
 }
 

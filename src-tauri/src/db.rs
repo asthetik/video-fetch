@@ -82,6 +82,43 @@ fn youtube_format_key(format_id: &str) -> &str {
     &format_id[..end]
 }
 
+fn youtube_selector_height(selector: &str) -> Option<u32> {
+    const NEEDLE: &str = "height<=";
+    let start = selector.find(NEEDLE)? + NEEDLE.len();
+    let rest = &selector[start..];
+    let end = rest
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+/// Whether a stored/resolved YouTube selector and a requested one refer to
+/// the same download unit. Exact leading ids still match; generic batch
+/// selectors (`bestvideo[...]`) additionally match resolved selectors with
+/// the same height cap; a generic audio selector matches exact audio ids of
+/// the same container (audio_format equality is enforced by the SQL filter).
+fn youtube_selectors_match(stored: &str, requested: &str, audio_format: Option<&str>) -> bool {
+    let stored_key = youtube_format_key(stored);
+    let requested_key = youtube_format_key(requested);
+    if stored_key == requested_key {
+        return true;
+    }
+    if audio_format.is_some() {
+        return stored_key == "bestaudio" || requested_key == "bestaudio";
+    }
+    let is_generic = |key: &str| key.starts_with("bestvideo[");
+    if is_generic(stored_key) || is_generic(requested_key) {
+        return match (
+            youtube_selector_height(stored),
+            youtube_selector_height(requested),
+        ) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        };
+    }
+    false
+}
+
 impl Db {
     /// Open, classifying the outcome for the startup notice: opened as-is,
     /// or recovered from a quarantined corrupt file.
@@ -447,9 +484,10 @@ impl Db {
     ///
     /// YouTube's `format_id` is a backend-built selector chain (e.g.
     /// `299+bestaudio[ext=m4a]/299+bestaudio/...`); its fallback tail can
-    /// change between resolves while the chosen stream stays the same. Compare
-    /// the leading exact format id instead of the whole chain so quality
-    /// choice still distinguishes conflicts but fallback drift does not.
+    /// change between resolves while the chosen stream stays the same. Exact
+    /// rows compare the leading format id; generic batch selectors also match
+    /// a single-video row at the same height cap (or `bestaudio` by container)
+    /// via `youtube_selectors_match`.
     pub fn find_job_conflict(
         &self,
         platform: &str,
@@ -459,7 +497,6 @@ impl Db {
         audio_format: Option<&str>,
     ) -> AppResult<JobConflict> {
         let status: Option<String> = if platform == "youtube" {
-            let requested_key = youtube_format_key(format_id);
             let mut stmt = self.conn.prepare(
                 "SELECT status, format_id FROM jobs
                  WHERE platform = ?1 AND video_id = ?2 AND page_index = ?3
@@ -478,7 +515,7 @@ impl Db {
             let mut matched = None;
             for row in rows {
                 let (status, stored) = row?;
-                if youtube_format_key(&stored) == requested_key {
+                if youtube_selectors_match(&stored, format_id, audio_format) {
                     matched = Some(status);
                     break;
                 }
@@ -1542,6 +1579,63 @@ mod tests {
                 .unwrap(),
             JobConflict::None,
             "video vs audio stays distinct"
+        );
+        assert_eq!(
+            db.find_job_conflict("youtube", "dQw4w9WgXcQ", 1, "bestaudio", Some("m4a"))
+                .unwrap(),
+            JobConflict::None,
+            "a video row must not satisfy a generic batch audio request"
+        );
+    }
+
+    #[test]
+    fn youtube_batch_generic_selector_conflicts_with_single_same_quality() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        let mut single = sample_job_for_db("yt-single");
+        single.video_id = "dQw4w9WgXcQ".into();
+        single.platform = "youtube".into();
+        single.format_id = "299+bestaudio[ext=m4a]/299+bestaudio/bestvideo[height<=1080]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]".into();
+        single.status = JobStatus::Done;
+        single.output_path = Some("virtual/single.mp4".into());
+        db.insert_job(&single).unwrap();
+
+        let vh1080 = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]";
+        assert_eq!(
+            db.find_job_conflict("youtube", "dQw4w9WgXcQ", 1, vh1080, None)
+                .unwrap(),
+            JobConflict::Done,
+            "a batch 1080p selector must match an existing single 1080p row"
+        );
+        let vh720 = "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]";
+        assert_eq!(
+            db.find_job_conflict("youtube", "dQw4w9WgXcQ", 1, vh720, None)
+                .unwrap(),
+            JobConflict::None,
+            "a different batch quality must stay distinct"
+        );
+
+        let mut audio = sample_job_for_db("yt-audio");
+        audio.video_id = "ABCDEFGHIJK".into();
+        audio.platform = "youtube".into();
+        audio.format_id = "251".into();
+        audio.audio_format = Some("m4a".into());
+        audio.status = JobStatus::Done;
+        audio.output_path = Some("virtual/audio.m4a".into());
+        db.insert_job(&audio).unwrap();
+        assert_eq!(
+            db.find_job_conflict("youtube", "ABCDEFGHIJK", 1, "bestaudio", Some("m4a"))
+                .unwrap(),
+            JobConflict::Done,
+            "batch bestaudio m4a must match an existing exact m4a audio row"
+        );
+        assert_eq!(
+            db.find_job_conflict("youtube", "ABCDEFGHIJK", 1, "bestaudio", Some("mp3"))
+                .unwrap(),
+            JobConflict::None,
+            "container still distinguishes audio conflicts"
         );
     }
 
