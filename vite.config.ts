@@ -29,4 +29,9 @@ export default defineConfig(async () => ({
       ignored: ["**/src-tauri/**"],
     },
   },
+  // Match the oldest supported WebView: macOS 12 ships Safari 15, while
+  // Vite's default baseline is Safari 16.4.
+  build: {
+    target: ["safari15", "chrome111", "firefox114"],
+  },
 }));
