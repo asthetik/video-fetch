@@ -12,6 +12,10 @@ export interface WorkbenchStatus {
   foldersCount: number;
 }
 
+export function folderListErrorText(error: string): string {
+  return `收藏夹列表加载失败：${error}`;
+}
+
 export function workbenchSubtitle({
   foldersError,
   isWatch,
@@ -42,7 +46,7 @@ export function workbenchSubtitle({
       keyword ? "（当前为关键词筛选结果）" : ""
     }`;
   }
-  if (foldersError) return `收藏夹列表加载失败：${foldersError}`;
+  if (foldersError) return folderListErrorText(foldersError);
   if (foldersLoading) return "正在获取收藏夹…";
   return `共 ${foldersCount} 个收藏夹 · 从左侧选择一个收藏夹`;
 }

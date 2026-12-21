@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  folderListErrorText,
   railFolderErrorRole,
   railFolderLoadingRole,
   workbenchSubtitle,
@@ -22,6 +23,7 @@ const base: WorkbenchStatus = {
 };
 
 test("workbench subtitle reports folder-list loading, counts, and failures", () => {
+  assert.equal(folderListErrorText("风控拦截"), "收藏夹列表加载失败：风控拦截");
   assert.equal(
     workbenchSubtitle({ ...base, foldersLoading: true }),
     "正在获取收藏夹…",

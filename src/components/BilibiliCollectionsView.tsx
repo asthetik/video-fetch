@@ -20,6 +20,7 @@ import {
   type FavoriteOrder,
 } from "../lib/bilibiliFavorites";
 import {
+  folderListErrorText,
   railFolderErrorRole,
   railFolderLoadingRole,
   workbenchSubtitle,
@@ -852,7 +853,7 @@ export function BilibiliCollectionsView({
             className="bili-rail-status error"
             role={railFolderErrorRole(isWatch, activeFolder !== null)}
           >
-            {foldersError}
+            {folderListErrorText(foldersError)}
             <button
               type="button"
               className="btn btn-sm"
