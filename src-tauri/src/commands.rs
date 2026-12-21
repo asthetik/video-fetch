@@ -1087,9 +1087,20 @@ async fn bilibili_watchlater_for(
     client: &reqwest::Client,
     auth: &AuthManager,
     base_url: &str,
+    order: Option<String>,
+    keyword: Option<String>,
 ) -> AppResult<models::WatchLaterPage> {
+    let query = crate::bilibili_favorites::validate_watch_later_query(
+        order.as_deref(),
+        keyword.as_deref(),
+    )?;
     let cookie_header = bilibili_cookie_header(auth)?;
-    crate::bilibili_favorites::fetch_watch_later_at(client, base_url, Some(&cookie_header)).await
+    let page =
+        crate::bilibili_favorites::fetch_watch_later_at(client, base_url, Some(&cookie_header))
+            .await?;
+    Ok(crate::bilibili_favorites::apply_watch_later_query(
+        page, &query,
+    ))
 }
 
 /// A backend -101 means the stored session is dead even when local cookie
@@ -1155,12 +1166,20 @@ pub async fn bilibili_favorite_videos(
 pub async fn bilibili_watchlater(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
+    order: Option<String>,
+    keyword: Option<String>,
 ) -> AppResult<models::WatchLaterPage> {
     ensure_main_window_label(window.label())?;
     let client = state.http_client.clone();
     let session_revision = state.auth.session_revision();
-    let result =
-        bilibili_watchlater_for(&client, &state.auth, crate::bilibili_favorites::API_BASE).await;
+    let result = bilibili_watchlater_for(
+        &client,
+        &state.auth,
+        crate::bilibili_favorites::API_BASE,
+        order,
+        keyword,
+    )
+    .await;
     notify_login_required(&window, &state.auth, session_revision, result)
 }
 
@@ -3312,6 +3331,11 @@ mod tests {
             F: AsyncFn(A, B, C) -> T,
         {
         }
+        fn assert_async4<A, B, C, D, T, F>(_f: F)
+        where
+            F: AsyncFn(A, B, C, D) -> T,
+        {
+        }
         fn assert_async6<A, B, C, D, E, G, T, F>(_f: F)
         where
             F: AsyncFn(A, B, C, D, E, G) -> T,
@@ -3322,7 +3346,7 @@ mod tests {
         assert_async3(youtube_list_videos);
         assert_async2(bilibili_favorites_folders);
         assert_async6(bilibili_favorite_videos);
-        assert_async2(bilibili_watchlater);
+        assert_async4(bilibili_watchlater);
         // The three-argument forms take the injected `window` guard param
         // (see ensure_main_window_label).
         assert_async3(enqueue_download);
@@ -6282,9 +6306,15 @@ mod bilibili_favorites_command_tests {
         assert!(!jar.exists());
 
         let server = TestServer::start(vec![(200, watchlater_body())]);
-        let page = bilibili_watchlater_for(&reqwest::Client::new(), &auth, server.base_url())
-            .await
-            .unwrap();
+        let page = bilibili_watchlater_for(
+            &reqwest::Client::new(),
+            &auth,
+            server.base_url(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(page.items.len(), 1);
         let request = server.next();
         assert_eq!(request.url, "/x/v2/history/toview");
@@ -6293,6 +6323,79 @@ mod bilibili_favorites_command_tests {
             Some("SESSDATA=sentinel-cookie-value")
         );
         assert!(!jar.exists(), "read path must not materialize cookies.txt");
+    }
+
+    #[tokio::test]
+    async fn watchlater_for_filters_and_sorts_fetched_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let auth = logged_in_auth(&cache);
+        let body = serde_json::json!({
+            "code": 0,
+            "data": {
+                "count": 4,
+                "list": [
+                    {
+                        "bvid": "BV1xx411c7mF", "title": "Cat 合集", "owner": {"name": "UP乙"},
+                        "state": 0, "stat": {"view": 99}, "add_at": 200
+                    },
+                    {
+                        "bvid": "BV1xx411c7mH", "title": "CAT 无数据", "owner": {"name": "UP丙"},
+                        "state": 0
+                    },
+                    {
+                        "bvid": "BV1xx411c7mE", "title": "Dog 训练", "owner": {"name": "CatUp"},
+                        "state": 0, "stat": {"view": 20}, "add_at": 300
+                    },
+                    {
+                        "bvid": "BV1xx411c7mD", "title": "猫 日常", "owner": {"name": "UP甲"},
+                        "state": 0, "stat": {"view": 5}, "add_at": 100
+                    }
+                ]
+            }
+        })
+        .to_string();
+        let server = TestServer::start(vec![(200, body.clone()), (200, body)]);
+        let client = reqwest::Client::new();
+
+        let page = bilibili_watchlater_for(
+            &client,
+            &auth,
+            server.base_url(),
+            Some("view".into()),
+            Some("cat".into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|item| item.bvid.as_str())
+                .collect::<Vec<_>>(),
+            vec!["BV1xx411c7mF", "BV1xx411c7mE", "BV1xx411c7mH"]
+        );
+        assert_eq!(page.total, 4);
+        assert_eq!(server.next().url, "/x/v2/history/toview");
+
+        let page = bilibili_watchlater_for(
+            &client,
+            &auth,
+            server.base_url(),
+            Some("mtime".into()),
+            Some("cat".into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|item| item.bvid.as_str())
+                .collect::<Vec<_>>(),
+            vec!["BV1xx411c7mE", "BV1xx411c7mF", "BV1xx411c7mH"]
+        );
+        assert_eq!(page.total, 4);
+        assert_eq!(server.next().url, "/x/v2/history/toview");
     }
 
     #[tokio::test]
@@ -6315,7 +6418,7 @@ mod bilibili_favorites_command_tests {
                 .await
                 .unwrap_err()
                 .to_string(),
-            bilibili_watchlater_for(&client, &auth, unreachable)
+            bilibili_watchlater_for(&client, &auth, unreachable, None, None)
                 .await
                 .unwrap_err()
                 .to_string(),
@@ -6370,6 +6473,26 @@ mod bilibili_favorites_command_tests {
             .to_string(),
             "搜索关键词包含无效字符"
         );
+        assert_eq!(
+            bilibili_watchlater_for(&client, &auth, unreachable, Some("pubtime".into()), None)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "不支持的收藏夹排序方式"
+        );
+        assert_eq!(
+            bilibili_watchlater_for(
+                &client,
+                &auth,
+                unreachable,
+                None,
+                Some("bad\nkeyword".into())
+            )
+            .await
+            .unwrap_err()
+            .to_string(),
+            "搜索关键词包含无效字符"
+        );
     }
 
     #[test]
@@ -6399,6 +6522,34 @@ mod bilibili_favorites_command_tests {
         assert!(
             src.contains("auth.mark_possibly_expired(session_revision)"),
             "the helper must guard against stale -101 responses by revision"
+        );
+    }
+
+    #[test]
+    fn watchlater_command_forwards_order_and_keyword_positionally() {
+        let src = include_str!("commands.rs").replace("\r\n", "\n");
+        let wrapper = src
+            .split("pub async fn bilibili_watchlater(")
+            .nth(1)
+            .expect("bilibili_watchlater command")
+            .split("\n}\n")
+            .next()
+            .expect("bilibili_watchlater body");
+        let expected_signature =
+            ["order: Option<String>,", "keyword: Option<String>,"].join("\n    ");
+        assert!(
+            wrapper.contains(&expected_signature),
+            "the command must accept order before keyword"
+        );
+        let expected_call = [
+            "crate::bilibili_favorites::API_BASE,",
+            "        order,",
+            "        keyword,",
+        ]
+        .join("\n");
+        assert!(
+            wrapper.contains(&expected_call),
+            "the wrapper must forward order before keyword"
         );
     }
 

@@ -54,6 +54,12 @@ pub(crate) struct FavoriteQuery {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WatchLaterQuery {
+    pub order: FavoriteOrder,
+    pub keyword: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NavContext {
     pub is_login: bool,
     /// True only when the nav endpoint itself returned -101 (guest/session
@@ -82,14 +88,38 @@ pub(crate) fn validate_favorite_query(
     if pn == 0 || pn > MAX_FAVORITES_PAGE {
         return Err(AppError::Message("收藏夹页码无效".into()));
     }
-    let order = match order.map(str::trim).filter(|s| !s.is_empty()) {
-        None => FavoriteOrder::Mtime,
+    let order = parse_favorite_order(order)?;
+    let keyword = normalize_favorite_keyword(keyword)?;
+    Ok(FavoriteQuery {
+        media_id,
+        pn,
+        order,
+        keyword,
+    })
+}
+
+pub(crate) fn validate_watch_later_query(
+    order: Option<&str>,
+    keyword: Option<&str>,
+) -> AppResult<WatchLaterQuery> {
+    Ok(WatchLaterQuery {
+        order: parse_favorite_order(order)?,
+        keyword: normalize_favorite_keyword(keyword)?,
+    })
+}
+
+fn parse_favorite_order(order: Option<&str>) -> AppResult<FavoriteOrder> {
+    match order.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(FavoriteOrder::Mtime),
         Some(raw) => {
             let normalized = raw.to_ascii_lowercase();
             FavoriteOrder::parse(&normalized)
-                .ok_or_else(|| AppError::Message("不支持的收藏夹排序方式".into()))?
+                .ok_or_else(|| AppError::Message("不支持的收藏夹排序方式".into()))
         }
-    };
+    }
+}
+
+fn normalize_favorite_keyword(keyword: Option<&str>) -> AppResult<String> {
     let keyword = keyword.unwrap_or("").trim();
     if keyword.chars().count() > MAX_KEYWORD_CHARS {
         return Err(AppError::Message(format!(
@@ -99,12 +129,35 @@ pub(crate) fn validate_favorite_query(
     if keyword.chars().any(char::is_control) {
         return Err(AppError::Message("搜索关键词包含无效字符".into()));
     }
-    Ok(FavoriteQuery {
-        media_id,
-        pn,
-        order,
-        keyword: keyword.to_string(),
-    })
+    Ok(keyword.to_string())
+}
+
+/** Watch Later has no server-side keyword/order parameters; filter and sort
+ * the fetched list locally so the pane matches the favorites toolbar. */
+pub(crate) fn apply_watch_later_query(
+    page: WatchLaterPage,
+    query: &WatchLaterQuery,
+) -> WatchLaterPage {
+    let needle = query.keyword.to_uppercase();
+    let mut items = page.items;
+    if !needle.is_empty() {
+        items.retain(|item| {
+            item.title.to_uppercase().contains(&needle)
+                || item
+                    .uploader
+                    .as_deref()
+                    .is_some_and(|uploader| uploader.to_uppercase().contains(&needle))
+        });
+    }
+    match query.order {
+        FavoriteOrder::Mtime => items.sort_by_key(|item| std::cmp::Reverse(item.timestamp)),
+        FavoriteOrder::View => items.sort_by_key(|item| std::cmp::Reverse(item.play)),
+    }
+    WatchLaterPage {
+        items,
+        total: page.total,
+        skipped_count: page.skipped_count,
+    }
 }
 
 pub(crate) fn favorite_video_params(query: &FavoriteQuery) -> Vec<(String, String)> {
@@ -1385,6 +1438,140 @@ mod tests {
         assert_eq!(page.items[2].bvid, "BV1xx411c7mH");
         assert_eq!(page.items[2].timestamp, None);
         assert_eq!(page.items[3].bvid, "BV1xx411c7mJ");
+    }
+
+    #[test]
+    fn watch_later_query_validation_normalizes_order_and_keyword() {
+        assert!(validate_watch_later_query(Some("pubtime"), None).is_err());
+        assert!(
+            validate_watch_later_query(None, Some(&"字".repeat(MAX_KEYWORD_CHARS + 1))).is_err()
+        );
+        assert!(validate_watch_later_query(None, Some("bad\nkeyword")).is_err());
+
+        let default = validate_watch_later_query(None, None).unwrap();
+        assert_eq!(default.order, FavoriteOrder::Mtime);
+        assert_eq!(default.keyword, "");
+        let view = validate_watch_later_query(Some(" View "), Some(" 猫 ")).unwrap();
+        assert_eq!(view.order, FavoriteOrder::View);
+        assert_eq!(view.keyword, "猫");
+    }
+
+    #[test]
+    fn watch_later_query_filters_title_and_uploader_then_sorts() {
+        let body = json!({
+            "code": 0,
+            "data": {
+                "count": 4,
+                "list": [
+                    {
+                        "bvid": "BV1xx411c7mD", "title": "猫 日常", "owner": {"name": "UP甲"},
+                        "state": 0, "stat": {"view": 5}, "add_at": 100
+                    },
+                    {
+                        "bvid": "BV1xx411c7mF", "title": "Cat 合集", "owner": {"name": "UP乙"},
+                        "state": 0, "stat": {"view": 99}, "add_at": 200
+                    },
+                    {
+                        "bvid": "BV1xx411c7mH", "title": "CAT 无数据", "owner": {"name": "UP丙"},
+                        "state": 0
+                    },
+                    {
+                        "bvid": "BV1xx411c7mE", "title": "Dog 训练", "owner": {"name": "CatUp"},
+                        "state": 0, "stat": {"view": 20}, "add_at": 300
+                    },
+                    {"bvid": "BV1xx411c7mG", "title": "gone", "state": -1}
+                ]
+            }
+        });
+        let page = parse_watch_later(&body).unwrap();
+        assert_eq!((page.total, page.skipped_count), (4, 1));
+
+        fn bvids(result: &WatchLaterPage) -> Vec<&str> {
+            result.items.iter().map(|item| item.bvid.as_str()).collect()
+        }
+
+        let by_view = apply_watch_later_query(
+            page.clone(),
+            &validate_watch_later_query(Some("view"), Some("cat")).unwrap(),
+        );
+        assert_eq!(
+            bvids(&by_view),
+            vec!["BV1xx411c7mF", "BV1xx411c7mE", "BV1xx411c7mH"]
+        );
+        assert_eq!((by_view.total, by_view.skipped_count), (4, 1));
+
+        let by_mtime = apply_watch_later_query(
+            page.clone(),
+            &validate_watch_later_query(Some("mtime"), Some("cat")).unwrap(),
+        );
+        assert_eq!(
+            bvids(&by_mtime),
+            vec!["BV1xx411c7mE", "BV1xx411c7mF", "BV1xx411c7mH"]
+        );
+
+        let by_title = apply_watch_later_query(
+            page.clone(),
+            &validate_watch_later_query(None, Some("猫")).unwrap(),
+        );
+        assert_eq!(bvids(&by_title), vec!["BV1xx411c7mD"]);
+
+        let all = apply_watch_later_query(
+            page.clone(),
+            &validate_watch_later_query(Some("mtime"), None).unwrap(),
+        );
+        assert_eq!(
+            bvids(&all),
+            vec![
+                "BV1xx411c7mE",
+                "BV1xx411c7mF",
+                "BV1xx411c7mD",
+                "BV1xx411c7mH"
+            ]
+        );
+
+        let none = apply_watch_later_query(
+            page,
+            &validate_watch_later_query(None, Some("不存在")).unwrap(),
+        );
+        assert!(none.items.is_empty());
+        assert_eq!(none.total, 4);
+    }
+
+    #[test]
+    fn watch_later_query_matches_unicode_case_folds() {
+        let body = json!({
+            "code": 0,
+            "data": {
+                "count": 2,
+                "list": [
+                    {
+                        "bvid": "BV1xx411c7mD", "title": "ΟΔΟΣ", "owner": {"name": "Straße"},
+                        "state": 0
+                    },
+                    {
+                        "bvid": "BV1xx411c7mE", "title": "other", "owner": {"name": "UP"},
+                        "state": 0
+                    }
+                ]
+            }
+        });
+        let page = parse_watch_later(&body).unwrap();
+        for keyword in ["Σ", "σ", "ς", "STRASSE", "straße"] {
+            let filtered = apply_watch_later_query(
+                page.clone(),
+                &validate_watch_later_query(None, Some(keyword)).unwrap(),
+            );
+            let ids: Vec<&str> = filtered
+                .items
+                .iter()
+                .map(|item| item.bvid.as_str())
+                .collect();
+            assert_eq!(
+                ids,
+                vec!["BV1xx411c7mD"],
+                "keyword {keyword} should match across case folds"
+            );
+        }
     }
 
     #[test]
