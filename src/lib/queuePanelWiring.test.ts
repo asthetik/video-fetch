@@ -243,3 +243,37 @@ test("failed rows keep an inline retry action; children indent; done rows open f
   assert.match(item, /className="h-status done" aria-hidden="true"/);
   assert.match(item, /disabled=\{busy\}/, "row actions lock while a group/bulk op runs");
 });
+
+test("idle done preview renders above the summary and folds away when expanded", () => {
+  assert.match(
+    queue,
+    /const \{\s*active: activeTasks,\s*failed,\s*failedTotal,\s*doneJobs,\s*recentDone,\s*\} = partitionQueueTasks\(tasks\);/,
+    "the queue must take the partition's idle completions preview",
+  );
+  assert.match(
+    queue,
+    /<QueuePanel[\s\S]{0,260}?doneJobs=\{doneJobs\}\s*recentDone=\{recentDone\}/,
+    "the panel must receive the idle preview",
+  );
+  assert.match(
+    panel,
+    /doneJobs=\{doneJobs\}\s*recentDone=\{recentDone\}/,
+    "the panel must forward the idle preview to the done footer",
+  );
+  assert.match(
+    footer,
+    /\{!expanded && recentDone\.length > 0 && \([\s\S]{0,400}?<p className="queue-section-label">最近完成<\/p>[\s\S]{0,400}?recentDone\.map\(\(job\) => \(\s*<QueueItemRow/,
+    "the folded, idle footer previews recentDone under a 最近完成 heading",
+  );
+  const recentAt = footer.indexOf('className="done-recent"');
+  const summaryAt = footer.indexOf('className="done-summary"');
+  assert.ok(
+    recentAt > -1 && recentAt < summaryAt,
+    "the preview renders above the sticky summary bar",
+  );
+  assert.match(
+    styles,
+    /\.done-children \.q-row,\n\.done-recent \.q-row \{/,
+    "the preview rows share the expanded done-row styling",
+  );
+});
