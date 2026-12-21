@@ -391,7 +391,7 @@ describe("partitionQueueTasks", () => {
     );
   });
 
-  it("previews the newest done jobs while idle, capped at RECENT_DONE_LIMIT", () => {
+  it("previews the head of doneJobs while idle, capped at RECENT_DONE_LIMIT", () => {
     const jobs = Array.from({ length: RECENT_DONE_LIMIT + 2 }, (_, i) =>
       job(`d${i}`, "done"),
     );
@@ -405,6 +405,20 @@ describe("partitionQueueTasks", () => {
     assert.deepEqual(
       part.recentDone.map((j) => j.id),
       jobs.slice(0, RECENT_DONE_LIMIT).map((j) => j.id),
+    );
+  });
+
+  it("previews a fully done multi-P batch in page order while idle", () => {
+    const jobs = [
+      job("p3", "done", { batch_id: "b", page_index: 3 }),
+      job("p1", "done", { batch_id: "b", page_index: 1 }),
+      job("p2", "done", { batch_id: "b", page_index: 2 }),
+    ];
+    const part = partitionQueueTasks(groupQueueTasks(jobs));
+    assert.equal(part.active.length, 0);
+    assert.deepEqual(
+      part.recentDone.map((j) => j.id),
+      ["p1", "p2", "p3"],
     );
   });
 

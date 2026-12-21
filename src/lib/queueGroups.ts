@@ -4,7 +4,7 @@ import { isActiveStatus, sortJobs } from "./queueJobs.ts";
 /** Failed tasks shown inline before the "在历史查看" link; the rest live in history. */
 export const RECENT_FAILED_LIMIT = 3;
 
-/** Completed rows previewed inline above the folded summary while the queue is idle. */
+/** Done rows previewed above the folded summary while nothing is active. */
 export const RECENT_DONE_LIMIT = 8;
 
 /** Status order used for a task's aggregate: the best child status wins. */
@@ -58,7 +58,7 @@ export interface QueuePartition {
   failedTotal: number;
   /** Every done job (standalone or a done child of a group), sorted for the footer. */
   doneJobs: DownloadJob[];
-  /** Newest done jobs, non-empty only while nothing is active: the idle preview. */
+  /** The first doneJobs entries; non-empty only while nothing is active. */
   recentDone: DownloadJob[];
 }
 
@@ -244,7 +244,7 @@ export function groupQueueTasks(jobs: DownloadJob[]): QueueTask[] {
 /**
  * Split grouped tasks into the panel's areas: active rows, recent failures,
  * the completed jobs behind the sticky footer, and the idle preview of the
- * newest completions shown inside the folded footer.
+ * first completed rows shown inside the folded footer.
  */
 export function partitionQueueTasks(tasks: QueueTask[]): QueuePartition {
   const active: QueueTask[] = [];

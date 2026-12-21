@@ -262,8 +262,18 @@ test("idle done preview renders above the summary and folds away when expanded",
   );
   assert.match(
     footer,
-    /\{!expanded && recentDone\.length > 0 && \([\s\S]{0,400}?<p className="queue-section-label">最近完成<\/p>[\s\S]{0,400}?recentDone\.map\(\(job\) => \(\s*<QueueItemRow/,
-    "the folded, idle footer previews recentDone under a 最近完成 heading",
+    /\{!expanded && recentDone\.length > 0 && \([\s\S]{0,400}?id="queue-done-preview"[\s\S]{0,400}?recentDone\.map\(\(job\) => \(\s*<QueueItemRow/,
+    "the folded, idle footer previews recentDone under its heading",
+  );
+  assert.match(
+    footer,
+    /role="group"\s+aria-labelledby="queue-recent-label"/,
+    "the preview group takes its name from the visible heading",
+  );
+  assert.match(
+    footer,
+    /<p className="queue-section-label" id="queue-recent-label">\s*最近完成\s*<\/p>/,
+    "the 最近完成 heading labels the preview group",
   );
   const recentAt = footer.indexOf('className="done-recent"');
   const summaryAt = footer.indexOf('className="done-summary"');
@@ -275,5 +285,10 @@ test("idle done preview renders above the summary and folds away when expanded",
     styles,
     /\.done-children \.q-row,\n\.done-recent \.q-row \{/,
     "the preview rows share the expanded done-row styling",
+  );
+  assert.match(
+    styles,
+    /\.done-recent \.queue-section-heading \+ \.q-row \{\n  border-top: 0\.5px solid var\(--border-l2\);\n\}/,
+    "the heading keeps the hairline separator the failed section rows get",
   );
 });

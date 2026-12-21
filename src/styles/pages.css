@@ -544,6 +544,10 @@
   border-top: 0.5px solid var(--border-l2);
 }
 
+.done-recent .queue-section-heading + .q-row {
+  border-top: 0.5px solid var(--border-l2);
+}
+
 .done-more {
   display: flex;
   justify-content: center;

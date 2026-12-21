@@ -9,7 +9,7 @@ const DONE_RENDER_LIMIT = 100;
 
 interface QueueDoneFooterProps {
   doneJobs: DownloadJob[];
-  /** Newest completions previewed above the summary while folded and idle. */
+  /** Done rows previewed above the summary while folded; empty unless idle. */
   recentDone: DownloadJob[];
   onClear: () => void;
   busy: boolean;
@@ -19,8 +19,9 @@ interface QueueDoneFooterProps {
 /**
  * Sticky bottom of the queue panel: completed count and known total size,
  * a toggle that expands the completed rows (windowed), and "清空已完成".
- * While idle and folded, the newest completions preview above the summary
- * so a finished download stays visible without expanding.
+ * While folded, the recentDone preview (the panel leaves it empty unless
+ * idle) shows the head of the done list above the summary so a finished
+ * download stays visible without expanding.
  */
 export function QueueDoneFooter({
   doneJobs,
@@ -90,9 +91,16 @@ export function QueueDoneFooter({
         </div>
       )}
       {!expanded && recentDone.length > 0 && (
-        <div className="done-recent" role="group" aria-label="最近完成">
+        <div
+          className="done-recent"
+          id="queue-done-preview"
+          role="group"
+          aria-labelledby="queue-recent-label"
+        >
           <div className="queue-section-heading">
-            <p className="queue-section-label">最近完成</p>
+            <p className="queue-section-label" id="queue-recent-label">
+              最近完成
+            </p>
           </div>
           {recentDone.map((job) => (
             <QueueItemRow
