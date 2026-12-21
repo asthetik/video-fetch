@@ -283,15 +283,35 @@ test("idle done preview swaps order with failures by recency and hides when expa
   assert.match(panel, /\{idleSections\}/, "the keyed sections render in recency order");
   assert.match(
     panel,
-    /const el = activeBeforeRender\.current;\s*activeBeforeRender\.current = null;\s*if \(el === null \|\| !listRef\.current\?\.contains\(el\)\) \{\s*return;\s*\}[\s\S]{0,260}?if \(focusLost\) \{\s*\(el as HTMLElement\)\.focus\(\{ preventScroll: true \}\);\s*\}/,
-    "a reorder restores keyboard focus that the DOM move dropped",
+    /useLayoutEffect\(\(\) => \{\s*if \(previousOrderRef\.current === recentDoneFirst\) \{\s*return;\s*\}\s*previousOrderRef\.current = recentDoneFirst;\s*const el = lastFocusedRef\.current;\s*if \(el === null \|\| !listRef\.current\?\.contains\(el\)\) \{\s*return;\s*\}[\s\S]{0,220}?if \(focusLost\) \{\s*\(el as HTMLElement\)\.focus\(\{ preventScroll: true \}\);\s*\}\s*\}, \[recentDoneFirst\]\);/,
+    "an order flip restores keyboard focus that the DOM move dropped",
   );
-  assert.match(panel, /ref=\{listRef\}/, "the panel tracks its own focusability scope");
   assert.match(
     panel,
-    /activeBeforeRender\.current =\s*activeEl !== null &&[\s\S]{0,160}?activeEl !== document\.documentElement\s*\?\s*activeEl\s*:\s*null;/,
-    "focus is captured as the render begins, before the commit moves the DOM",
+    /onFocusCapture=\{\(event\) => \{\s*lastFocusedRef\.current =\s*event\.target instanceof Element \? event\.target : null;\s*\}\}/,
+    "focus inside the list is tracked from focus events, not during render",
   );
+  assert.match(
+    panel,
+    /onBlurCapture=\{\(event\) => \{[\s\S]{0,200}?!listRef\.current\?\.contains\(event\.relatedTarget\)[\s\S]{0,80}?lastFocusedRef\.current = null;/,
+    "focus moving out of the list clears the restore record",
+  );
+  assert.match(
+    panel,
+    /const clearOnPress = \(\) => \{\s*lastFocusedRef\.current = null;\s*\};/,
+    "any pointer press clears the record so a deliberate blur is never undone",
+  );
+  assert.match(
+    panel,
+    /const recordOnRelease = \(\) => \{\s*const focused = document\.activeElement;\s*if \(focused !== null && listRef\.current\?\.contains\(focused\)\) \{\s*lastFocusedRef\.current = focused;\s*\}\s*\};\s*document\.addEventListener\("pointerdown", clearOnPress\);\s*document\.addEventListener\("pointerup", recordOnRelease\);/,
+    "focus still inside the list is re-recorded on pointerup, after the press's default focus action",
+  );
+  assert.doesNotMatch(
+    panel,
+    /const activeEl = document\.activeElement/,
+    "no DOM reads during render",
+  );
+  assert.match(panel, /ref=\{listRef\}/, "the panel tracks its own focusability scope");
   assert.doesNotMatch(
     footer,
     /recentDone|done-recent/,

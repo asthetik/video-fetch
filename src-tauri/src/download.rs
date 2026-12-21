@@ -52,8 +52,10 @@ pub struct DownloadProgressEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_bytes: Option<u64>,
     /// Persisted write time of the row the event describes (SQLite UTC
-    /// datetime): terminal events carry the freshly written completion or
-    /// failure time so the queue can re-rank before the debounced reload.
+    /// datetime, millisecond precision): terminal events carry the freshly
+    /// written completion or failure time so the queue can re-rank before the
+    /// debounced reload; running ticks omit it, and unrefreshed fallback rows
+    /// clear it rather than assert an outdated time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
 }
@@ -719,7 +721,17 @@ impl DownloadManager {
         db.update_job(&job)?;
         // The write stamps updated_at server-side; re-read so the returned row
         // and the terminal event carry the authoritative timestamp.
-        let job = db.get_job(id).unwrap_or(job);
+        let job = match db.get_job(id) {
+            Ok(fresh) => fresh,
+            Err(e) => {
+                tracing::warn!(target: "core", "download: 终态行回读失败 {id}: {e}");
+                // The row was not refreshed: drop the stale timestamp so the
+                // event and the returned row do not assert an outdated time.
+                let mut stale = job;
+                stale.updated_at = None;
+                stale
+            }
+        };
         drop(db);
 
         self.emit(&job);
@@ -1669,7 +1681,16 @@ impl DownloadManager {
             db.update_job(&job)?;
             // The write stamps updated_at server-side; re-read so the emitted
             // terminal event carries the authoritative timestamp.
-            let job = db.get_job(job_id).unwrap_or(job);
+            let job = match db.get_job(job_id) {
+                Ok(fresh) => fresh,
+                Err(e) => {
+                    tracing::warn!(target: "core", "download: 终态行回读失败 {job_id}: {e}");
+                    // Unrefreshed rows must not assert an outdated timestamp.
+                    let mut stale = job;
+                    stale.updated_at = None;
+                    stale
+                }
+            };
             // cancel() drops the work dir under the same db lock; a failed
             // download's fragments are not a resumable product either.
             if drop_fragments {
@@ -1803,12 +1824,30 @@ impl DownloadManager {
             done.output_path = Some(dest.to_string_lossy().into());
             done.file_size = file_size;
             done.error = None;
-            if let Err(e) = db.update_job(&done) {
-                tracing::error!(target: "core", "download: 状态写入失败 {job_id}: {e}");
+            match db.update_job(&done) {
+                Ok(()) => {
+                    // The write stamps updated_at server-side; re-read so the
+                    // emitted terminal event carries the authoritative timestamp.
+                    match db.get_job(job_id) {
+                        Ok(fresh) => fresh,
+                        Err(e) => {
+                            tracing::warn!(
+                                target: "core",
+                                "download: 终态行回读失败 {job_id}: {e}"
+                            );
+                            let mut stale = done;
+                            stale.updated_at = None;
+                            stale
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::error!(target: "core", "download: 状态写入失败 {job_id}: {e}");
+                    let mut stale = done;
+                    stale.updated_at = None;
+                    stale
+                }
             }
-            // The write stamps updated_at server-side; re-read so the emitted
-            // terminal event carries the authoritative timestamp.
-            db.get_job(job_id).unwrap_or(done)
         };
         // Terminal writes retire the job's stop flag: a pause that raced this
         // completion otherwise leaves a marker no later path would ever clear.

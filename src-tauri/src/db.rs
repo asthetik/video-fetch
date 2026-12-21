@@ -299,7 +299,8 @@ impl Db {
 
     pub fn insert_job(&self, job: &DownloadJob) -> AppResult<()> {
         // Both timestamps survive a restore (the undo snapshot carries the
-        // row); a fresh enqueue passes None and gets datetime('now').
+        // row); a fresh enqueue passes None and gets datetime('now') for
+        // created_at and millisecond precision for updated_at.
         self.conn.execute(
             "INSERT INTO jobs (
                 id, url, video_id, page_index, format_id, audio_format, title, uploader,
@@ -2210,6 +2211,28 @@ mod tests {
             drift.abs() <= 5,
             "updated_at must be stamped at insert time, drifted {drift}s: {fresh_stamp}"
         );
+    }
+
+    #[test]
+    fn progress_pause_and_exact_path_writes_stamp_millisecond_updated_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        let assert_millisecond_stamp = |id: &str, what: &str| {
+            let stamp = db.get_job(id).unwrap().updated_at.unwrap_or_default();
+            assert_eq!(stamp.len(), 23, "{what} must stamp milliseconds: {stamp}");
+            chrono::NaiveDateTime::parse_from_str(&stamp, "%Y-%m-%d %H:%M:%S%.3f")
+                .unwrap_or_else(|e| panic!("{what}: {e}: {stamp}"));
+        };
+        db.insert_job(&sample_job_for_db("ms-tick")).unwrap();
+        assert!(db.update_job_progress("ms-tick", 0.5).unwrap());
+        assert_millisecond_stamp("ms-tick", "progress ticks");
+        db.set_output_path_exact("ms-tick", Some(b"x")).unwrap();
+        assert_millisecond_stamp("ms-tick", "exact-path writes");
+        db.insert_job(&sample_job_for_db("ms-pause")).unwrap();
+        assert_eq!(db.mark_running_and_pending_as_paused().unwrap(), 2);
+        assert_millisecond_stamp("ms-pause", "startup pauses");
     }
 
     #[test]
