@@ -89,6 +89,7 @@ export function BilibiliCollectionsView({
   >([]);
   const [headStuck, setHeadStuck] = useState(false);
   const [scrollRestoreSignal, setScrollRestoreSignal] = useState(0);
+  const [restoreMinHeight, setRestoreMinHeight] = useState<number | null>(null);
   const requestIdRef = useRef(0);
   const inFlightRef = useRef(false);
   const pacingRef = useRef({ lastRequestAt: 0 });
@@ -103,7 +104,11 @@ export function BilibiliCollectionsView({
   const selectionNoticeRef = useRef<HTMLParagraphElement>(null);
   const rootRef = useRef<HTMLElement>(null);
   const headRef = useRef<HTMLDivElement>(null);
+  const topBtnRef = useRef<HTMLButtonElement>(null);
+  const hideBtnRef = useRef<HTMLButtonElement>(null);
+  const headStuckRef = useRef(false);
   const titleRef = useRef<HTMLHeadingElement>(null);
+  const pendingTitleFocusRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const activeRef = useRef(active);
   const dialogOpenRef = useRef(dialogOpen);
@@ -121,6 +126,7 @@ export function BilibiliCollectionsView({
   activeRef.current = active;
   dialogOpenRef.current = dialogOpen;
   onHideRef.current = onHide;
+  headStuckRef.current = headStuck;
   const {
     selected,
     selectedRef,
@@ -157,7 +163,13 @@ export function BilibiliCollectionsView({
         pageShellTop: shellRect?.top ?? null,
       }),
     );
+    const wasStuck = headStuckRef.current;
+    headStuckRef.current = next;
     setHeadStuck((prev) => (prev === next ? prev : next));
+    if (wasStuck && !next && document.activeElement === topBtnRef.current) {
+      // Hiding the top control while it owns focus would drop focus to body.
+      hideBtnRef.current?.focus({ preventScroll: true });
+    }
   }, []);
 
   const scheduleScrollUi = useCallback(() => {
@@ -197,11 +209,20 @@ export function BilibiliCollectionsView({
       const targetTop = Math.max(0, top);
       scrollElementToTop(main, targetTop, smooth, prefersReducedMotion());
       pageScrollRef.current = targetTop;
-      pendingRestoreRef.current = null;
       if (armPending) {
         pendingScrollTopRef.current = targetTop;
+        pendingRestoreRef.current = null;
+      } else if (
+        pendingRestoreRef.current &&
+        !pendingRestoreRef.current.settled
+      ) {
+        // A newer scroll command arrived while a reload-bound restore is still
+        // pending: keep the binding so the reload settles at the new target.
+        pendingRestoreRef.current.top = targetTop;
+        pendingScrollTopRef.current = null;
       } else {
         pendingScrollTopRef.current = null;
+        pendingRestoreRef.current = null;
       }
       if (focusTitle) {
         titleRef.current?.focus({ preventScroll: true });
@@ -370,8 +391,19 @@ export function BilibiliCollectionsView({
 
   useEffect(() => {
     const pendingTop = pendingScrollTopRef.current;
+    const card =
+      pendingTop !== null
+        ? rootRef.current?.querySelector<HTMLElement>(".bili-wb-main")
+        : null;
+    const cardHeight = card?.getBoundingClientRect().height ?? 0;
     pendingScrollTopRef.current = null;
     pendingRestoreRef.current = null;
+    // Keep the loading card tall enough to hold the pending scroll target;
+    // otherwise clearing the rows clamps the viewport to the page top until
+    // the matching reload settles.
+    setRestoreMinHeight(
+      pendingTop !== null && cardHeight > 0 ? Math.ceil(cardHeight) : null,
+    );
     requestIdRef.current += 1;
     inFlightRef.current = false;
     pageRef.current = 1;
@@ -497,8 +529,17 @@ export function BilibiliCollectionsView({
     if (!main) return;
     main.scrollTop = pending.top;
     pageScrollRef.current = pending.top;
+    setRestoreMinHeight(null);
     updateScrollUi();
   }, [scrollRestoreSignal, active, updateScrollUi]);
+
+  // Folder/Watch Later switches focus the heading only after its new text has
+  // committed, so assistive tech announces the selected collection.
+  useLayoutEffect(() => {
+    if (!pendingTitleFocusRef.current) return;
+    pendingTitleFocusRef.current = false;
+    titleRef.current?.focus({ preventScroll: true });
+  }, [activeTarget]);
 
   useEffect(() => {
     scheduleScrollUi();
@@ -548,6 +589,7 @@ export function BilibiliCollectionsView({
     );
     pendingScrollTopRef.current = null;
     pendingRestoreRef.current = null;
+    setRestoreMinHeight(null);
     const main = rootRef.current?.closest<HTMLElement>(".main") ?? null;
     if (main) {
       scrollElementToTop(main, 0, false, true);
@@ -569,7 +611,8 @@ export function BilibiliCollectionsView({
     clearSelection();
     resetQuery();
     setActiveTarget(folder.id);
-    scrollToWorkbench({ armPending: true });
+    pendingTitleFocusRef.current = true;
+    scrollToWorkbench({ armPending: true, focusTitle: false });
   }
 
   function selectWatchLater() {
@@ -577,7 +620,8 @@ export function BilibiliCollectionsView({
     clearSelection();
     resetQuery();
     setActiveTarget("watchlater");
-    scrollToWorkbench({ armPending: true });
+    pendingTitleFocusRef.current = true;
+    scrollToWorkbench({ armPending: true, focusTitle: false });
   }
 
   function selectOrder(value: FavoriteOrder) {
@@ -787,7 +831,14 @@ export function BilibiliCollectionsView({
         ))}
       </aside>
 
-      <div className="bili-wb-main">
+      <div
+        className="bili-wb-main"
+        style={
+          restoreMinHeight !== null
+            ? { minHeight: restoreMinHeight }
+            : undefined
+        }
+      >
         <div
           className={`bili-wb-head${headStuck ? " is-stuck" : ""}`}
           ref={headRef}
@@ -811,6 +862,7 @@ export function BilibiliCollectionsView({
               type="button"
               className="bili-top-btn"
               data-action="collections-scroll-top"
+              ref={topBtnRef}
               aria-label="回到收藏夹顶部"
               aria-hidden={headStuck ? undefined : true}
               tabIndex={headStuck ? 0 : -1}
@@ -823,6 +875,7 @@ export function BilibiliCollectionsView({
               type="button"
               className="btn btn-ghost btn-sm bili-hide-btn"
               data-action="collections-hide"
+              ref={hideBtnRef}
               aria-keyshortcuts="Escape"
               title="隐藏收藏夹（Esc）"
               onClick={onHide}

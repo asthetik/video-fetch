@@ -372,9 +372,15 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
   assert.match(collections, /workbenchOffsetTop/);
   assert.match(collections, /const \[headStuck, setHeadStuck\] = useState\(false\);/);
   assert.match(collections, /const \[scrollRestoreSignal, setScrollRestoreSignal\] = useState\(0\);/);
+  assert.match(collections, /const \[restoreMinHeight, setRestoreMinHeight\] = useState<number \| null>\(null\);/);
   assert.match(collections, /const rootRef = useRef<HTMLElement>\(null\);/);
   assert.match(collections, /const headRef = useRef<HTMLDivElement>\(null\);/);
+  assert.match(collections, /const topBtnRef = useRef<HTMLButtonElement>\(null\);/);
+  assert.match(collections, /const hideBtnRef = useRef<HTMLButtonElement>\(null\);/);
+  assert.match(collections, /const headStuckRef = useRef\(false\);/);
+  assert.match(collections, /headStuckRef\.current = headStuck;/);
   assert.match(collections, /const titleRef = useRef<HTMLHeadingElement>\(null\);/);
+  assert.match(collections, /const pendingTitleFocusRef = useRef\(false\);/);
   assert.match(collections, /const searchInputRef = useRef<HTMLInputElement>\(null\);/);
   assert.match(collections, /const pageScrollRef = useRef\(0\);/);
   assert.match(collections, /const pendingScrollTopRef = useRef<number \| null>\(null\);/);
@@ -382,24 +388,32 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
     collections,
     /const pendingRestoreRef = useRef<\{\s*requestId: number;\s*top: number;\s*settled: boolean;\s*\} \| null>\(\s*null,?\s*\);/,
   );
+  assert.match(
+    collections,
+    /if \(wasStuck && !next && document\.activeElement === topBtnRef\.current\) \{[\s\S]{0,200}hideBtnRef\.current\?\.focus\(\{ preventScroll: true \}\);\s*\}/,
+  );
   assert.match(collections, /armPending = false,/);
   assert.match(
     collections,
-    /const targetTop = Math\.max\(0, top\);\s*scrollElementToTop\(main, targetTop, smooth, prefersReducedMotion\(\)\);\s*pageScrollRef\.current = targetTop;\s*pendingRestoreRef\.current = null;\s*if \(armPending\) \{\s*pendingScrollTopRef\.current = targetTop;\s*\} else \{\s*pendingScrollTopRef\.current = null;\s*\}/,
+    /const targetTop = Math\.max\(0, top\);\s*scrollElementToTop\(main, targetTop, smooth, prefersReducedMotion\(\)\);\s*pageScrollRef\.current = targetTop;\s*if \(armPending\) \{\s*pendingScrollTopRef\.current = targetTop;\s*pendingRestoreRef\.current = null;/,
   );
-  // The reset effect binds a pending target to the exact reload request, and
-  // each matching loader finally marks it settled and signals a layout-effect
-  // restore after the new rows commit.
   assert.match(
     collections,
-    /const pendingTop = pendingScrollTopRef\.current;\s*pendingScrollTopRef\.current = null;\s*pendingRestoreRef\.current = null;/,
+    /else if \(\s*pendingRestoreRef\.current &&\s*!pendingRestoreRef\.current\.settled\s*\) \{[\s\S]{0,300}pendingRestoreRef\.current\.top = targetTop;\s*pendingScrollTopRef\.current = null;/,
+  );
+  // The reset effect binds a pending target to the exact reload request and
+  // preserves card height while rows are cleared; each matching loader finally
+  // marks it settled and signals a layout-effect restore after rows commit.
+  assert.match(
+    collections,
+    /const pendingTop = pendingScrollTopRef\.current;[\s\S]{0,500}setRestoreMinHeight\(\s*pendingTop !== null && cardHeight > 0 \? Math\.ceil\(cardHeight\) : null,\s*\);/,
   );
   assert.match(
     collections,
     /pendingRestoreRef\.current = \{\s*requestId: requestIdRef\.current,\s*top: pendingTop,\s*settled: activeTarget === null,\s*\};/,
   );
   const loaderSignal =
-    /if \(pendingRestoreRef\.current\?\.requestId === requestId\) \{\s*pendingRestoreRef\.current\.settled = true;\s*setScrollRestoreSignal\(\(n\) => n \+ 1\);\s*\}/;
+    /finally \{[\s\S]{0,220}if \(requestIdRef\.current === requestId\) \{[\s\S]{0,180}if \(pendingRestoreRef\.current\?\.requestId === requestId\) \{\s*pendingRestoreRef\.current\.settled = true;\s*setScrollRestoreSignal\(\(n\) => n \+ 1\);\s*\}/;
   const watchLaterLoader =
     /const loadWatchLater = useCallback\([\s\S]*?\n  \}, \[onAuthInvalid, clearSelection\]\);/.exec(
       collections,
@@ -415,11 +429,23 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
     )?.[0] ?? "";
   assert.ok(resetEffect);
   const bindingIndex = resetEffect.indexOf("pendingRestoreRef.current = {");
-  assert.ok(bindingIndex > resetEffect.indexOf("loadWatchLaterRef.current()"));
-  assert.ok(bindingIndex > resetEffect.indexOf("loadFolderPageRef.current("));
+  const watchLaterCall = resetEffect.indexOf("loadWatchLaterRef.current()");
+  const folderCall = resetEffect.indexOf("loadFolderPageRef.current(");
+  assert.ok(watchLaterCall >= 0, "reset effect must invoke loadWatchLater");
+  assert.ok(folderCall >= 0, "reset effect must invoke loadFolderPage");
+  assert.ok(bindingIndex > watchLaterCall);
+  assert.ok(bindingIndex > folderCall);
   assert.match(
     collections,
-    /useLayoutEffect\(\(\) => \{\s*const pending = pendingRestoreRef\.current;\s*if \(!pending \|\| !pending\.settled \|\| !activeRef\.current\) return;\s*pendingRestoreRef\.current = null;[\s\S]*?main\.scrollTop = pending\.top;\s*pageScrollRef\.current = pending\.top;\s*updateScrollUi\(\);/,
+    /useLayoutEffect\(\(\) => \{\s*const pending = pendingRestoreRef\.current;\s*if \(!pending \|\| !pending\.settled \|\| !activeRef\.current\) return;\s*pendingRestoreRef\.current = null;[\s\S]*?main\.scrollTop = pending\.top;\s*pageScrollRef\.current = pending\.top;\s*setRestoreMinHeight\(null\);\s*updateScrollUi\(\);\s*\}, \[scrollRestoreSignal, active, updateScrollUi\]\);/,
+  );
+  assert.match(
+    collections,
+    /useLayoutEffect\(\(\) => \{\s*if \(!pendingTitleFocusRef\.current\) return;\s*pendingTitleFocusRef\.current = false;\s*titleRef\.current\?\.focus\(\{ preventScroll: true \}\);\s*\}, \[activeTarget\]\);/,
+  );
+  assert.match(
+    collections,
+    /style=\{\s*restoreMinHeight !== null\s*\? \{ minHeight: restoreMinHeight \}\s*: undefined\s*\}/,
   );
   assert.match(
     collections,
@@ -436,6 +462,8 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
   );
   assert.match(collections, /className="bili-wb-head-actions"/);
   assert.match(collections, /data-action="collections-scroll-top"/);
+  assert.match(collections, /ref=\{topBtnRef\}/);
+  assert.match(collections, /ref=\{hideBtnRef\}/);
   assert.match(collections, /aria-label="回到收藏夹顶部"/);
   assert.match(collections, /aria-hidden=\{headStuck \? undefined : true\}/);
   assert.match(collections, /tabIndex=\{headStuck \? 0 : -1\}/);
@@ -512,11 +540,11 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
   // Selectors, ordering, search and top-entry switches reset to the top.
   assert.match(
     collections,
-    /function selectFolder\(folder: FavoriteFolder\) \{[\s\S]*?setActiveTarget\(folder\.id\);\s*scrollToWorkbench\(\{ armPending: true \}\);/,
+    /function selectFolder\(folder: FavoriteFolder\) \{[\s\S]*?setActiveTarget\(folder\.id\);\s*pendingTitleFocusRef\.current = true;\s*scrollToWorkbench\(\{ armPending: true, focusTitle: false \}\);/,
   );
   assert.match(
     collections,
-    /function selectWatchLater\(\) \{[\s\S]*?setActiveTarget\("watchlater"\);\s*scrollToWorkbench\(\{ armPending: true \}\);/,
+    /function selectWatchLater\(\) \{[\s\S]*?setActiveTarget\("watchlater"\);\s*pendingTitleFocusRef\.current = true;\s*scrollToWorkbench\(\{ armPending: true, focusTitle: false \}\);/,
   );
   assert.match(
     collections,
@@ -561,7 +589,7 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
   // scrolls a tabbable control into view.
   assert.match(
     pagesCss,
-    /\.bilibili-workbench \.space-row input\[type="checkbox"\],\s*\.bilibili-workbench \.segment-item,\s*\.bilibili-workbench \.space-search,\s*\.bilibili-workbench \.bili-wb-scroll \.btn,\s*\.bilibili-workbench \.bili-wb-scroll summary\s*\{\s*scroll-margin-top: 72px;/,
+    /\.bilibili-workbench \.space-row input\[type="checkbox"\],\s*\.bilibili-workbench \.segment-item,\s*\.bilibili-workbench \.space-search,\s*\.bilibili-workbench \.bili-wb-scroll \.btn,\s*\.bilibili-workbench \.bili-wb-scroll summary,\s*\.bilibili-workbench \.bili-batch-bar \.btn\s*\{\s*scroll-margin-top: 72px;/,
   );
   // Header title line stays single-line (badge never wraps the header taller).
   assert.match(
