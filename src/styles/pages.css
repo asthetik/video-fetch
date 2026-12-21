@@ -2249,7 +2249,8 @@
 .bilibili-workbench .segment-item,
 .bilibili-workbench .space-search,
 .bilibili-workbench .bili-wb-scroll .btn,
-.bilibili-workbench .bili-wb-scroll summary {
+.bilibili-workbench .bili-wb-scroll summary,
+.bilibili-workbench .bili-batch-bar .btn {
   scroll-margin-top: 72px;
 }
 
