@@ -675,6 +675,7 @@ async fn youtube_job_downloads_with_deno_and_without_bilibili_cookies() {
                 created_at: None,
                 batch_id: None,
                 platform: "youtube".into(),
+                updated_at: None,
             },
             false,
         )

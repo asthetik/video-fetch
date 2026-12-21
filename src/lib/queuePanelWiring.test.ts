@@ -161,14 +161,19 @@ test("clear-finished confirms and warns that history done/failed rows are cleare
 
 test("done footer is sticky, folded by default, and guarded against zero-byte copy", () => {
   assert.match(
-    footer,
-    /const \[expanded, setExpanded\] = useState\(false\);/,
-    "the footer itself owns the folded default so a remount after clearing resets it",
+    panel,
+    /const \[doneExpanded, setDoneExpanded\] = useState\(false\);/,
+    "the panel owns the folded default so the preview and the expanded list can swap order",
+  );
+  assert.match(
+    panel,
+    /useEffect\(\(\) => \{\s*if \(doneJobs\.length === 0\) \{\s*setDoneExpanded\(false\);\s*\}\s*\}, \[doneJobs\.length\]\);/,
+    "the completed list refolds when the footer unmounts with an empty done list",
   );
   assert.doesNotMatch(
-    panel,
-    /doneExpanded/,
-    "the panel must not hold the completed-list expansion: it survives the footer unmounting",
+    footer,
+    /setExpanded|useState\(false\)/,
+    "the footer takes the expansion as a prop; its window state resets on unmount",
   );
   const doneSummary = /\.done-summary \{([\s\S]*?)\n\}/.exec(styles)?.[1] ?? "";
   assert.match(
@@ -244,42 +249,47 @@ test("failed rows keep an inline retry action; children indent; done rows open f
   assert.match(item, /disabled=\{busy\}/, "row actions lock while a group/bulk op runs");
 });
 
-test("idle done preview renders above the summary and folds away when expanded", () => {
+test("idle done preview swaps order with failures by recency and hides when expanded", () => {
   assert.match(
     queue,
-    /const \{\s*active: activeTasks,\s*failed,\s*failedTotal,\s*doneJobs,\s*recentDone,\s*\} = partitionQueueTasks\(tasks\);/,
-    "the queue must take the partition's idle completions preview",
+    /const \{\s*active: activeTasks,\s*failed,\s*failedTotal,\s*doneJobs,\s*recentDone,\s*recentDoneFirst,\s*\} = partitionQueueTasks\(tasks\);/,
+    "the queue must take the partition's idle preview and ordering flag",
   );
   assert.match(
     queue,
-    /<QueuePanel[\s\S]{0,260}?doneJobs=\{doneJobs\}\s*recentDone=\{recentDone\}/,
-    "the panel must receive the idle preview",
+    /<QueuePanel[\s\S]{0,260}?doneJobs=\{doneJobs\}\s*recentDone=\{recentDone\}\s*recentDoneFirst=\{recentDoneFirst\}/,
+    "the panel must receive the idle preview and its ordering",
   );
   assert.match(
     panel,
-    /doneJobs=\{doneJobs\}\s*recentDone=\{recentDone\}/,
-    "the panel must forward the idle preview to the done footer",
+    /const recentDonePreview =\s*!doneExpanded && recentDone\.length > 0 \? \([\s\S]{0,400}?id="queue-done-preview"[\s\S]{0,400}?recentDone\.map\(\(job\) => \(\s*<QueueItemRow/,
+    "the folded, idle panel previews recentDone under its heading",
   );
   assert.match(
-    footer,
-    /\{!expanded && recentDone\.length > 0 && \([\s\S]{0,400}?id="queue-done-preview"[\s\S]{0,400}?recentDone\.map\(\(job\) => \(\s*<QueueItemRow/,
-    "the folded, idle footer previews recentDone under its heading",
-  );
-  assert.match(
-    footer,
+    panel,
     /role="group"\s+aria-labelledby="queue-recent-label"/,
     "the preview group takes its name from the visible heading",
   );
   assert.match(
-    footer,
+    panel,
     /<p className="queue-section-label" id="queue-recent-label">\s*最近完成\s*<\/p>/,
     "the 最近完成 heading labels the preview group",
   );
-  const recentAt = footer.indexOf('className="done-recent"');
-  const summaryAt = footer.indexOf('className="done-summary"');
+  assert.match(
+    panel,
+    /\{recentDoneFirst \? \(\s*<>\s*\{recentDonePreview\}\s*\{failedSection\}\s*<\/>\s*\) : \(\s*<>\s*\{failedSection\}\s*\{recentDonePreview\}\s*<\/>\s*\)\}/,
+    "the preview goes above the failed section only when recentDoneFirst",
+  );
+  assert.doesNotMatch(
+    footer,
+    /recentDone|done-recent/,
+    "the footer no longer renders the preview: it owns only the expanded list and summary",
+  );
+  const previewAt = panel.indexOf('className="done-recent"');
+  const footerAt = panel.indexOf("<QueueDoneFooter");
   assert.ok(
-    recentAt > -1 && recentAt < summaryAt,
-    "the preview renders above the sticky summary bar",
+    previewAt > -1 && previewAt < footerAt,
+    "the preview renders above the sticky summary footer",
   );
   assert.match(
     styles,

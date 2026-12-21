@@ -220,6 +220,11 @@ pub struct DownloadJob {
     /// Row creation time (SQLite UTC datetime), exposed for history grouping.
     #[serde(default)]
     pub created_at: Option<String>,
+    /// Row's last write time (SQLite UTC datetime): the completion or
+    /// failure time for terminal rows, exposed so the queue can rank the
+    /// recent-completed and recent-failed sections against each other.
+    #[serde(default)]
+    pub updated_at: Option<String>,
     /// Batch this job belongs to (multi-P enqueue or one space batch call).
     /// None for single-job enqueues and legacy rows.
     #[serde(default)]
@@ -447,6 +452,7 @@ mod wire_contract_tests {
             duration_secs: Some(300),
             file_size: Some(104857600),
             created_at: Some("2026-01-01 00:00:00".into()),
+            updated_at: Some("2026-01-01 00:00:00".into()),
             batch_id: None,
             platform: "bilibili".into(),
         };
@@ -749,5 +755,6 @@ mod wire_contract_tests {
         let job: DownloadJob = serde_json::from_value(value).unwrap();
         assert_eq!(job.platform, "bilibili");
         assert!(job.batch_id.is_none());
+        assert!(job.updated_at.is_none());
     }
 }

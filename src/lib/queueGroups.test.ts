@@ -437,4 +437,105 @@ describe("partitionQueueTasks", () => {
     );
     assert.deepEqual(part.recentDone, []);
   });
+
+  it("orders doneJobs and the preview by completion time, newest first", () => {
+    const jobs = [
+      job("d-old", "done", { updated_at: "2026-12-16 10:00:00" }),
+      job("d-new", "done", { updated_at: "2026-12-21 13:51:39" }),
+      job("d-mid", "done", { updated_at: "2026-12-17 12:00:00" }),
+      job("d-undated", "done"),
+    ];
+    const part = partitionQueueTasks(groupQueueTasks(jobs));
+    assert.deepEqual(
+      part.doneJobs.map((j) => j.id),
+      ["d-new", "d-mid", "d-old", "d-undated"],
+    );
+    assert.deepEqual(
+      part.recentDone.map((j) => j.id),
+      ["d-new", "d-mid", "d-old", "d-undated"],
+    );
+  });
+
+  it("orders multi-P done children by completion time, not page order", () => {
+    const jobs = [
+      job("p1", "done", {
+        batch_id: "b",
+        page_index: 1,
+        updated_at: "2026-12-21 13:00:00",
+      }),
+      job("p2", "done", {
+        batch_id: "b",
+        page_index: 2,
+        updated_at: "2026-12-21 13:02:00",
+      }),
+      job("p3", "done", {
+        batch_id: "b",
+        page_index: 3,
+        updated_at: "2026-12-21 13:01:00",
+      }),
+    ];
+    const part = partitionQueueTasks(groupQueueTasks(jobs));
+    assert.deepEqual(
+      part.recentDone.map((j) => j.id),
+      ["p2", "p3", "p1"],
+    );
+  });
+
+  it("puts the idle preview first only when the newest completion is newer", () => {
+    const doneNewer = partitionQueueTasks(
+      groupQueueTasks([
+        job("f1", "failed", { updated_at: "2026-12-15 11:04:04" }),
+        job("d1", "done", { updated_at: "2026-12-21 13:51:39" }),
+      ]),
+    );
+    assert.equal(doneNewer.recentDoneFirst, true);
+    assert.deepEqual(
+      doneNewer.recentDone.map((j) => j.id),
+      ["d1"],
+    );
+    const failNewer = partitionQueueTasks(
+      groupQueueTasks([
+        job("f1", "failed", { updated_at: "2026-12-21 13:51:40" }),
+        job("d1", "done", { updated_at: "2026-12-21 13:51:39" }),
+      ]),
+    );
+    assert.equal(failNewer.recentDoneFirst, false);
+    const tied = partitionQueueTasks(
+      groupQueueTasks([
+        job("f1", "failed", { updated_at: "2026-12-21 13:51:39" }),
+        job("d1", "done", { updated_at: "2026-12-21 13:51:39" }),
+      ]),
+    );
+    assert.equal(tied.recentDoneFirst, false, "a tie keeps failures on top");
+  });
+
+  it("stays failure-first when either side has no timestamp", () => {
+    const undatedDone = partitionQueueTasks(
+      groupQueueTasks([
+        job("f1", "failed", { updated_at: "2026-12-15 11:04:04" }),
+        job("d1", "done"),
+      ]),
+    );
+    assert.equal(undatedDone.recentDoneFirst, false);
+    const undatedFailed = partitionQueueTasks(
+      groupQueueTasks([
+        job("f1", "failed"),
+        job("d1", "done", { updated_at: "2026-12-21 13:51:39" }),
+      ]),
+    );
+    assert.equal(undatedFailed.recentDoneFirst, false);
+  });
+
+  it("compares the newest failure across every failed row, not just the capped slice", () => {
+    const jobs = [
+      job("f1", "failed", { updated_at: "2026-12-10 00:00:00" }),
+      job("f2", "failed", { updated_at: "2026-12-10 00:00:00" }),
+      job("f3", "failed", { updated_at: "2026-12-10 00:00:00" }),
+      job("f4", "failed", { updated_at: "2026-12-22 00:00:00" }),
+      job("d1", "done", { updated_at: "2026-12-21 13:51:39" }),
+    ];
+    const part = partitionQueueTasks(groupQueueTasks(jobs));
+    assert.equal(part.failed.length, RECENT_FAILED_LIMIT);
+    assert.equal(part.recentDoneFirst, false);
+  });
 });

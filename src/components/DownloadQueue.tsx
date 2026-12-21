@@ -468,6 +468,7 @@ export function DownloadQueue({
     failedTotal,
     doneJobs,
     recentDone,
+    recentDoneFirst,
   } = partitionQueueTasks(tasks);
   const hasRows =
     activeTasks.length > 0 || failed.length > 0 || doneJobs.length > 0;
@@ -589,6 +590,7 @@ export function DownloadQueue({
           failedTotal={failedTotal}
           doneJobs={doneJobs}
           recentDone={recentDone}
+          recentDoneFirst={recentDoneFirst}
           actions={rowActions}
           groupActions={groupActions}
           onOpenHistory={onOpenHistory}

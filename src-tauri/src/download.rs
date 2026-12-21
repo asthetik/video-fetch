@@ -2415,6 +2415,7 @@ mod tests {
             created_at: None,
             batch_id: None,
             platform: "bilibili".into(),
+            updated_at: None,
         }
     }
 

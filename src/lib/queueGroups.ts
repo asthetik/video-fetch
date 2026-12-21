@@ -56,10 +56,15 @@ export interface QueuePartition {
   failed: QueueTask[];
   /** Total failed jobs across every task, for the "共 N 条" history link. */
   failedTotal: number;
-  /** Every done job (standalone or a done child of a group), sorted for the footer. */
+  /** Every done job (standalone or a done child of a group), newest completion first. */
   doneJobs: DownloadJob[];
   /** The first doneJobs entries; non-empty only while nothing is active. */
   recentDone: DownloadJob[];
+  /**
+   * True when the newest completion is newer than the newest failure; the
+   * idle preview then renders above the failed section instead of below it.
+   */
+  recentDoneFirst: boolean;
 }
 
 function bestStatus(jobs: DownloadJob[]): JobStatus {
@@ -242,20 +247,49 @@ export function groupQueueTasks(jobs: DownloadJob[]): QueueTask[] {
 }
 
 /**
+ * Order done rows by completion time: `updated_at` descending (SQLite UTC
+ * datetimes compare lexicographically). Rows without a timestamp keep their
+ * relative order after timestamped rows.
+ */
+function sortDoneByCompletion(jobs: DownloadJob[]): DownloadJob[] {
+  return [...jobs].sort((a, b) => {
+    const av = a.updated_at ?? "";
+    const bv = b.updated_at ?? "";
+    if (av === bv) {
+      return 0;
+    }
+    if (!av) {
+      return 1;
+    }
+    if (!bv) {
+      return -1;
+    }
+    return av < bv ? 1 : -1;
+  });
+}
+
+/**
  * Split grouped tasks into the panel's areas: active rows, recent failures,
  * the completed jobs behind the sticky footer, and the idle preview of the
- * first completed rows shown inside the folded footer.
+ * first completed rows. `recentDoneFirst` reports whether the newest
+ * completion is newer than the newest failure so the two idle sections can
+ * be ordered by recency.
  */
 export function partitionQueueTasks(tasks: QueueTask[]): QueuePartition {
   const active: QueueTask[] = [];
   const failedAll: QueueTask[] = [];
   const doneJobs: DownloadJob[] = [];
   let failedTotal = 0;
+  let latestFailed: string | null = null;
   for (const task of tasks) {
     const jobs = task.kind === "single" ? [task.job] : task.jobs;
     for (const job of jobs) {
       if (job.status === "failed") {
         failedTotal += 1;
+        const stamp = job.updated_at ?? null;
+        if (stamp && (latestFailed === null || stamp > latestFailed)) {
+          latestFailed = stamp;
+        }
       } else if (job.status === "done") {
         doneJobs.push(job);
       }
@@ -266,7 +300,8 @@ export function partitionQueueTasks(tasks: QueueTask[]): QueuePartition {
       failedAll.push(task);
     }
   }
-  const orderedDone = sortJobs(doneJobs);
+  const orderedDone = sortDoneByCompletion(doneJobs);
+  const latestDone = orderedDone[0]?.updated_at ?? null;
   return {
     active,
     failed: failedAll.slice(0, RECENT_FAILED_LIMIT),
@@ -276,5 +311,8 @@ export function partitionQueueTasks(tasks: QueueTask[]): QueuePartition {
     // the folded footer instead of pushing active rows down.
     recentDone:
       active.length === 0 ? orderedDone.slice(0, RECENT_DONE_LIMIT) : [],
+    // A tie keeps the failures on top, like the layout before timestamps.
+    recentDoneFirst:
+      latestDone !== null && latestFailed !== null && latestDone > latestFailed,
   };
 }

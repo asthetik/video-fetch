@@ -298,6 +298,8 @@ impl Db {
     }
 
     pub fn insert_job(&self, job: &DownloadJob) -> AppResult<()> {
+        // Both timestamps survive a restore (the undo snapshot carries the
+        // row); a fresh enqueue passes None and gets datetime('now').
         self.conn.execute(
             "INSERT INTO jobs (
                 id, url, video_id, page_index, format_id, audio_format, title, uploader,
@@ -306,7 +308,7 @@ impl Db {
                 created_at, updated_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                COALESCE(?19, datetime('now')), datetime('now')
+                COALESCE(?19, datetime('now')), COALESCE(?20, datetime('now'))
             )",
             params![
                 job.id,
@@ -328,6 +330,7 @@ impl Db {
                 job.duration_secs.map(|v| v as i64),
                 job.file_size.map(|v| v as i64),
                 job.created_at,
+                job.updated_at,
             ],
         )?;
         Ok(())
@@ -403,7 +406,7 @@ impl Db {
                 id, url, video_id, page_index, format_id, title, output_template,
                 status, progress, error, output_path, audio_format,
                 thumbnail_url, duration_secs, file_size, created_at, uploader,
-                batch_id, platform
+                batch_id, platform, updated_at
             FROM jobs
             ORDER BY created_at DESC, id DESC",
         )?;
@@ -429,6 +432,7 @@ impl Db {
                 uploader: row.get::<_, Option<String>>(16)?.unwrap_or_default(),
                 batch_id: row.get(17)?,
                 platform: row.get(18)?,
+                updated_at: row.get(19)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
@@ -447,7 +451,7 @@ impl Db {
                 id, url, video_id, page_index, format_id, title, output_template,
                 status, progress, error, output_path, audio_format,
                 thumbnail_url, duration_secs, file_size, created_at, uploader,
-                batch_id, platform
+                batch_id, platform, updated_at
             FROM jobs
             WHERE id = ?1",
         )?;
@@ -474,6 +478,7 @@ impl Db {
                     uploader: row.get::<_, Option<String>>(16)?.unwrap_or_default(),
                     batch_id: row.get(17)?,
                     platform: row.get(18)?,
+                    updated_at: row.get(19)?,
                 })
             })
             .optional()?;
@@ -1450,6 +1455,7 @@ mod tests {
             created_at: None,
             batch_id: None,
             platform: "bilibili".into(),
+            updated_at: None,
         }
     }
 
@@ -1474,6 +1480,7 @@ mod tests {
             created_at: None,
             batch_id: None,
             platform: "bilibili".into(),
+            updated_at: None,
         }
     }
 
@@ -2158,6 +2165,41 @@ mod tests {
             "a restored row keeps its original timestamp; the graveyard \
              promises timestamps survive the undo"
         );
+    }
+
+    #[test]
+    fn insert_preserves_an_explicit_updated_at_and_stamps_a_fresh_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        let mut restored = sample_job_for_db("ts-2");
+        restored.updated_at = Some("2026-01-02 03:04:05".into());
+        db.insert_job(&restored).unwrap();
+        assert_eq!(
+            db.get_job("ts-2").unwrap().updated_at.as_deref(),
+            Some("2026-01-02 03:04:05"),
+            "a restored row keeps its terminal timestamp so undo cannot \
+             make an old failure look newly failed"
+        );
+        assert_eq!(
+            db.list_jobs()
+                .unwrap()
+                .into_iter()
+                .find(|j| j.id == "ts-2")
+                .and_then(|j| j.updated_at),
+            Some("2026-01-02 03:04:05".into()),
+            "list_jobs maps the updated_at column"
+        );
+        let fresh = sample_job_for_db("ts-3");
+        db.insert_job(&fresh).unwrap();
+        let fresh_stamp = db
+            .get_job("ts-3")
+            .unwrap()
+            .updated_at
+            .expect("a fresh row gets datetime('now') for updated_at");
+        chrono::NaiveDateTime::parse_from_str(&fresh_stamp, "%Y-%m-%d %H:%M:%S")
+            .expect("updated_at must be a SQLite UTC datetime");
     }
 
     #[test]

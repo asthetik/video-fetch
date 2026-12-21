@@ -1336,6 +1336,7 @@ async fn enqueue_download_impl(state: &AppState, args: EnqueueArgs) -> AppResult
             created_at: None,
             batch_id: batch_id.clone(),
             platform: platform_name.clone(),
+            updated_at: None,
         };
         last = Some(
             state
@@ -1492,6 +1493,7 @@ pub(crate) fn batch_item_to_job(
         created_at: None,
         batch_id: None,
         platform: platform_name,
+        updated_at: None,
     }
 }
 
@@ -1671,6 +1673,7 @@ pub(crate) fn youtube_batch_item_to_job(
         created_at: None,
         batch_id: None,
         platform: platform::Platform::YouTube.as_str().to_string(),
+        updated_at: None,
     }
 }
 
@@ -3610,6 +3613,7 @@ mod tests {
             created_at: None,
             batch_id: None,
             platform: "bilibili".into(),
+            updated_at: None,
         }
     }
 
@@ -3882,6 +3886,7 @@ mod openable_roots_delete_tests {
             created_at: None,
             batch_id: None,
             platform: "bilibili".into(),
+            updated_at: None,
         }
     }
 
@@ -3951,14 +3956,31 @@ mod openable_roots_delete_tests {
 
     #[tokio::test]
     async fn record_only_delete_then_restore_roundtrips_the_row() {
-        let (_root, state) = stray_output_job();
+        let (_root, state) = state_with_history(|root| {
+            let stray = root.join("elsewhere");
+            std::fs::create_dir_all(&stray).unwrap();
+            let mut job = finished_job("job-1", &stray.join("clip.mp4"));
+            job.updated_at = Some("2026-12-15 11:04:04".into());
+            vec![job]
+        });
         delete_job_impl(&state, "job-1", false).await.unwrap();
         assert!(state.downloads.list().unwrap().is_empty());
         let restored = restore_deleted_job_impl(&state, "job-1").await.unwrap();
         assert_eq!(restored.id, "job-1");
+        assert_eq!(
+            restored.updated_at.as_deref(),
+            Some("2026-12-15 11:04:04"),
+            "undo must keep the original terminal timestamp so an old failure \
+             cannot resurface as newly failed"
+        );
         let rows = state.downloads.list().unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, "job-1");
+        assert_eq!(
+            rows[0].updated_at.as_deref(),
+            Some("2026-12-15 11:04:04"),
+            "the restored row keeps updated_at in the database"
+        );
         // Consumed: a second undo of the same id finds nothing.
         assert!(restore_deleted_job_impl(&state, "job-1").await.is_err());
     }
@@ -4535,6 +4557,7 @@ mod space_batch_tests {
             created_at: None,
             batch_id: None,
             platform: "youtube".into(),
+            updated_at: None,
         }
     }
 
@@ -5133,6 +5156,7 @@ mod restart_cookie_tests {
             created_at: None,
             batch_id: None,
             platform: "bilibili".into(),
+            updated_at: None,
         }
     }
 
