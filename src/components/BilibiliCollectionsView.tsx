@@ -807,12 +807,16 @@ export function BilibiliCollectionsView({
     : activeFolder
       ? loading
         ? "正在获取收藏夹视频…"
-        : `已加载 ${items.length} 项 / 收藏夹共 ${folderTotal} 项${
-            keyword ? "（当前为关键词筛选结果）" : ""
-          }`
+        : error && items.length === 0
+          ? "加载失败"
+          : `已加载 ${items.length} 项 / 收藏夹共 ${folderTotal} 项${
+              keyword ? "（当前为关键词筛选结果）" : ""
+            }`
       : foldersLoading
         ? "正在获取收藏夹…"
-        : `共 ${folders.length} 个收藏夹 · 从左侧选择一个收藏夹`;
+        : foldersError
+          ? "加载失败"
+          : `共 ${folders.length} 个收藏夹 · 从左侧选择一个收藏夹`;
   const showToolbar = activeFolder !== null || isWatch;
 
   return (
@@ -841,7 +845,10 @@ export function BilibiliCollectionsView({
         <div className="bili-rail-sep" />
         <div className="bili-rail-label">我的收藏夹</div>
         {foldersLoading && (
-          <p className="bili-rail-status" role="status">
+          <p
+            className="bili-rail-status"
+            role={isWatch || activeFolder !== null ? "status" : undefined}
+          >
             正在获取收藏夹…
           </p>
         )}

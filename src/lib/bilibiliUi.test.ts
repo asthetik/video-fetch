@@ -698,6 +698,23 @@ test("Watch Later reuses the favorites search and sort toolbar", () => {
   );
 });
 
+test("workbench subtitle reports load failures without duplicating folder-list status", () => {
+  assert.match(collections, /<p className="bili-wb-sub" role="status">\{sub\}<\/p>/);
+  assert.match(
+    collections,
+    /<p\s+className="bili-rail-status"\s+role=\{isWatch \|\| activeFolder !== null \? "status" : undefined\}\s*>\s*正在获取收藏夹…\s*<\/p>/,
+  );
+  assert.doesNotMatch(collections, /className="bili-rail-status" role="status"/);
+  assert.match(
+    collections,
+    /: activeFolder\s*\?\s*loading\s*\?\s*"正在获取收藏夹视频…"\s*:\s*error && items\.length === 0\s*\?\s*"加载失败"\s*:/,
+  );
+  assert.match(
+    collections,
+    /foldersLoading\s*\?\s*"正在获取收藏夹…"\s*:\s*foldersError\s*\?\s*"加载失败"\s*:\s*`共 \$\{folders\.length\} 个收藏夹/,
+  );
+});
+
 test("SpaceListView shares the capped selection hook and renamed batch command", () => {
   assert.match(space, /useBilibiliSelection\(items\)/);
   assert.match(space, /api\.bilibiliEnqueueBatch\(\{/);
