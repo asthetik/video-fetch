@@ -52,10 +52,10 @@ pub struct DownloadProgressEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_bytes: Option<u64>,
     /// Persisted write time of the row the event describes (SQLite UTC
-    /// datetime, millisecond precision): terminal events carry the freshly
-    /// written completion or failure time so the queue can re-rank before the
-    /// debounced reload; running ticks omit it, and unrefreshed fallback rows
-    /// clear it rather than assert an outdated time.
+    /// datetime, millisecond precision): emitted only on terminal events
+    /// (Done/Failed), where it carries the freshly written completion or
+    /// failure time so the queue can re-rank before the debounced reload; an
+    /// unrefreshed fallback row clears it rather than assert an outdated time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
 }
@@ -1824,6 +1824,9 @@ impl DownloadManager {
             done.output_path = Some(dest.to_string_lossy().into());
             done.file_size = file_size;
             done.error = None;
+            // Test seam: drops the row so the write misses (see terminal_write_hook).
+            #[cfg(test)]
+            terminal_write_hook::fire(&db, job_id);
             match db.update_job(&done) {
                 Ok(()) => {
                     // The write stamps updated_at server-side; re-read so the
@@ -1879,6 +1882,10 @@ impl DownloadManager {
     }
 
     fn emit(&self, job: &DownloadJob) {
+        // Only terminal events carry the persisted write time: pause, resume,
+        // retry and run-start emit their pre-write snapshot, so a timestamp
+        // there would be stale and would overwrite the snapshot on the frontend.
+        let terminal = matches!(job.status, JobStatus::Done | JobStatus::Failed);
         self.progress.emit_progress(DownloadProgressEvent {
             id: job.id.clone(),
             progress: job.progress,
@@ -1889,7 +1896,11 @@ impl DownloadManager {
             eta: None,
             downloaded_bytes: None,
             total_bytes: None,
-            updated_at: job.updated_at.clone(),
+            updated_at: if terminal {
+                job.updated_at.clone()
+            } else {
+                None
+            },
         });
     }
 
@@ -2016,22 +2027,21 @@ fn should_persist_progress(
     }
 }
 
-/// Test-only fault injection for the cancel/pause terminal-write failure
-/// regression tests. When armed for a job id, the hook drops that row in the
-/// gap between `cancel_marked`/`pause_marked`'s row read and the terminal
-/// write, so the UPDATE misses (`updated == 0`) and the write fails the way a
-/// vanished row does. Poisoning can no longer fail these writes now that
-/// `lock_db` recovers the guard, so the write itself must be broken to pin
-/// the failure paths. Unarmed — and in production builds — the hook is never
-/// called.
+/// Test-only fault injection for the terminal-write failure regression tests
+/// (`cancel_marked`, `pause_marked`, `land_done_row`). When armed for a job
+/// id, the hook drops that row just before the terminal write, so the UPDATE
+/// misses (`updated == 0`) and the write fails the way a vanished row does.
+/// Poisoning can no longer fail these writes now that `lock_db` recovers the
+/// guard, so the write itself must be broken to pin the failure paths.
+/// Unarmed — and in production builds — the hook is never called.
 #[cfg(test)]
 mod terminal_write_hook {
     use std::sync::Mutex;
 
     use crate::db::Db;
 
-    /// A set, not a single slot: the cancel and pause failure tests arm
-    /// different ids in parallel, and one slot would let either test
+    /// A set, not a single slot: the cancel, pause and done failure tests
+    /// arm different ids in parallel, and one slot would let either test
     /// disarm the other.
     static ARMED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -2726,6 +2736,11 @@ mod tests {
                     if (event.progress - 0.5).abs() < f64::EPSILON {
                         saw_half = true;
                     }
+                    assert!(
+                        event.updated_at.is_none(),
+                        "non-terminal events carry no write timestamp: {:?}",
+                        event.updated_at
+                    );
                 }
                 if event.id == job.id && event.status == JobStatus::Done {
                     done_event_stamp = event.updated_at.clone();
@@ -2871,6 +2886,46 @@ mod tests {
             failed_event_stamp, failed.updated_at,
             "the failed terminal event carries the persisted timestamp"
         );
+    }
+
+    /// The Done write can miss (the test seam deletes the row first): the
+    /// constructed Done row is still emitted, but without a timestamp — the
+    /// run's start-time updated_at would otherwise pass as the completion
+    /// time in the queue's recent-completed ranking until the debounced
+    /// reload corrects it.
+    #[tokio::test]
+    async fn done_write_miss_emits_the_row_without_a_timestamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let work_root = dir.path().join("work");
+        let (manager, mut rx) = test_manager(
+            dir.path(),
+            &work_root,
+            Arc::new(MockDownloader::slow_success(50)),
+        );
+        let _hook = terminal_write_hook::arm("job-done-miss");
+        let job = manager.enqueue(sample_job("job-done-miss"), false).unwrap();
+
+        let mut done_event: Option<DownloadProgressEvent> = None;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            while let Ok(event) = rx.try_recv() {
+                if event.id == job.id && event.status == JobStatus::Done {
+                    done_event = Some(event);
+                }
+            }
+            if done_event.is_some() {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        let event = done_event.expect("a Done event is still emitted when the row write misses");
+        assert!(
+            event.updated_at.is_none(),
+            "an unpersisted Done row must not assert an updated_at: {:?}",
+            event.updated_at
+        );
+        assert!((event.progress - 1.0).abs() < f64::EPSILON);
+        assert!(event.output_path.is_some());
     }
 
     /// A panic inside the runner task must land the job in Failed instead of
