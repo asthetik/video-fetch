@@ -277,9 +277,41 @@ test("idle done preview swaps order with failures by recency and hides when expa
   );
   assert.match(
     panel,
-    /\{recentDoneFirst \? \(\s*<>\s*\{recentDonePreview\}\s*\{failedSection\}\s*<\/>\s*\) : \(\s*<>\s*\{failedSection\}\s*\{recentDonePreview\}\s*<\/>\s*\)\}/,
-    "the preview goes above the failed section only when recentDoneFirst",
+    /const idleSections = recentDoneFirst\s*\?\s*\[\s*<Fragment key="recent-done">\{recentDonePreview\}<\/Fragment>,\s*<Fragment key="recent-failed">\{failedSection\}<\/Fragment>,\s*\]\s*:\s*\[\s*<Fragment key="recent-failed">\{failedSection\}<\/Fragment>,\s*<Fragment key="recent-done">\{recentDonePreview\}<\/Fragment>,\s*\];/,
+    "the preview goes above the failed section only when recentDoneFirst, keyed so a flip moves instead of remounting",
   );
+  assert.match(panel, /\{idleSections\}/, "the keyed sections render in recency order");
+  assert.match(
+    panel,
+    /useLayoutEffect\(\(\) => \{\s*if \(previousOrderRef\.current === recentDoneFirst\) \{\s*return;\s*\}\s*previousOrderRef\.current = recentDoneFirst;\s*const el = lastFocusedRef\.current;\s*if \(el === null \|\| !listRef\.current\?\.contains\(el\)\) \{\s*return;\s*\}[\s\S]{0,220}?if \(focusLost\) \{\s*\(el as HTMLElement\)\.focus\(\{ preventScroll: true \}\);\s*\}\s*\}, \[recentDoneFirst\]\);/,
+    "an order flip restores keyboard focus that the DOM move dropped",
+  );
+  assert.match(
+    panel,
+    /onFocusCapture=\{\(event\) => \{\s*lastFocusedRef\.current =\s*event\.target instanceof Element \? event\.target : null;\s*\}\}/,
+    "focus inside the list is tracked from focus events, not during render",
+  );
+  assert.match(
+    panel,
+    /onBlurCapture=\{\(event\) => \{[\s\S]{0,200}?!listRef\.current\?\.contains\(event\.relatedTarget\)[\s\S]{0,80}?lastFocusedRef\.current = null;/,
+    "focus moving out of the list clears the restore record",
+  );
+  assert.match(
+    panel,
+    /const clearOnPress = \(\) => \{\s*lastFocusedRef\.current = null;\s*\};/,
+    "any pointer press clears the record so a deliberate blur is never undone",
+  );
+  assert.match(
+    panel,
+    /const recordOnRelease = \(\) => \{\s*const focused = document\.activeElement;\s*if \(focused !== null && listRef\.current\?\.contains\(focused\)\) \{\s*lastFocusedRef\.current = focused;\s*\}\s*\};\s*document\.addEventListener\("pointerdown", clearOnPress\);\s*document\.addEventListener\("pointerup", recordOnRelease\);/,
+    "focus still inside the list is re-recorded on pointerup, after the press's default focus action",
+  );
+  assert.doesNotMatch(
+    panel,
+    /const activeEl = document\.activeElement/,
+    "no DOM reads during render",
+  );
+  assert.match(panel, /ref=\{listRef\}/, "the panel tracks its own focusability scope");
   assert.doesNotMatch(
     footer,
     /recentDone|done-recent/,

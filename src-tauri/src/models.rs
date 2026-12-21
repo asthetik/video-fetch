@@ -220,9 +220,11 @@ pub struct DownloadJob {
     /// Row creation time (SQLite UTC datetime), exposed for history grouping.
     #[serde(default)]
     pub created_at: Option<String>,
-    /// Row's last write time (SQLite UTC datetime): the completion or
-    /// failure time for terminal rows, exposed so the queue can rank the
-    /// recent-completed and recent-failed sections against each other.
+    /// Row's last write time (SQLite UTC datetime; rows written by this
+    /// version carry millisecond precision "YYYY-MM-DD HH:MM:SS.SSS", legacy
+    /// rows only seconds): the completion or failure time for terminal rows,
+    /// exposed so the queue can rank the recent-completed and recent-failed
+    /// sections against each other.
     #[serde(default)]
     pub updated_at: Option<String>,
     /// Batch this job belongs to (multi-P enqueue or one space batch call).

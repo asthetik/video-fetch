@@ -11,6 +11,8 @@ export interface DownloadProgressPayload {
   eta?: number | null;
   downloaded_bytes?: number | null;
   total_bytes?: number | null;
+  /** Persisted row write time (SQLite UTC datetime) carried on terminal emits. */
+  updated_at?: string | null;
 }
 
 /** Overlay a progress event onto a known job; live fields die on terminal or paused status. */
@@ -49,5 +51,9 @@ export function mergeJob(
     total_bytes: dropLive
       ? null
       : (patch.total_bytes ?? existing.total_bytes ?? null),
+    // Events carry the persisted row write time (fresh on terminal emits) so
+    // the queue can re-rank before the debounced reload lands; a patch
+    // without it keeps the snapshot's value.
+    updated_at: patch.updated_at ?? existing.updated_at,
   };
 }

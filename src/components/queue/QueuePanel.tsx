@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence } from "motion/react";
 import type { DownloadJob } from "../../types";
 import type { QueueTask } from "../../lib/queueGroups";
@@ -52,6 +52,53 @@ export function QueuePanel({
       setDoneExpanded(false);
     }
   }, [doneJobs.length]);
+  const listRef = useRef<HTMLDivElement>(null);
+  // Reordering the idle sections moves DOM nodes, which blurs focus. Track
+  // the element that last held focus inside the list and restore it when an
+  // order flip drops focus to the page body; any pointer press clears the
+  // record (focus capture re-records it when a control takes focus) so a
+  // deliberate click on blank space never leaves a stale restore target.
+  const lastFocusedRef = useRef<Element | null>(null);
+  const previousOrderRef = useRef(recentDoneFirst);
+  useEffect(() => {
+    const clearOnPress = () => {
+      lastFocusedRef.current = null;
+    };
+    // Focus moves during the press's default action (after pointerdown), or
+    // not at all when the already-focused control is pressed again; the
+    // pointer's release is the first event guaranteed to see the final
+    // activeElement. A click on blank space leaves it on the body, so
+    // nothing is recorded.
+    const recordOnRelease = () => {
+      const focused = document.activeElement;
+      if (focused !== null && listRef.current?.contains(focused)) {
+        lastFocusedRef.current = focused;
+      }
+    };
+    document.addEventListener("pointerdown", clearOnPress);
+    document.addEventListener("pointerup", recordOnRelease);
+    return () => {
+      document.removeEventListener("pointerdown", clearOnPress);
+      document.removeEventListener("pointerup", recordOnRelease);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (previousOrderRef.current === recentDoneFirst) {
+      return;
+    }
+    previousOrderRef.current = recentDoneFirst;
+    const el = lastFocusedRef.current;
+    if (el === null || !listRef.current?.contains(el)) {
+      return;
+    }
+    const focusLost =
+      document.activeElement === null ||
+      document.activeElement === document.body ||
+      document.activeElement === document.documentElement;
+    if (focusLost) {
+      (el as HTMLElement).focus({ preventScroll: true });
+    }
+  }, [recentDoneFirst]);
 
   function toggleGroup(groupId: string) {
     setCollapsedGroups((prev) => {
@@ -145,20 +192,37 @@ export function QueuePanel({
       </div>
     ) : null;
 
+  // Keyed fragments keep both sections mounted when the order flips; a plain
+  // conditional would remount them and drop keyboard focus mid-interaction.
+  const idleSections = recentDoneFirst
+    ? [
+        <Fragment key="recent-done">{recentDonePreview}</Fragment>,
+        <Fragment key="recent-failed">{failedSection}</Fragment>,
+      ]
+    : [
+        <Fragment key="recent-failed">{failedSection}</Fragment>,
+        <Fragment key="recent-done">{recentDonePreview}</Fragment>,
+      ];
+
   return (
-    <div className="q-list">
+    <div
+      className="q-list"
+      ref={listRef}
+      onFocusCapture={(event) => {
+        lastFocusedRef.current =
+          event.target instanceof Element ? event.target : null;
+      }}
+      onBlurCapture={(event) => {
+        if (
+          event.relatedTarget instanceof Node &&
+          !listRef.current?.contains(event.relatedTarget)
+        ) {
+          lastFocusedRef.current = null;
+        }
+      }}
+    >
       <AnimatePresence initial={false}>{active.map(renderTask)}</AnimatePresence>
-      {recentDoneFirst ? (
-        <>
-          {recentDonePreview}
-          {failedSection}
-        </>
-      ) : (
-        <>
-          {failedSection}
-          {recentDonePreview}
-        </>
-      )}
+      {idleSections}
       {doneJobs.length > 0 && (
         <QueueDoneFooter
           doneJobs={doneJobs}
