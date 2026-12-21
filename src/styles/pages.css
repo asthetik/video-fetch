@@ -532,13 +532,19 @@
   font-size: 12px;
 }
 
-/* Completed rows expanded from the footer + the sticky summary bar. */
-.done-children .q-row {
+/* Completed rows: the folded footer's idle preview and the expanded list. */
+.done-children .q-row,
+.done-recent .q-row {
   padding: 11px 16px;
   background: transparent;
 }
 
-.done-children .q-row + .q-row {
+.done-children .q-row + .q-row,
+.done-recent .q-row + .q-row {
+  border-top: 0.5px solid var(--border-l2);
+}
+
+.done-recent .queue-section-heading + .q-row {
   border-top: 0.5px solid var(--border-l2);
 }
 

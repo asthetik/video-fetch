@@ -243,3 +243,52 @@ test("failed rows keep an inline retry action; children indent; done rows open f
   assert.match(item, /className="h-status done" aria-hidden="true"/);
   assert.match(item, /disabled=\{busy\}/, "row actions lock while a group/bulk op runs");
 });
+
+test("idle done preview renders above the summary and folds away when expanded", () => {
+  assert.match(
+    queue,
+    /const \{\s*active: activeTasks,\s*failed,\s*failedTotal,\s*doneJobs,\s*recentDone,\s*\} = partitionQueueTasks\(tasks\);/,
+    "the queue must take the partition's idle completions preview",
+  );
+  assert.match(
+    queue,
+    /<QueuePanel[\s\S]{0,260}?doneJobs=\{doneJobs\}\s*recentDone=\{recentDone\}/,
+    "the panel must receive the idle preview",
+  );
+  assert.match(
+    panel,
+    /doneJobs=\{doneJobs\}\s*recentDone=\{recentDone\}/,
+    "the panel must forward the idle preview to the done footer",
+  );
+  assert.match(
+    footer,
+    /\{!expanded && recentDone\.length > 0 && \([\s\S]{0,400}?id="queue-done-preview"[\s\S]{0,400}?recentDone\.map\(\(job\) => \(\s*<QueueItemRow/,
+    "the folded, idle footer previews recentDone under its heading",
+  );
+  assert.match(
+    footer,
+    /role="group"\s+aria-labelledby="queue-recent-label"/,
+    "the preview group takes its name from the visible heading",
+  );
+  assert.match(
+    footer,
+    /<p className="queue-section-label" id="queue-recent-label">\s*最近完成\s*<\/p>/,
+    "the 最近完成 heading labels the preview group",
+  );
+  const recentAt = footer.indexOf('className="done-recent"');
+  const summaryAt = footer.indexOf('className="done-summary"');
+  assert.ok(
+    recentAt > -1 && recentAt < summaryAt,
+    "the preview renders above the sticky summary bar",
+  );
+  assert.match(
+    styles,
+    /\.done-children \.q-row,\n\.done-recent \.q-row \{/,
+    "the preview rows share the expanded done-row styling",
+  );
+  assert.match(
+    styles,
+    /\.done-recent \.queue-section-heading \+ \.q-row \{\n  border-top: 0\.5px solid var\(--border-l2\);\n\}/,
+    "the heading keeps the hairline separator the failed section rows get",
+  );
+});

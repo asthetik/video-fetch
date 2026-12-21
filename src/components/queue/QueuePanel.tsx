@@ -11,6 +11,7 @@ interface QueuePanelProps {
   failed: QueueTask[];
   failedTotal: number;
   doneJobs: DownloadJob[];
+  recentDone: DownloadJob[];
   actions: QueueRowActions;
   groupActions: QueueGroupActions;
   onOpenHistory: () => void;
@@ -20,15 +21,17 @@ interface QueuePanelProps {
 
 /**
  * The bordered queue panel: active tasks (groups and singles), recent failed
- * tasks, and the sticky completed footer, separated by 1px hairline borders.
- * Expansion state is local and resets on remount: active groups start open,
- * the completed list starts folded.
+ * tasks, and the sticky completed footer (which previews recent completions
+ * while idle), separated by 1px hairline borders. Expansion state is local
+ * and resets on remount: active groups start open, the completed list starts
+ * folded.
  */
 export function QueuePanel({
   active,
   failed,
   failedTotal,
   doneJobs,
+  recentDone,
   actions,
   groupActions,
   onOpenHistory,
@@ -111,6 +114,7 @@ export function QueuePanel({
       {doneJobs.length > 0 && (
         <QueueDoneFooter
           doneJobs={doneJobs}
+          recentDone={recentDone}
           onClear={onClearFinished}
           busy={busy}
           actions={actions}

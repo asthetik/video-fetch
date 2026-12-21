@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { DownloadJob, JobStatus } from "../types";
 import {
+  RECENT_DONE_LIMIT,
   RECENT_FAILED_LIMIT,
   groupQueueTasks,
   partitionQueueTasks,
@@ -348,6 +349,10 @@ describe("partitionQueueTasks", () => {
       part.doneJobs.map((j) => j.id),
       ["b"],
     );
+    assert.deepEqual(
+      part.recentDone.map((j) => j.id),
+      ["b"],
+    );
   });
 
   it("keeps paused rows active when a peer fails", () => {
@@ -380,5 +385,56 @@ describe("partitionQueueTasks", () => {
       part.doneJobs.map((j) => j.id),
       ["d1", "d2"],
     );
+    assert.deepEqual(
+      part.recentDone.map((j) => j.id),
+      ["d1", "d2"],
+    );
+  });
+
+  it("previews the head of doneJobs while idle, capped at RECENT_DONE_LIMIT", () => {
+    const jobs = Array.from({ length: RECENT_DONE_LIMIT + 2 }, (_, i) =>
+      job(`d${i}`, "done"),
+    );
+    const part = partitionQueueTasks(groupQueueTasks(jobs));
+    assert.equal(part.active.length, 0);
+    assert.equal(part.recentDone.length, RECENT_DONE_LIMIT);
+    assert.deepEqual(
+      part.recentDone.map((j) => j.id),
+      part.doneJobs.slice(0, RECENT_DONE_LIMIT).map((j) => j.id),
+    );
+    assert.deepEqual(
+      part.recentDone.map((j) => j.id),
+      jobs.slice(0, RECENT_DONE_LIMIT).map((j) => j.id),
+    );
+  });
+
+  it("previews a fully done multi-P batch in page order while idle", () => {
+    const jobs = [
+      job("p3", "done", { batch_id: "b", page_index: 3 }),
+      job("p1", "done", { batch_id: "b", page_index: 1 }),
+      job("p2", "done", { batch_id: "b", page_index: 2 }),
+    ];
+    const part = partitionQueueTasks(groupQueueTasks(jobs));
+    assert.equal(part.active.length, 0);
+    assert.deepEqual(
+      part.recentDone.map((j) => j.id),
+      ["p1", "p2", "p3"],
+    );
+  });
+
+  it("hides the done preview while any task is active", () => {
+    const jobs = [
+      job("r", "running"),
+      job("pa", "paused"),
+      job("d1", "done"),
+      job("d2", "done"),
+    ];
+    const part = partitionQueueTasks(groupQueueTasks(jobs));
+    assert.equal(part.active.length, 2);
+    assert.deepEqual(
+      part.doneJobs.map((j) => j.id),
+      ["d1", "d2"],
+    );
+    assert.deepEqual(part.recentDone, []);
   });
 });
