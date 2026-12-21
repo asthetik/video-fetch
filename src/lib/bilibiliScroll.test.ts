@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   computeWorkbenchGeometry,
+  inputTypeBlocksEscape,
   isEscapeBlockedTarget,
+  isImeComposing,
   isWorkbenchHeadStuck,
   pageShellTransformOffset,
   scrollElementToTop,
@@ -136,6 +138,7 @@ test("scrollElementToTop uses smooth scrolling only when motion is allowed", () 
   assert.deepEqual(calls, [{ top: 122, behavior: "smooth" }]);
   assert.equal(target.scrollTop, 122);
 
+  target.scrollTop = 500;
   scrollElementToTop(target, 122, true, true);
   assert.equal(calls.length, 1, "reduced motion must bypass scrollTo");
   assert.equal(target.scrollTop, 122);
@@ -171,6 +174,21 @@ class StubEscapeTarget {
   }
 }
 
+test("IME guard catches WebKit's post-composition keyCode 229 keydown", () => {
+  assert.equal(isImeComposing({ isComposing: true, keyCode: 13 }), true);
+  assert.equal(isImeComposing({ isComposing: false, keyCode: 229 }), true);
+  assert.equal(isImeComposing({ isComposing: false, keyCode: 13 }), false);
+});
+
+test("only text-entry inputs block Escape", () => {
+  for (const type of [null, "", "text", "search", "url", "email", "password"]) {
+    assert.equal(inputTypeBlocksEscape(type), true, String(type));
+  }
+  for (const type of ["checkbox", "radio", "button", "submit", "file", "range"]) {
+    assert.equal(inputTypeBlocksEscape(type), false, type);
+  }
+});
+
 test("Escape is blocked on text controls, dialogs, and editable hosts", () => {
   const globals = globalThis as { Element?: unknown };
   const previousElement = globals.Element;
@@ -180,7 +198,19 @@ test("Escape is blocked on text controls, dialogs, and editable hosts", () => {
     assert.equal(isEscapeBlockedTarget(null), false);
     assert.equal(isEscapeBlockedTarget("body"), false);
     assert.equal(
-      isEscapeBlockedTarget(asEventTarget(new StubEscapeTarget("input, textarea, select"))),
+      isEscapeBlockedTarget(
+        asEventTarget(new StubEscapeTarget("input", { type: "search" })),
+      ),
+      true,
+    );
+    assert.equal(
+      isEscapeBlockedTarget(
+        asEventTarget(new StubEscapeTarget("input", { type: "checkbox" })),
+      ),
+      false,
+    );
+    assert.equal(
+      isEscapeBlockedTarget(asEventTarget(new StubEscapeTarget("textarea, select"))),
       true,
     );
     assert.equal(

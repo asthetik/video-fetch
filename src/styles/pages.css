@@ -2151,7 +2151,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   min-width: 0;
 }
 
@@ -2247,7 +2247,9 @@
    list and toolbar controls visible when the browser scrolls them into view. */
 .bilibili-workbench .space-row input[type="checkbox"],
 .bilibili-workbench .segment-item,
-.bilibili-workbench .space-search {
+.bilibili-workbench .space-search,
+.bilibili-workbench .bili-wb-scroll .btn,
+.bilibili-workbench .bili-wb-scroll summary {
   scroll-margin-top: 72px;
 }
 
@@ -2262,6 +2264,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  flex: none;
   height: 19px;
   padding: 0 6px;
   border-radius: 999px;
@@ -2323,12 +2326,6 @@
 
   .bili-wb-title {
     font-size: 14px;
-  }
-
-  .bilibili-workbench .space-row input[type="checkbox"],
-  .bilibili-workbench .segment-item,
-  .bilibili-workbench .space-search {
-    scroll-margin-top: 60px;
   }
 
   .bilibili-workbench .space-row .space-thumb {

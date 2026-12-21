@@ -5,6 +5,7 @@ import { toErrorMessage } from "../lib/asyncAction";
 import {
   computeWorkbenchGeometry,
   isEscapeBlockedTarget,
+  isImeComposing,
   isWorkbenchHeadStuck,
   pageShellTransformOffset,
   prefersReducedMotion,
@@ -87,6 +88,7 @@ export function BilibiliCollectionsView({
     { bvid: string; error: string }[]
   >([]);
   const [headStuck, setHeadStuck] = useState(false);
+  const [scrollRestoreSignal, setScrollRestoreSignal] = useState(0);
   const requestIdRef = useRef(0);
   const inFlightRef = useRef(false);
   const pacingRef = useRef({ lastRequestAt: 0 });
@@ -108,6 +110,11 @@ export function BilibiliCollectionsView({
   const onHideRef = useRef(onHide);
   const pageScrollRef = useRef(0);
   const pendingScrollTopRef = useRef<number | null>(null);
+  const pendingRestoreRef = useRef<{
+    requestId: number;
+    top: number;
+    settled: boolean;
+  } | null>(null);
   const wasActiveRef = useRef(active);
   const mountedRef = useRef(false);
   const scrollRafRef = useRef<number | null>(null);
@@ -165,7 +172,8 @@ export function BilibiliCollectionsView({
     ({
       smooth = false,
       focusTitle = true,
-    }: { smooth?: boolean; focusTitle?: boolean } = {}) => {
+      armPending = false,
+    }: { smooth?: boolean; focusTitle?: boolean; armPending?: boolean } = {}) => {
       const root = rootRef.current;
       const main = root?.closest<HTMLElement>(".main") ?? null;
       if (!root || !main) return;
@@ -186,13 +194,14 @@ export function BilibiliCollectionsView({
         rootRect.top - transformOffset,
         main.scrollTop,
       );
-      scrollElementToTop(main, top, smooth, prefersReducedMotion());
-      pageScrollRef.current = Math.max(0, top);
-      if (!smooth) {
-        // A reset that also clears the list can clamp the scroll position
-        // while the loading state renders; re-apply the target once the new
-        // list settles.
-        pendingScrollTopRef.current = Math.max(0, top);
+      const targetTop = Math.max(0, top);
+      scrollElementToTop(main, targetTop, smooth, prefersReducedMotion());
+      pageScrollRef.current = targetTop;
+      pendingRestoreRef.current = null;
+      if (armPending) {
+        pendingScrollTopRef.current = targetTop;
+      } else {
+        pendingScrollTopRef.current = null;
       }
       if (focusTitle) {
         titleRef.current?.focus({ preventScroll: true });
@@ -259,6 +268,10 @@ export function BilibiliCollectionsView({
       if (requestIdRef.current === requestId) {
         inFlightRef.current = false;
         setLoading(false);
+        if (pendingRestoreRef.current?.requestId === requestId) {
+          pendingRestoreRef.current.settled = true;
+          setScrollRestoreSignal((n) => n + 1);
+        }
       }
     }
   }, [onAuthInvalid, clearSelection]);
@@ -336,6 +349,10 @@ export function BilibiliCollectionsView({
           inFlightRef.current = false;
           setLoading(false);
           setMoreLoading(false);
+          if (pendingRestoreRef.current?.requestId === requestId) {
+            pendingRestoreRef.current.settled = true;
+            setScrollRestoreSignal((n) => n + 1);
+          }
         }
       }
     },
@@ -352,6 +369,9 @@ export function BilibiliCollectionsView({
   updateSelectedRef.current = updateSelected;
 
   useEffect(() => {
+    const pendingTop = pendingScrollTopRef.current;
+    pendingScrollTopRef.current = null;
+    pendingRestoreRef.current = null;
     requestIdRef.current += 1;
     inFlightRef.current = false;
     pageRef.current = 1;
@@ -378,6 +398,19 @@ export function BilibiliCollectionsView({
       );
       setFolderTotal(folder?.media_count ?? 0);
       void loadFolderPageRef.current(activeTarget, 1, false, keyword, order);
+    }
+    if (pendingTop !== null) {
+      // The loaders assign the new request id synchronously before their
+      // first await; bind the pending target to that request so the restore
+      // waits for the matching settle instead of a pre-reset render.
+      pendingRestoreRef.current = {
+        requestId: requestIdRef.current,
+        top: pendingTop,
+        settled: activeTarget === null,
+      };
+      if (activeTarget === null) {
+        setScrollRestoreSignal((n) => n + 1);
+      }
     }
     return () => {
       requestIdRef.current += 1;
@@ -454,15 +487,20 @@ export function BilibiliCollectionsView({
     updateScrollUi();
   }, [active, updateScrollUi]);
 
-  useEffect(() => {
-    scheduleScrollUi();
-    const pending = pendingScrollTopRef.current;
-    if (pending === null || !activeRef.current || loading) return;
-    pendingScrollTopRef.current = null;
+  // Applied after the matching reload settles and the new rows are committed,
+  // before paint, so list clearing cannot clamp the target away.
+  useLayoutEffect(() => {
+    const pending = pendingRestoreRef.current;
+    if (!pending || !pending.settled || !activeRef.current) return;
+    pendingRestoreRef.current = null;
     const main = rootRef.current?.closest<HTMLElement>(".main") ?? null;
     if (!main) return;
-    main.scrollTop = pending;
-    pageScrollRef.current = pending;
+    main.scrollTop = pending.top;
+    pageScrollRef.current = pending.top;
+    updateScrollUi();
+  }, [scrollRestoreSignal, active, updateScrollUi]);
+
+  useEffect(() => {
     scheduleScrollUi();
   }, [items.length, loading, moreLoading, activeTarget, active, scheduleScrollUi]);
 
@@ -472,7 +510,7 @@ export function BilibiliCollectionsView({
       const shouldClose = shouldCloseWorkbenchOnEscape({
         key: event.key,
         defaultPrevented: event.defaultPrevented,
-        isComposing: event.isComposing,
+        isComposing: isImeComposing(event),
         collectionsActive: activeRef.current,
         dialogOpen: dialogOpenRef.current,
         appInert: Boolean(root?.closest("[inert]")),
@@ -508,6 +546,8 @@ export function BilibiliCollectionsView({
     setActiveTarget(
       view === "watchlater" ? "watchlater" : lastFolderRef.current,
     );
+    pendingScrollTopRef.current = null;
+    pendingRestoreRef.current = null;
     const main = rootRef.current?.closest<HTMLElement>(".main") ?? null;
     if (main) {
       scrollElementToTop(main, 0, false, true);
@@ -529,7 +569,7 @@ export function BilibiliCollectionsView({
     clearSelection();
     resetQuery();
     setActiveTarget(folder.id);
-    scrollToWorkbench();
+    scrollToWorkbench({ armPending: true });
   }
 
   function selectWatchLater() {
@@ -537,13 +577,13 @@ export function BilibiliCollectionsView({
     clearSelection();
     resetQuery();
     setActiveTarget("watchlater");
-    scrollToWorkbench();
+    scrollToWorkbench({ armPending: true });
   }
 
   function selectOrder(value: FavoriteOrder) {
     if (order === value) return;
     setOrder(value);
-    scrollToWorkbench();
+    scrollToWorkbench({ armPending: true });
   }
 
   function submitSearch(value: string) {
@@ -552,21 +592,32 @@ export function BilibiliCollectionsView({
       setSearchError(result.message);
       return;
     }
+    const keywordChanged = result.keyword !== keyword;
     setSearchError(null);
     setKeyword(result.keyword);
-    scrollToWorkbench({ focusTitle: false });
+    scrollToWorkbench({
+      focusTitle: false,
+      armPending: keywordChanged,
+    });
   }
 
   function clearSearch({
     scrollTop = false,
     focusSearch = false,
   }: { scrollTop?: boolean; focusSearch?: boolean } = {}) {
+    const keywordChanged = keyword !== "";
+    if (scrollTop) {
+      scrollToWorkbench({
+        focusTitle: false,
+        armPending: keywordChanged,
+      });
+    } else if (keywordChanged) {
+      const main = rootRef.current?.closest<HTMLElement>(".main") ?? null;
+      pendingScrollTopRef.current = Math.max(0, main?.scrollTop ?? 0);
+    }
     setKeyword("");
     setSearchInput("");
     setSearchError(null);
-    if (scrollTop) {
-      scrollToWorkbench({ focusTitle: false });
-    }
     if (focusSearch) {
       searchInputRef.current?.focus({ preventScroll: true });
     }
@@ -819,7 +870,7 @@ export function BilibiliCollectionsView({
                 }}
                 onKeyDown={(event) => {
                   if (event.key === "Escape") {
-                    if (event.nativeEvent.isComposing) return;
+                    if (isImeComposing(event.nativeEvent)) return;
                     if (event.currentTarget.value !== "" || keyword !== "") {
                       event.preventDefault();
                       event.stopPropagation();
@@ -827,7 +878,7 @@ export function BilibiliCollectionsView({
                     }
                     return;
                   }
-                  if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                  if (event.key === "Enter" && !isImeComposing(event.nativeEvent)) {
                     submitSearch(event.currentTarget.value);
                   }
                 }}
