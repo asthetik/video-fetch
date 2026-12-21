@@ -93,6 +93,14 @@ export interface EscapeCloseContext {
   blockedTarget: boolean;
 }
 
+/** WebKit fires the confirming keydown after compositionend, leaving
+ * `isComposing` false while `keyCode` remains the IME sentinel 229. */
+export function isImeComposing(
+  event: Pick<KeyboardEvent, "isComposing" | "keyCode">,
+): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+
 export function shouldCloseWorkbenchOnEscape(
   context: EscapeCloseContext,
 ): boolean {
@@ -107,11 +115,34 @@ export function shouldCloseWorkbenchOnEscape(
   );
 }
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  "checkbox",
+  "radio",
+  "button",
+  "submit",
+  "reset",
+  "image",
+  "file",
+  "range",
+  "color",
+]);
+
+/** Only text-entry inputs keep Esc from closing the workbench; checkboxes,
+ * radios, and buttons are pointer/keyboard controls that should not trap it. */
+export function inputTypeBlocksEscape(type: string | null | undefined): boolean {
+  const normalized = (type ?? "").trim().toLowerCase() || "text";
+  return !NON_TEXT_INPUT_TYPES.has(normalized);
+}
+
 export function isEscapeBlockedTarget(target: EventTarget | null): boolean {
   if (typeof Element === "undefined" || !(target instanceof Element)) {
     return false;
   }
-  if (target.closest("input, textarea, select")) {
+  const input = target.closest("input");
+  if (input && inputTypeBlocksEscape(input.getAttribute("type"))) {
+    return true;
+  }
+  if (target.closest("textarea, select")) {
     return true;
   }
   if (target.closest('[role="dialog"][aria-modal="true"]')) {
