@@ -649,7 +649,12 @@ test("Watch Later reuses the favorites search and sort toolbar", () => {
   );
   assert.match(
     collections,
-    /const sub = isWatch\s*\?\s*loading\s*\?\s*"正在获取稍后再看…"\s*:\s*error\s*\?\s*"加载失败"\s*:\s*watchTotal !== null/,
+    /import \{[\s\S]{0,80}railFolderLoadingRole,[\s\S]{0,80}workbenchSubtitle,[\s\S]{0,80}\} from "\.\.\/lib\/bilibiliWorkbenchStatus";/,
+  );
+  assert.match(collections, /const sub = workbenchSubtitle\(\{/);
+  assert.match(
+    collections,
+    /workbenchSubtitle\(\{\s*foldersError,\s*isWatch,\s*loading,\s*error,\s*watchTotal,\s*keyword,\s*itemCount: items\.length,\s*hasActiveFolder: activeFolder !== null,\s*folderTotal,\s*foldersLoading,\s*foldersCount: folders\.length,\s*\}\);/,
   );
   assert.match(
     collections,
@@ -667,10 +672,6 @@ test("Watch Later reuses the favorites search and sort toolbar", () => {
   assert.match(
     collections,
     /value === "mtime"\s*\? isWatch\s*\? "最近添加"\s*: "最近收藏"\s*: "最多播放"/,
-  );
-  assert.match(
-    collections,
-    /已筛选 \$\{items\.length\} 项 \/ 稍后再看共 \$\{watchTotal\} 项（当前为关键词筛选结果）/,
   );
   assert.match(
     collections,
@@ -698,21 +699,17 @@ test("Watch Later reuses the favorites search and sort toolbar", () => {
   );
 });
 
-test("workbench subtitle reports load failures without duplicating folder-list status", () => {
+test("workbench status wiring uses the shared helper and scoped rail role", () => {
   assert.match(collections, /<p className="bili-wb-sub" role="status">\{sub\}<\/p>/);
   assert.match(
     collections,
-    /<p\s+className="bili-rail-status"\s+role=\{isWatch \|\| activeFolder !== null \? "status" : undefined\}\s*>\s*正在获取收藏夹…\s*<\/p>/,
-  );
-  assert.doesNotMatch(collections, /className="bili-rail-status" role="status"/);
-  assert.match(
-    collections,
-    /: activeFolder\s*\?\s*loading\s*\?\s*"正在获取收藏夹视频…"\s*:\s*error && items\.length === 0\s*\?\s*"加载失败"\s*:/,
+    /<p\s+className="bili-rail-status"\s+role=\{railFolderLoadingRole\(isWatch, activeFolder !== null\)\}\s*>\s*正在获取收藏夹…\s*<\/p>/,
   );
   assert.match(
     collections,
-    /foldersLoading\s*\?\s*"正在获取收藏夹…"\s*:\s*foldersError\s*\?\s*"加载失败"\s*:\s*`共 \$\{folders\.length\} 个收藏夹/,
+    /\{foldersError && \(\s*<p className="bili-rail-status error">\s*\{foldersError\}/,
   );
+  assert.doesNotMatch(collections, /bili-rail-status error" role="alert"/);
 });
 
 test("SpaceListView shares the capped selection hook and renamed batch command", () => {

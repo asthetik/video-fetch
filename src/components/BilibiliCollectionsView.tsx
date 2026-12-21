@@ -19,6 +19,10 @@ import {
   validateFavoriteKeyword,
   type FavoriteOrder,
 } from "../lib/bilibiliFavorites";
+import {
+  railFolderLoadingRole,
+  workbenchSubtitle,
+} from "../lib/bilibiliWorkbenchStatus";
 import { formatDate, formatDuration, formatPlayCount } from "../lib/spaceFormat";
 import { api } from "../lib/tauri";
 import type { CollectionVideoItem, FavoriteFolder } from "../types";
@@ -794,29 +798,19 @@ export function BilibiliCollectionsView({
     : activeFolder
       ? activeFolder.title || "未命名收藏夹"
       : "收藏夹";
-  const sub = isWatch
-    ? loading
-      ? "正在获取稍后再看…"
-      : error
-        ? "加载失败"
-        : watchTotal !== null
-          ? keyword
-            ? `已筛选 ${items.length} 项 / 稍后再看共 ${watchTotal} 项（当前为关键词筛选结果）`
-            : `共 ${watchTotal} 个视频`
-          : "完整列表"
-    : activeFolder
-      ? loading
-        ? "正在获取收藏夹视频…"
-        : error && items.length === 0
-          ? "加载失败"
-          : `已加载 ${items.length} 项 / 收藏夹共 ${folderTotal} 项${
-              keyword ? "（当前为关键词筛选结果）" : ""
-            }`
-      : foldersLoading
-        ? "正在获取收藏夹…"
-        : foldersError
-          ? "加载失败"
-          : `共 ${folders.length} 个收藏夹 · 从左侧选择一个收藏夹`;
+  const sub = workbenchSubtitle({
+    foldersError,
+    isWatch,
+    loading,
+    error,
+    watchTotal,
+    keyword,
+    itemCount: items.length,
+    hasActiveFolder: activeFolder !== null,
+    folderTotal,
+    foldersLoading,
+    foldersCount: folders.length,
+  });
   const showToolbar = activeFolder !== null || isWatch;
 
   return (
@@ -847,13 +841,13 @@ export function BilibiliCollectionsView({
         {foldersLoading && (
           <p
             className="bili-rail-status"
-            role={isWatch || activeFolder !== null ? "status" : undefined}
+            role={railFolderLoadingRole(isWatch, activeFolder !== null)}
           >
             正在获取收藏夹…
           </p>
         )}
         {foldersError && (
-          <p className="bili-rail-status error" role="alert">
+          <p className="bili-rail-status error">
             {foldersError}
             <button
               type="button"
