@@ -120,6 +120,7 @@ export function BilibiliCollectionsView({
     top: number;
     settled: boolean;
   } | null>(null);
+  const failedRestoreTopRef = useRef<number | null>(null);
   const wasActiveRef = useRef(active);
   const mountedRef = useRef(false);
   const scrollRafRef = useRef<number | null>(null);
@@ -212,6 +213,7 @@ export function BilibiliCollectionsView({
       if (armPending) {
         pendingScrollTopRef.current = targetTop;
         pendingRestoreRef.current = null;
+        failedRestoreTopRef.current = null;
       } else if (
         pendingRestoreRef.current &&
         !pendingRestoreRef.current.settled
@@ -223,6 +225,7 @@ export function BilibiliCollectionsView({
       } else {
         pendingScrollTopRef.current = null;
         pendingRestoreRef.current = null;
+        failedRestoreTopRef.current = null;
       }
       if (focusTitle) {
         titleRef.current?.focus({ preventScroll: true });
@@ -270,8 +273,25 @@ export function BilibiliCollectionsView({
     requestIdRef.current = requestId;
     setLoading(true);
     setError(null);
+    let failed = false;
     try {
-      const page = await api.bilibiliWatchlater();
+      const elapsed = Math.max(
+        0,
+        Date.now() - pacingRef.current.lastRequestAt,
+      );
+      const wait = Math.max(
+        0,
+        Math.min(
+          FAVORITE_PAGE_REQUEST_GAP_MS,
+          FAVORITE_PAGE_REQUEST_GAP_MS - elapsed,
+        ),
+      );
+      if (wait > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, wait));
+      }
+      if (requestIdRef.current !== requestId) return;
+      pacingRef.current.lastRequestAt = Date.now();
+      const page = await api.bilibiliWatchlater(order, keyword);
       if (requestIdRef.current !== requestId) return;
       setItems(page.items);
       setWatchTotal(page.total);
@@ -284,18 +304,22 @@ export function BilibiliCollectionsView({
         onAuthInvalid();
         return;
       }
+      failed = true;
       setError(message);
     } finally {
       if (requestIdRef.current === requestId) {
         inFlightRef.current = false;
         setLoading(false);
         if (pendingRestoreRef.current?.requestId === requestId) {
+          if (failed) {
+            failedRestoreTopRef.current = pendingRestoreRef.current.top;
+          }
           pendingRestoreRef.current.settled = true;
           setScrollRestoreSignal((n) => n + 1);
         }
       }
     }
-  }, [onAuthInvalid, clearSelection]);
+  }, [onAuthInvalid, clearSelection, order, keyword]);
 
   const loadFolderPage = useCallback(
     async (
@@ -315,6 +339,7 @@ export function BilibiliCollectionsView({
       } else {
         setLoading(true);
       }
+      let failed = false;
       try {
         const elapsed = Math.max(
           0,
@@ -364,6 +389,7 @@ export function BilibiliCollectionsView({
           return;
         }
         failedReqRef.current = { pn, append };
+        failed = true;
         setError(message);
       } finally {
         if (requestIdRef.current === requestId) {
@@ -371,6 +397,9 @@ export function BilibiliCollectionsView({
           setLoading(false);
           setMoreLoading(false);
           if (pendingRestoreRef.current?.requestId === requestId) {
+            if (failed) {
+              failedRestoreTopRef.current = pendingRestoreRef.current.top;
+            }
             pendingRestoreRef.current.settled = true;
             setScrollRestoreSignal((n) => n + 1);
           }
@@ -398,6 +427,7 @@ export function BilibiliCollectionsView({
     const cardHeight = card?.getBoundingClientRect().height ?? 0;
     pendingScrollTopRef.current = null;
     pendingRestoreRef.current = null;
+    failedRestoreTopRef.current = null;
     // Keep the loading card tall enough to hold the pending scroll target;
     // otherwise clearing the rows clamps the viewport to the page top until
     // the matching reload settles.
@@ -589,6 +619,7 @@ export function BilibiliCollectionsView({
     );
     pendingScrollTopRef.current = null;
     pendingRestoreRef.current = null;
+    failedRestoreTopRef.current = null;
     setRestoreMinHeight(null);
     const main = rootRef.current?.closest<HTMLElement>(".main") ?? null;
     if (main) {
@@ -668,12 +699,25 @@ export function BilibiliCollectionsView({
   }
 
   function retryLoad() {
+    const restoreTop = failedRestoreTopRef.current;
     if (isWatch) {
+      const previousRequestId = requestIdRef.current;
       void loadWatchLater();
+      if (requestIdRef.current !== previousRequestId) {
+        failedRestoreTopRef.current = null;
+        if (restoreTop !== null) {
+          pendingRestoreRef.current = {
+            requestId: requestIdRef.current,
+            top: restoreTop,
+            settled: false,
+          };
+        }
+      }
       return;
     }
     if (typeof activeTarget === "number") {
       const failed = failedReqRef.current;
+      const previousRequestId = requestIdRef.current;
       void loadFolderPage(
         activeTarget,
         failed.pn,
@@ -681,6 +725,16 @@ export function BilibiliCollectionsView({
         keyword,
         order,
       );
+      if (requestIdRef.current !== previousRequestId) {
+        failedRestoreTopRef.current = null;
+        if (restoreTop !== null) {
+          pendingRestoreRef.current = {
+            requestId: requestIdRef.current,
+            top: restoreTop,
+            settled: false,
+          };
+        }
+      }
     }
   }
 
@@ -741,19 +795,25 @@ export function BilibiliCollectionsView({
       ? activeFolder.title || "未命名收藏夹"
       : "收藏夹";
   const sub = isWatch
-    ? watchTotal !== null
-      ? `共 ${watchTotal} 个视频`
-      : loading
-        ? "正在获取稍后再看…"
-        : "完整列表"
+    ? loading
+      ? "正在获取稍后再看…"
+      : error
+        ? "加载失败"
+        : watchTotal !== null
+          ? keyword
+            ? `已筛选 ${items.length} 项 / 稍后再看共 ${watchTotal} 项（当前为关键词筛选结果）`
+            : `共 ${watchTotal} 个视频`
+          : "完整列表"
     : activeFolder
-      ? `已加载 ${items.length} 项 / 收藏夹共 ${folderTotal} 项${
-          keyword ? "（当前为关键词筛选结果）" : ""
-        }`
+      ? loading
+        ? "正在获取收藏夹视频…"
+        : `已加载 ${items.length} 项 / 收藏夹共 ${folderTotal} 项${
+            keyword ? "（当前为关键词筛选结果）" : ""
+          }`
       : foldersLoading
         ? "正在获取收藏夹…"
         : `共 ${folders.length} 个收藏夹 · 从左侧选择一个收藏夹`;
-  const showToolbar = activeFolder !== null;
+  const showToolbar = activeFolder !== null || isWatch;
 
   return (
     <section
@@ -855,7 +915,7 @@ export function BilibiliCollectionsView({
                 </span>
               )}
             </div>
-            <p className="bili-wb-sub">{sub}</p>
+            <p className="bili-wb-sub" role="status">{sub}</p>
           </div>
           <div className="bili-wb-head-actions">
             <button
@@ -899,7 +959,11 @@ export function BilibiliCollectionsView({
                   aria-pressed={order === value}
                   onClick={() => selectOrder(value)}
                 >
-                  {value === "mtime" ? "最近收藏" : "最多播放"}
+                  {value === "mtime"
+                    ? isWatch
+                      ? "最近添加"
+                      : "最近收藏"
+                    : "最多播放"}
                 </button>
               ))}
             </div>
@@ -909,7 +973,11 @@ export function BilibiliCollectionsView({
                 className="space-search"
                 type="search"
                 ref={searchInputRef}
-                placeholder="收藏夹内搜索…（回车触发）"
+                placeholder={
+                  isWatch
+                    ? "稍后再看内搜索…（回车触发）"
+                    : "收藏夹内搜索…（回车触发）"
+                }
                 value={searchInput}
                 onChange={(event) => {
                   const value = event.target.value;
@@ -958,7 +1026,7 @@ export function BilibiliCollectionsView({
             </p>
           )}
           {loading && (
-            <p className="loading-text" role="status">
+            <p className="loading-text">
               {isWatch ? "正在获取稍后再看…" : "正在获取收藏夹视频…"}
             </p>
           )}
@@ -982,17 +1050,18 @@ export function BilibiliCollectionsView({
                 : "从左侧选择一个收藏夹开始浏览视频"}
             </p>
           )}
-          {!loading && !error && isWatch && items.length === 0 && (
-            <p className="queue-empty">稍后再看暂无视频</p>
-          )}
           {!loading &&
             !error &&
-            activeFolder &&
+            (isWatch || activeFolder) &&
             items.length === 0 &&
-            !keyword && <p className="queue-empty">该收藏夹暂无可下载视频</p>}
+            !keyword && (
+              <p className="queue-empty">
+                {isWatch ? "稍后再看暂无视频" : "该收藏夹暂无可下载视频"}
+              </p>
+            )}
           {!loading &&
             !error &&
-            activeFolder &&
+            (isWatch || activeFolder) &&
             items.length === 0 &&
             keyword && (
               <p className="queue-empty">

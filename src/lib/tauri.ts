@@ -140,7 +140,8 @@ export const api = {
       order,
       keyword,
     }),
-  bilibiliWatchlater: () => invoke<WatchLaterPage>("bilibili_watchlater"),
+  bilibiliWatchlater: (order: string, keyword: string) =>
+    invoke<WatchLaterPage>("bilibili_watchlater", { order, keyword }),
   bilibiliEnqueueBatch: (args: {
     items: BatchEnqueueItem[];
     format_id: string;

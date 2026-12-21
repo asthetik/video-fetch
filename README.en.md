@@ -92,7 +92,7 @@ Compare the printed SHA-256 against the line for the same file name in `SHA256SU
 ## Usage
 
 1. Paste a video link and wait for it to resolve; pasting a creator’s page link, YouTube playlist link, or YouTube channel link lists the videos for selection and batch download
-   Once signed in to Bilibili, the Bilibili page shows 「收藏夹」 (Favorites) and 「稍后再看」 (Watch Later): favorites load 20 items per page with recent/most-played sorting and keyword search, while Watch Later shows the full list; selected items can be batch-downloaded (up to 500 per batch).
+   Once signed in to Bilibili, the Bilibili page shows 「收藏夹」 (Favorites) and 「稍后再看」 (Watch Later): favorites load 20 items per page with recent/most-played sorting and keyword search, while Watch Later shows the full list with recently-added/most-played sorting and keyword search; selected items can be batch-downloaded (up to 500 per batch).
 2. Pick a quality (for multi-part videos you can also check episodes); switch to 「仅音频」 (Audio only) to pick the audio quality and output format
 3. Click download
 

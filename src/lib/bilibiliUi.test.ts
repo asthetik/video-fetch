@@ -195,7 +195,7 @@ test("D workbench defaults to folder rail with no auto-selected folder and suppo
   );
   assert.match(collections, /if \(event\.key === "Enter" && !isImeComposing\(event\.nativeEvent\)\)/);
   assert.match(collections, /api\.bilibiliFavoritesFolders\(\)/);
-  assert.match(collections, /api\.bilibiliWatchlater\(\)/);
+  assert.match(collections, /api\.bilibiliWatchlater\(order, keyword\)/);
   assert.match(collections, /api\.bilibiliFavoriteVideos\(/);
   assert.match(collections, /data-action="collections-watchlater"/);
   assert.match(collections, /data-action="collections-folder"/);
@@ -390,6 +390,10 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
   );
   assert.match(
     collections,
+    /const failedRestoreTopRef = useRef<number \| null>\(null\);/,
+  );
+  assert.match(
+    collections,
     /if \(wasStuck && !next && document\.activeElement === topBtnRef\.current\) \{[\s\S]{0,200}hideBtnRef\.current\?\.focus\(\{ preventScroll: true \}\);\s*\}/,
   );
   assert.match(collections, /armPending = false,/);
@@ -406,16 +410,18 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
   // marks it settled and signals a layout-effect restore after rows commit.
   assert.match(
     collections,
-    /const pendingTop = pendingScrollTopRef\.current;[\s\S]{0,500}setRestoreMinHeight\(\s*pendingTop !== null && cardHeight > 0 \? Math\.ceil\(cardHeight\) : null,\s*\);/,
+    /const pendingTop = pendingScrollTopRef\.current;[\s\S]{0,700}setRestoreMinHeight\(\s*pendingTop !== null && cardHeight > 0 \? Math\.ceil\(cardHeight\) : null,\s*\);/,
   );
   assert.match(
     collections,
     /pendingRestoreRef\.current = \{\s*requestId: requestIdRef\.current,\s*top: pendingTop,\s*settled: activeTarget === null,\s*\};/,
   );
   const loaderSignal =
-    /finally \{[\s\S]{0,220}if \(requestIdRef\.current === requestId\) \{[\s\S]{0,180}if \(pendingRestoreRef\.current\?\.requestId === requestId\) \{\s*pendingRestoreRef\.current\.settled = true;\s*setScrollRestoreSignal\(\(n\) => n \+ 1\);\s*\}/;
+    /finally \{[\s\S]{0,260}if \(requestIdRef\.current === requestId\) \{[\s\S]{0,260}if \(pendingRestoreRef\.current\?\.requestId === requestId\) \{\s*if \(failed\) \{\s*failedRestoreTopRef\.current = pendingRestoreRef\.current\.top;\s*\}\s*pendingRestoreRef\.current\.settled = true;\s*setScrollRestoreSignal\(\(n\) => n \+ 1\);\s*\}/;
+  const pacingWait =
+    /const elapsed = Math\.max\(\s*0,\s*Date\.now\(\) - pacingRef\.current\.lastRequestAt,\s*\);\s*const wait = Math\.max\(\s*0,\s*Math\.min\(\s*FAVORITE_PAGE_REQUEST_GAP_MS,\s*FAVORITE_PAGE_REQUEST_GAP_MS - elapsed,\s*\),\s*\);\s*if \(wait > 0\) \{\s*await new Promise<void>\(\(resolve\) => setTimeout\(resolve, wait\)\);\s*\}\s*if \(requestIdRef\.current !== requestId\) return;\s*pacingRef\.current\.lastRequestAt = Date\.now\(\);/;
   const watchLaterLoader =
-    /const loadWatchLater = useCallback\([\s\S]*?\n  \}, \[onAuthInvalid, clearSelection\]\);/.exec(
+    /const loadWatchLater = useCallback\([\s\S]*?\n  \}, \[onAuthInvalid, clearSelection, order, keyword\]\);/.exec(
       collections,
     )?.[0] ?? "";
   const folderLoader =
@@ -423,6 +429,13 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
   assert.ok(watchLaterLoader && folderLoader);
   assert.match(watchLaterLoader, loaderSignal);
   assert.match(folderLoader, loaderSignal);
+  assert.match(watchLaterLoader, pacingWait);
+  assert.match(folderLoader, pacingWait);
+  assert.match(watchLaterLoader, /failed = true;\s*setError\(message\);/);
+  assert.match(
+    folderLoader,
+    /failedReqRef\.current = \{ pn, append \};\s*failed = true;\s*setError\(message\);/,
+  );
   const resetEffect =
     /useEffect\(\(\) => \{\s*const pendingTop[\s\S]*?\}, \[activeTarget, keyword, order\]\);/.exec(
       collections,
@@ -623,6 +636,68 @@ test("cover thumbnails send no Referer: the B 站 CDN 403s every other Referer",
   assert.match(pagesCss, /\.cover-thumb-fallback\s*\{/);
 });
 
+test("Watch Later reuses the favorites search and sort toolbar", () => {
+  assert.match(collections, /api\.bilibiliWatchlater\(order, keyword\)/);
+  assert.match(
+    collections,
+    /const loadWatchLater = useCallback\([\s\S]*?\n  \}, \[onAuthInvalid, clearSelection, order, keyword\]\);/,
+  );
+  assert.match(collections, /const showToolbar = activeFolder !== null \|\| isWatch;/);
+  assert.match(
+    collections,
+    /\{showToolbar && \(\s*<div className="space-toolbar bili-wb-toolbar">/,
+  );
+  assert.match(
+    collections,
+    /const sub = isWatch\s*\?\s*loading\s*\?\s*"正在获取稍后再看…"\s*:\s*error\s*\?\s*"加载失败"\s*:\s*watchTotal !== null/,
+  );
+  assert.match(
+    collections,
+    /<p className="bili-wb-sub" role="status">\{sub\}<\/p>/,
+  );
+  assert.match(
+    collections,
+    /\{loading && \(\s*<p className="loading-text">\s*\{isWatch \? "正在获取稍后再看…" : "正在获取收藏夹视频…"\}\s*<\/p>\s*\)\}/,
+  );
+  assert.doesNotMatch(collections, /className="loading-text" role="status"/);
+  assert.match(
+    collections,
+    /isWatch\s*\? "稍后再看内搜索…（回车触发）"\s*: "收藏夹内搜索…（回车触发）"/,
+  );
+  assert.match(
+    collections,
+    /value === "mtime"\s*\? isWatch\s*\? "最近添加"\s*: "最近收藏"\s*: "最多播放"/,
+  );
+  assert.match(
+    collections,
+    /已筛选 \$\{items\.length\} 项 \/ 稍后再看共 \$\{watchTotal\} 项（当前为关键词筛选结果）/,
+  );
+  assert.match(
+    collections,
+    /\(isWatch \|\| activeFolder\) &&\s*items\.length === 0 &&\s*!keyword/,
+  );
+  assert.match(
+    collections,
+    /\(isWatch \|\| activeFolder\) &&\s*items\.length === 0 &&\s*keyword/,
+  );
+  const retryLoad =
+    /function retryLoad\(\) \{[\s\S]*?\n  \}/.exec(collections)?.[0] ?? "";
+  assert.ok(retryLoad);
+  assert.match(retryLoad, /const restoreTop = failedRestoreTopRef\.current;/);
+  assert.match(
+    retryLoad,
+    /const previousRequestId = requestIdRef\.current;\s*void loadWatchLater\(\);\s*if \(requestIdRef\.current !== previousRequestId\) \{\s*failedRestoreTopRef\.current = null;\s*if \(restoreTop !== null\) \{\s*pendingRestoreRef\.current = \{\s*requestId: requestIdRef\.current,\s*top: restoreTop,\s*settled: false,\s*\};\s*\}\s*\}/,
+  );
+  assert.match(
+    retryLoad,
+    /const previousRequestId = requestIdRef\.current;\s*void loadFolderPage\([\s\S]{0,200}if \(requestIdRef\.current !== previousRequestId\) \{\s*failedRestoreTopRef\.current = null;/,
+  );
+  assert.match(
+    collections,
+    /const pendingTop = pendingScrollTopRef\.current;[\s\S]*?pendingScrollTopRef\.current = null;\s*pendingRestoreRef\.current = null;\s*failedRestoreTopRef\.current = null;/,
+  );
+});
+
 test("SpaceListView shares the capped selection hook and renamed batch command", () => {
   assert.match(space, /useBilibiliSelection\(items\)/);
   assert.match(space, /api\.bilibiliEnqueueBatch\(\{/);
@@ -637,7 +712,10 @@ test("API bindings expose favorites, watch-later, and batch commands", () => {
     api,
     /invoke<FavoritePage>\("bilibili_favorite_videos", \{\s*mediaId,\s*pn,\s*order,\s*keyword,\s*\}\)/,
   );
-  assert.match(api, /invoke<WatchLaterPage>\("bilibili_watchlater"\)/);
+  assert.match(
+    api,
+    /bilibiliWatchlater: \(order: string, keyword: string\) =>\s*invoke<WatchLaterPage>\("bilibili_watchlater", \{ order, keyword \}\)/,
+  );
   assert.match(
     api,
     /invoke<BatchEnqueueResult>\("bilibili_enqueue_batch", \{ args \}\)/,
