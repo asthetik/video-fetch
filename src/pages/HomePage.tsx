@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Bookmark, ChevronDown, Clock, Folder } from "lucide-react";
 import {
   toErrorMessage,
@@ -87,6 +87,12 @@ export function HomePage({
   const [pendingFocus, setPendingFocus] = useState(false);
   const lastNewDownloadRef = useRef(newDownloadSignal);
   const pendingFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const heroRef = useRef<HTMLDivElement>(null);
+  const favoritesEntryRef = useRef<HTMLButtonElement>(null);
+  const watchlaterEntryRef = useRef<HTMLButtonElement>(null);
+  const bilibiliViewRef = useRef<BilibiliViewKind | null>(bilibiliView);
+  const bilibiliSourceScrollRef = useRef(0);
+  const pendingHideFocusRef = useRef<BilibiliViewKind | null>(null);
 
   const urlRef = useRef(url);
   const metaRef = useRef(meta);
@@ -97,7 +103,41 @@ export function HomePage({
   urlRef.current = url;
   metaRef.current = meta;
   authRef.current = authState;
+  bilibiliViewRef.current = bilibiliView;
   const authUsable = canUseBilibiliAuth(authState);
+  const collectionsView = authUsable ? bilibiliView : null;
+  const collectionsOpen = collectionsView !== null;
+  const wasCollectionsOpenRef = useRef(collectionsOpen);
+  const needsSourceScrollRestoreRef = useRef(false);
+
+  useLayoutEffect(() => {
+    const wasOpen = wasCollectionsOpenRef.current;
+    wasCollectionsOpenRef.current = collectionsOpen;
+    if (collectionsOpen) {
+      needsSourceScrollRestoreRef.current = false;
+      return;
+    }
+    if (wasOpen) {
+      needsSourceScrollRestoreRef.current = true;
+    }
+    if (!needsSourceScrollRestoreRef.current || !active) return;
+    needsSourceScrollRestoreRef.current = false;
+    // Every close path restores the page's own scroll position; focus only
+    // comes back when the close was a user gesture (hide button / Esc /
+    // re-clicking the same entry).
+    const main = heroRef.current?.closest<HTMLElement>(".main") ?? null;
+    if (main) {
+      main.scrollTop = bilibiliSourceScrollRef.current;
+    }
+    const focusView = pendingHideFocusRef.current;
+    pendingHideFocusRef.current = null;
+    if (focusView === null) return;
+    const entry =
+      focusView === "watchlater"
+        ? watchlaterEntryRef.current
+        : favoritesEntryRef.current;
+    entry?.focus({ preventScroll: true });
+  }, [collectionsOpen, active]);
 
   const handleResolve = useCallback(
     async (
@@ -298,9 +338,15 @@ export function HomePage({
   const handleOpenBilibiliView = useCallback(
     (view: BilibiliViewKind) => {
       if (bilibiliView === view) {
+        pendingHideFocusRef.current = view;
         setBilibiliView(null);
         return;
       }
+      if (bilibiliView === null) {
+        const main = heroRef.current?.closest<HTMLElement>(".main") ?? null;
+        bilibiliSourceScrollRef.current = main?.scrollTop ?? 0;
+      }
+      pendingHideFocusRef.current = null;
       // Cancel an unfired URL debounce so a pending auto-resolve cannot close
       // the collection view that is being opened; existing results stay
       // mounted underneath and return unchanged when the view is hidden.
@@ -315,6 +361,9 @@ export function HomePage({
   );
 
   const handleHideBilibiliView = useCallback(() => {
+    const closingView = bilibiliViewRef.current;
+    if (closingView === null) return;
+    pendingHideFocusRef.current = closingView;
     setBilibiliView(null);
   }, []);
 
@@ -542,8 +591,6 @@ export function HomePage({
 
   const saveDirLabel = workspaceSaveDirLabel(saveDir, saveDirNotice);
   const sourceConfig = SOURCE_CONFIGS[runtime.id];
-  const collectionsView = authUsable ? bilibiliView : null;
-  const collectionsOpen = collectionsView !== null;
   const sourceViewClass = collectionsOpen
     ? "source-view source-view-hidden"
     : "source-view";
@@ -553,7 +600,7 @@ export function HomePage({
       {runtime.hasAuth && (
         <AuthChip onStatusChange={handleChipStatusChange} />
       )}
-      <div className="hero-group">
+      <div className="hero-group" ref={heroRef}>
           <div className="workspace-row">
             <button
               type="button"
@@ -582,6 +629,7 @@ export function HomePage({
                   className="bilibili-entry-btn"
                   data-action="open-bilibili-favorites"
                   aria-pressed={bilibiliView === "favorites"}
+                  ref={favoritesEntryRef}
                   onClick={() => handleOpenBilibiliView("favorites")}
                 >
                   <Bookmark size={14} strokeWidth={1.8} aria-hidden="true" />
@@ -592,6 +640,7 @@ export function HomePage({
                   className="bilibili-entry-btn"
                   data-action="open-bilibili-watchlater"
                   aria-pressed={bilibiliView === "watchlater"}
+                  ref={watchlaterEntryRef}
                   onClick={() => handleOpenBilibiliView("watchlater")}
                 >
                   <Clock size={14} strokeWidth={1.8} aria-hidden="true" />

@@ -2119,11 +2119,32 @@
 }
 
 .bili-wb-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 14px;
   flex: none;
+  margin: -16px -18px 0;
+  padding: 13px 18px 11px;
+  background: var(--surface);
+  border-radius: var(--r-panel) var(--r-panel) 0 0;
+  transition: box-shadow var(--micro-ms) var(--ease);
+}
+
+/* Once the card header reaches the scrollport top it spans the card edge,
+   keeping the title and 隐藏 control reachable through a deep list. */
+.bili-wb-head.is-stuck {
+  border-radius: 0;
+  box-shadow: inset 0 -0.5px var(--border-l2),
+    0 9px 14px -12px rgba(0, 0, 0, 0.35);
+}
+
+.bili-wb-head-copy {
+  min-width: 0;
+  flex: 1;
 }
 
 .bili-wb-title-line {
@@ -2131,10 +2152,16 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .bili-wb-title {
   margin: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 15.5px;
   line-height: 23px;
   font-weight: 600;
@@ -2144,9 +2171,49 @@
 
 .bili-wb-sub {
   margin: 2px 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 11.5px;
   line-height: 17px;
   color: var(--ink-2);
+}
+
+.bili-wb-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.bili-top-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--micro-ms) var(--ease),
+    background-color var(--micro-ms) var(--ease),
+    color var(--micro-ms) var(--ease);
+}
+
+.bili-wb-head.is-stuck .bili-top-btn {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.bili-top-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
 }
 
 .bili-wb-toolbar {
@@ -2176,6 +2243,14 @@
   text-overflow: ellipsis;
 }
 
+/* The sticky workbench header covers the top of the scrollport; keep tabbable
+   list and toolbar controls visible when the browser scrolls them into view. */
+.bilibili-workbench .space-row input[type="checkbox"],
+.bilibili-workbench .segment-item,
+.bilibili-workbench .space-search {
+  scroll-margin-top: 72px;
+}
+
 .bili-wb-notice {
   margin: 0;
   font-size: 11.5px;
@@ -2199,6 +2274,7 @@
 
 .bili-hide-btn {
   flex: none;
+  white-space: nowrap;
 }
 
 /* Height matches .bili-batch-bar so the last rows clear the sticky bar. */
@@ -2240,8 +2316,30 @@
     padding: 14px 12px 12px;
   }
 
+  .bili-wb-head {
+    margin: -14px -12px 0;
+    padding: 11px 12px 9px;
+  }
+
+  .bili-wb-title {
+    font-size: 14px;
+  }
+
+  .bilibili-workbench .space-row input[type="checkbox"],
+  .bilibili-workbench .segment-item,
+  .bilibili-workbench .space-search {
+    scroll-margin-top: 60px;
+  }
+
   .bilibili-workbench .space-row .space-thumb {
     width: 72px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bili-wb-head,
+  .bili-top-btn {
+    transition: none;
   }
 }
 

@@ -1,7 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Clock, Lock, Search } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ArrowUp, Clock, Lock, PanelRightClose, Search } from "lucide-react";
 import { useBilibiliSelection } from "../hooks/useBilibiliSelection";
 import { toErrorMessage } from "../lib/asyncAction";
+import {
+  computeWorkbenchGeometry,
+  isEscapeBlockedTarget,
+  isWorkbenchHeadStuck,
+  pageShellTransformOffset,
+  prefersReducedMotion,
+  scrollElementToTop,
+  shouldCloseWorkbenchOnEscape,
+  workbenchOffsetTop,
+} from "../lib/bilibiliScroll";
 import {
   FAVORITE_PAGE_REQUEST_GAP_MS,
   isAuthExpiredError,
@@ -76,6 +86,7 @@ export function BilibiliCollectionsView({
   const [failedItems, setFailedItems] = useState<
     { bvid: string; error: string }[]
   >([]);
+  const [headStuck, setHeadStuck] = useState(false);
   const requestIdRef = useRef(0);
   const inFlightRef = useRef(false);
   const pacingRef = useRef({ lastRequestAt: 0 });
@@ -88,6 +99,21 @@ export function BilibiliCollectionsView({
   const summaryRef = useRef<HTMLParagraphElement>(null);
   const enqueueErrorRef = useRef<HTMLParagraphElement>(null);
   const selectionNoticeRef = useRef<HTMLParagraphElement>(null);
+  const rootRef = useRef<HTMLElement>(null);
+  const headRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const activeRef = useRef(active);
+  const dialogOpenRef = useRef(dialogOpen);
+  const onHideRef = useRef(onHide);
+  const pageScrollRef = useRef(0);
+  const pendingScrollTopRef = useRef<number | null>(null);
+  const wasActiveRef = useRef(active);
+  const mountedRef = useRef(false);
+  const scrollRafRef = useRef<number | null>(null);
+  activeRef.current = active;
+  dialogOpenRef.current = dialogOpen;
+  onHideRef.current = onHide;
   const {
     selected,
     selectedRef,
@@ -99,6 +125,82 @@ export function BilibiliCollectionsView({
     toggleSelectVisible,
     clearSelection,
   } = useBilibiliSelection(items);
+
+  const updateScrollUi = useCallback(() => {
+    const root = rootRef.current;
+    const main = root?.closest<HTMLElement>(".main") ?? null;
+    const head = headRef.current;
+    if (!root || !main || !head || !activeRef.current) {
+      setHeadStuck((prev) => (prev ? false : prev));
+      return;
+    }
+    const mainRect = main.getBoundingClientRect();
+    const rootRect = root.getBoundingClientRect();
+    const headRect = head.getBoundingClientRect();
+    const shellRect =
+      root.closest<HTMLElement>(".page-shell")?.getBoundingClientRect() ?? null;
+    const next = isWorkbenchHeadStuck(
+      computeWorkbenchGeometry({
+        scrollTop: main.scrollTop,
+        mainTop: mainRect.top,
+        mainClientTop: main.clientTop,
+        workbenchTop: rootRect.top,
+        workbenchBottom: rootRect.bottom,
+        headTop: headRect.top,
+        pageShellTop: shellRect?.top ?? null,
+      }),
+    );
+    setHeadStuck((prev) => (prev === next ? prev : next));
+  }, []);
+
+  const scheduleScrollUi = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      updateScrollUi();
+    });
+  }, [updateScrollUi]);
+
+  const scrollToWorkbench = useCallback(
+    ({
+      smooth = false,
+      focusTitle = true,
+    }: { smooth?: boolean; focusTitle?: boolean } = {}) => {
+      const root = rootRef.current;
+      const main = root?.closest<HTMLElement>(".main") ?? null;
+      if (!root || !main) return;
+      const mainRect = main.getBoundingClientRect();
+      const rootRect = root.getBoundingClientRect();
+      const shellRect =
+        root
+          .closest<HTMLElement>(".page-shell")
+          ?.getBoundingClientRect() ?? null;
+      const transformOffset = pageShellTransformOffset(
+        mainRect.top,
+        main.clientTop,
+        main.scrollTop,
+        shellRect?.top ?? null,
+      );
+      const top = workbenchOffsetTop(
+        mainRect.top + main.clientTop,
+        rootRect.top - transformOffset,
+        main.scrollTop,
+      );
+      scrollElementToTop(main, top, smooth, prefersReducedMotion());
+      pageScrollRef.current = Math.max(0, top);
+      if (!smooth) {
+        // A reset that also clears the list can clamp the scroll position
+        // while the loading state renders; re-apply the target once the new
+        // list settles.
+        pendingScrollTopRef.current = Math.max(0, top);
+      }
+      if (focusTitle) {
+        titleRef.current?.focus({ preventScroll: true });
+      }
+      scheduleScrollUi();
+    },
+    [scheduleScrollUi],
+  );
 
   const loadFolders = useCallback(async () => {
     const requestId = foldersRequestRef.current + 1;
@@ -301,6 +403,89 @@ export function BilibiliCollectionsView({
     }
   }, [enqueueError, selectionNotice]);
 
+  useEffect(() => {
+    const root = rootRef.current;
+    const main = root?.closest<HTMLElement>(".main") ?? null;
+    if (!main) return;
+    const onScroll = () => {
+      if (!activeRef.current) return;
+      pageScrollRef.current = main.scrollTop;
+      scheduleScrollUi();
+    };
+    main.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", scheduleScrollUi);
+    scheduleScrollUi();
+    return () => {
+      main.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", scheduleScrollUi);
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, [scheduleScrollUi]);
+
+  // Sidebar page switches hide this subtree without unmounting it. Leaving
+  // resets the shared scroller for the next page; returning restores the
+  // saved workbench scroll position. Mounting a fresh workbench starts at 0.
+  useLayoutEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = active;
+    const main = rootRef.current?.closest<HTMLElement>(".main") ?? null;
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      if (active && main) {
+        main.scrollTop = 0;
+        pageScrollRef.current = 0;
+      }
+    } else if (active && !wasActive) {
+      if (main) {
+        main.scrollTop = pageScrollRef.current;
+      }
+    } else if (!active && wasActive) {
+      if (main) {
+        main.scrollTop = 0;
+      }
+    }
+    if (!active) {
+      setHeadStuck((prev) => (prev ? false : prev));
+      return;
+    }
+    updateScrollUi();
+  }, [active, updateScrollUi]);
+
+  useEffect(() => {
+    scheduleScrollUi();
+    const pending = pendingScrollTopRef.current;
+    if (pending === null || !activeRef.current || loading) return;
+    pendingScrollTopRef.current = null;
+    const main = rootRef.current?.closest<HTMLElement>(".main") ?? null;
+    if (!main) return;
+    main.scrollTop = pending;
+    pageScrollRef.current = pending;
+    scheduleScrollUi();
+  }, [items.length, loading, moreLoading, activeTarget, active, scheduleScrollUi]);
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      const root = rootRef.current;
+      const shouldClose = shouldCloseWorkbenchOnEscape({
+        key: event.key,
+        defaultPrevented: event.defaultPrevented,
+        isComposing: event.isComposing,
+        collectionsActive: activeRef.current,
+        dialogOpen: dialogOpenRef.current,
+        appInert: Boolean(root?.closest("[inert]")),
+        blockedTarget: isEscapeBlockedTarget(event.target),
+      });
+      if (!shouldClose) return;
+      event.preventDefault();
+      onHideRef.current();
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
   const isWatch = activeTarget === "watchlater";
   const activeFolder =
     typeof activeTarget === "number"
@@ -323,6 +508,12 @@ export function BilibiliCollectionsView({
     setActiveTarget(
       view === "watchlater" ? "watchlater" : lastFolderRef.current,
     );
+    const main = rootRef.current?.closest<HTMLElement>(".main") ?? null;
+    if (main) {
+      scrollElementToTop(main, 0, false, true);
+      pageScrollRef.current = 0;
+      scheduleScrollUi();
+    }
   }, [viewRequest, view, clearSelection]);
 
   function resetQuery() {
@@ -338,6 +529,7 @@ export function BilibiliCollectionsView({
     clearSelection();
     resetQuery();
     setActiveTarget(folder.id);
+    scrollToWorkbench();
   }
 
   function selectWatchLater() {
@@ -345,6 +537,13 @@ export function BilibiliCollectionsView({
     clearSelection();
     resetQuery();
     setActiveTarget("watchlater");
+    scrollToWorkbench();
+  }
+
+  function selectOrder(value: FavoriteOrder) {
+    if (order === value) return;
+    setOrder(value);
+    scrollToWorkbench();
   }
 
   function submitSearch(value: string) {
@@ -355,6 +554,22 @@ export function BilibiliCollectionsView({
     }
     setSearchError(null);
     setKeyword(result.keyword);
+    scrollToWorkbench({ focusTitle: false });
+  }
+
+  function clearSearch({
+    scrollTop = false,
+    focusSearch = false,
+  }: { scrollTop?: boolean; focusSearch?: boolean } = {}) {
+    setKeyword("");
+    setSearchInput("");
+    setSearchError(null);
+    if (scrollTop) {
+      scrollToWorkbench({ focusTitle: false });
+    }
+    if (focusSearch) {
+      searchInputRef.current?.focus({ preventScroll: true });
+    }
   }
 
   function retryLoad() {
@@ -446,7 +661,11 @@ export function BilibiliCollectionsView({
   const showToolbar = activeFolder !== null;
 
   return (
-    <section className="bilibili-workbench" aria-label="B 站收藏工作台">
+    <section
+      className="bilibili-workbench"
+      aria-label="B 站收藏工作台"
+      ref={rootRef}
+    >
       <aside className="bili-wb-rail" aria-label="收藏夹导航">
         <button
           type="button"
@@ -518,10 +737,15 @@ export function BilibiliCollectionsView({
       </aside>
 
       <div className="bili-wb-main">
-        <div className="bili-wb-head">
-          <div>
+        <div
+          className={`bili-wb-head${headStuck ? " is-stuck" : ""}`}
+          ref={headRef}
+        >
+          <div className="bili-wb-head-copy">
             <div className="bili-wb-title-line">
-              <h2 className="bili-wb-title">{title}</h2>
+              <h2 className="bili-wb-title" ref={titleRef} tabIndex={-1}>
+                {title}
+              </h2>
               {!isWatch && activeFolder?.is_private && (
                 <span className="private-badge">
                   <Lock size={10} strokeWidth={1.8} aria-hidden="true" />
@@ -531,15 +755,31 @@ export function BilibiliCollectionsView({
             </div>
             <p className="bili-wb-sub">{sub}</p>
           </div>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm bili-hide-btn"
-            data-action="collections-hide"
-            onClick={onHide}
-          >
-            <Lock size={12} strokeWidth={1.8} aria-hidden="true" />
-            隐藏
-          </button>
+          <div className="bili-wb-head-actions">
+            <button
+              type="button"
+              className="bili-top-btn"
+              data-action="collections-scroll-top"
+              aria-label="回到收藏夹顶部"
+              aria-hidden={headStuck ? undefined : true}
+              tabIndex={headStuck ? 0 : -1}
+              title="回到顶部"
+              onClick={() => scrollToWorkbench({ smooth: true })}
+            >
+              <ArrowUp size={15} strokeWidth={1.9} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm bili-hide-btn"
+              data-action="collections-hide"
+              aria-keyshortcuts="Escape"
+              title="隐藏收藏夹（Esc）"
+              onClick={onHide}
+            >
+              <PanelRightClose size={14} strokeWidth={1.8} aria-hidden="true" />
+              隐藏
+            </button>
+          </div>
         </div>
 
         {showToolbar && (
@@ -553,7 +793,7 @@ export function BilibiliCollectionsView({
                     order === value ? "segment-item on" : "segment-item"
                   }
                   aria-pressed={order === value}
-                  onClick={() => setOrder(value)}
+                  onClick={() => selectOrder(value)}
                 >
                   {value === "mtime" ? "最近收藏" : "最多播放"}
                 </button>
@@ -564,6 +804,7 @@ export function BilibiliCollectionsView({
               <input
                 className="space-search"
                 type="search"
+                ref={searchInputRef}
                 placeholder="收藏夹内搜索…（回车触发）"
                 value={searchInput}
                 onChange={(event) => {
@@ -571,10 +812,21 @@ export function BilibiliCollectionsView({
                   setSearchInput(value);
                   setSearchError(null);
                   if (value === "" && keyword !== "") {
-                    setKeyword("");
+                    // Native search clear / backspacing to empty keeps the
+                    // current scroll position; only Enter submits a new filter.
+                    clearSearch();
                   }
                 }}
                 onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    if (event.nativeEvent.isComposing) return;
+                    if (event.currentTarget.value !== "" || keyword !== "") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      clearSearch({ focusSearch: true });
+                    }
+                    return;
+                  }
                   if (event.key === "Enter" && !event.nativeEvent.isComposing) {
                     submitSearch(event.currentTarget.value);
                   }
@@ -645,11 +897,7 @@ export function BilibiliCollectionsView({
                   type="button"
                   className="btn btn-sm"
                   style={{ marginLeft: "0.5rem" }}
-                  onClick={() => {
-                    setKeyword("");
-                    setSearchInput("");
-                    setSearchError(null);
-                  }}
+                  onClick={() => clearSearch({ scrollTop: true, focusSearch: true })}
                 >
                   清除搜索
                 </button>

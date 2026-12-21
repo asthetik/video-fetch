@@ -63,8 +63,13 @@ test("HomePage defaults to no collection view and entry click toggles show/hide"
     )?.[1] ?? "";
   assert.match(
     open,
-    /if \(bilibiliView === view\) \{\s*setBilibiliView\(null\);\s*return;\s*\}/,
+    /if \(bilibiliView === view\) \{\s*pendingHideFocusRef\.current = view;\s*setBilibiliView\(null\);\s*return;\s*\}/,
   );
+  assert.match(
+    open,
+    /if \(bilibiliView === null\) \{\s*const main = heroRef\.current\?\.closest<HTMLElement>\("\.main"\) \?\? null;\s*bilibiliSourceScrollRef\.current = main\?\.scrollTop \?\? 0;\s*\}/,
+  );
+  assert.match(open, /pendingHideFocusRef\.current = null;/);
   assert.match(open, /setBilibiliView\(view\);/);
   assert.match(open, /setPendingResolveCancelSignal\(\(n\) => n \+ 1\)/);
   assert.match(open, /setBilibiliViewRequest\(\(n\) => n \+ 1\)/);
@@ -76,7 +81,7 @@ test("HomePage defaults to no collection view and entry click toggles show/hide"
   );
   assert.match(
     home,
-    /const handleHideBilibiliView = useCallback\(\(\) => \{\s*setBilibiliView\(null\);/,
+    /const handleHideBilibiliView = useCallback\(\(\) => \{\s*const closingView = bilibiliViewRef\.current;\s*if \(closingView === null\) return;\s*pendingHideFocusRef\.current = closingView;\s*setBilibiliView\(null\);\s*\}, \[\]\);/,
   );
   assert.match(
     urlBar,
@@ -206,7 +211,7 @@ test("D workbench defaults to folder rail with no auto-selected folder and suppo
   assert.match(viewRequestEffect, /clearSelection\(\);\s*resetQuery\(\);/);
   assert.match(
     collections,
-    /if \(value === "" && keyword !== ""\) \{\s*setKeyword\(""\);/,
+    /if \(value === "" && keyword !== ""\) \{[\s\S]{0,240}clearSearch\(\);\s*\}/,
   );
   assert.match(
     collections,
@@ -303,6 +308,234 @@ test("D workbench grows with the page: one scroll region, sticky rail and batch 
     /\.bilibili-workbench \.space-row \.space-thumb\s*\{\s*width: 72px;/,
   );
   assert.doesNotMatch(pagesCss, /\n  \.space-row \.space-thumb \{/);
+});
+
+test("HomePage restores source scroll and entry focus after an explicit hide", () => {
+  assert.match(home, /const heroRef = useRef<HTMLDivElement>\(null\);/);
+  assert.match(home, /const favoritesEntryRef = useRef<HTMLButtonElement>\(null\);/);
+  assert.match(home, /const watchlaterEntryRef = useRef<HTMLButtonElement>\(null\);/);
+  assert.match(home, /const bilibiliSourceScrollRef = useRef\(0\);/);
+  assert.match(
+    home,
+    /const pendingHideFocusRef = useRef<BilibiliViewKind \| null>\(null\);/,
+  );
+  assert.match(
+    home,
+    /const wasCollectionsOpenRef = useRef\(collectionsOpen\);/,
+  );
+  assert.match(
+    home,
+    /const needsSourceScrollRestoreRef = useRef\(false\);/,
+  );
+  assert.match(home, /const bilibiliViewRef = useRef<BilibiliViewKind \| null>\(bilibiliView\);/);
+  assert.match(home, /bilibiliViewRef\.current = bilibiliView;/);
+  const restore = /useLayoutEffect\(\(\) => \{([\s\S]*?)\n  \}, \[collectionsOpen, active\]\);/.exec(
+    home,
+  )?.[1] ?? "";
+  assert.ok(restore, "hide restore layout effect present");
+  assert.match(restore, /const wasOpen = wasCollectionsOpenRef\.current;/);
+  assert.match(restore, /if \(collectionsOpen\) \{\s*needsSourceScrollRestoreRef\.current = false;\s*return;\s*\}/);
+  assert.match(restore, /if \(wasOpen\) \{\s*needsSourceScrollRestoreRef\.current = true;\s*\}/);
+  assert.match(restore, /if \(!needsSourceScrollRestoreRef\.current \|\| !active\) return;/);
+  assert.match(restore, /needsSourceScrollRestoreRef\.current = false;/);
+  assert.match(restore, /const main = heroRef\.current\?\.closest<HTMLElement>\("\.main"\) \?\? null;/);
+  assert.match(restore, /main\.scrollTop = bilibiliSourceScrollRef\.current;/);
+  assert.match(restore, /const focusView = pendingHideFocusRef\.current;/);
+  assert.match(restore, /pendingHideFocusRef\.current = null;/);
+  assert.match(restore, /if \(focusView === null\) return;/);
+  assert.match(restore, /focusView === "watchlater"/);
+  assert.match(restore, /watchlaterEntryRef\.current/);
+  assert.match(restore, /favoritesEntryRef\.current/);
+  assert.match(restore, /entry\?\.focus\(\{ preventScroll: true \}\);/);
+  assert.match(home, /<div className="hero-group" ref=\{heroRef\}>/);
+  assert.match(home, /ref=\{favoritesEntryRef\}/);
+  assert.match(home, /ref=\{watchlaterEntryRef\}/);
+  // Only the explicit user gesture (same entry toggle / hide button / Esc)
+  // asks for focus back; resolve, auth expiry and 新建下载 must restore the
+  // page scroll without moving focus.
+  assert.deepEqual(
+    [...home.matchAll(/pendingHideFocusRef\.current = ([^;]+);/g)].map(
+      (match) => match[1].trim(),
+    ),
+    ["null", "view", "null", "closingView"],
+  );
+});
+
+test("D workbench renders sticky header controls and guarded scroll keys", () => {
+  assert.match(collections, /ArrowUp,\s*Clock,\s*Lock,\s*PanelRightClose,\s*Search/);
+  assert.match(collections, /isEscapeBlockedTarget/);
+  assert.match(collections, /isWorkbenchHeadStuck/);
+  assert.match(collections, /prefersReducedMotion/);
+  assert.match(collections, /scrollElementToTop/);
+  assert.match(collections, /shouldCloseWorkbenchOnEscape/);
+  assert.match(collections, /workbenchOffsetTop/);
+  assert.match(collections, /const \[headStuck, setHeadStuck\] = useState\(false\);/);
+  assert.match(collections, /const rootRef = useRef<HTMLElement>\(null\);/);
+  assert.match(collections, /const headRef = useRef<HTMLDivElement>\(null\);/);
+  assert.match(collections, /const titleRef = useRef<HTMLHeadingElement>\(null\);/);
+  assert.match(collections, /const searchInputRef = useRef<HTMLInputElement>\(null\);/);
+  assert.match(collections, /const pageScrollRef = useRef\(0\);/);
+  assert.match(collections, /const pendingScrollTopRef = useRef<number \| null>\(null\);/);
+  assert.match(
+    collections,
+    /if \(!smooth\) \{[\s\S]{0,240}pendingScrollTopRef\.current = Math\.max\(0, top\);\s*\}/,
+  );
+  assert.match(
+    collections,
+    /const pending = pendingScrollTopRef\.current;\s*if \(pending === null \|\| !activeRef\.current \|\| loading\) return;\s*pendingScrollTopRef\.current = null;[\s\S]*?main\.scrollTop = pending;\s*pageScrollRef\.current = pending;/,
+  );
+  assert.match(
+    collections,
+    /<section\s+className="bilibili-workbench"\s+aria-label="B 站收藏工作台"\s+ref=\{rootRef\}/,
+  );
+  assert.match(
+    collections,
+    /className=\{`bili-wb-head\$\{headStuck \? " is-stuck" : ""\}`\}\s+ref=\{headRef\}/,
+  );
+  assert.match(collections, /className="bili-wb-head-copy"/);
+  assert.match(
+    collections,
+    /<h2 className="bili-wb-title" ref=\{titleRef\} tabIndex=\{-1\}>/,
+  );
+  assert.match(collections, /className="bili-wb-head-actions"/);
+  assert.match(collections, /data-action="collections-scroll-top"/);
+  assert.match(collections, /aria-label="回到收藏夹顶部"/);
+  assert.match(collections, /aria-hidden=\{headStuck \? undefined : true\}/);
+  assert.match(collections, /tabIndex=\{headStuck \? 0 : -1\}/);
+  assert.match(collections, /onClick=\{\(\) => scrollToWorkbench\(\{ smooth: true \}\)\}/);
+  assert.match(collections, /title="隐藏收藏夹（Esc）"/);
+  assert.match(collections, /aria-keyshortcuts="Escape"/);
+  assert.match(collections, /<PanelRightClose size=\{14\} strokeWidth=\{1\.8\} aria-hidden="true" \/>/);
+  assert.match(
+    collections,
+    /const scrollToWorkbench = useCallback\([\s\S]*?scrollElementToTop\(main, top, smooth, prefersReducedMotion\(\)\);[\s\S]*?titleRef\.current\?\.focus\(\{ preventScroll: true \}\);/,
+  );
+  assert.match(
+    collections,
+    /const scheduleScrollUi = useCallback\(\(\) => \{[\s\S]*?window\.requestAnimationFrame\(/,
+  );
+  assert.match(collections, /computeWorkbenchGeometry\(\{/);
+  assert.match(collections, /pageShellTransformOffset\(/);
+  assert.match(
+    collections,
+    /root\.closest<HTMLElement>\("\.page-shell"\)/,
+  );
+  assert.match(
+    collections,
+    /main\.addEventListener\("scroll", onScroll, \{ passive: true \}\);/,
+  );
+  assert.match(collections, /pageScrollRef\.current = main\.scrollTop;/);
+  assert.match(collections, /window\.addEventListener\("resize", scheduleScrollUi\);/);
+  assert.match(collections, /const mountedRef = useRef\(false\);/);
+  assert.match(
+    collections,
+    /if \(!mountedRef\.current\) \{\s*mountedRef\.current = true;\s*if \(active && main\) \{\s*main\.scrollTop = 0;\s*pageScrollRef\.current = 0;\s*\}/,
+  );
+  assert.match(
+    collections,
+    /\} else if \(active && !wasActive\) \{\s*if \(main\) \{\s*main\.scrollTop = pageScrollRef\.current;\s*\}/,
+  );
+  // Leaving the shared scroller for another page must not hand the workbench
+  // scroll offset to YouTube / history / logs.
+  assert.match(
+    collections,
+    /\} else if \(!active && wasActive\) \{\s*if \(main\) \{\s*main\.scrollTop = 0;\s*\}/,
+  );
+  assert.match(collections, /if \(!active\) \{\s*setHeadStuck\(\(prev\) => \(prev \? false : prev\)\);/);
+  assert.match(
+    collections,
+    /shouldCloseWorkbenchOnEscape\(\{[\s\S]*?collectionsActive: activeRef\.current,[\s\S]*?dialogOpen: dialogOpenRef\.current,[\s\S]*?appInert: Boolean\(root\?\.closest\("\[inert\]"\)\),[\s\S]*?blockedTarget: isEscapeBlockedTarget\(event\.target\),/,
+  );
+  assert.match(collections, /event\.preventDefault\(\);\s*onHideRef\.current\(\);/);
+  assert.match(collections, /document\.addEventListener\("keydown", handleKeyDown\);/);
+  assert.match(collections, /document\.removeEventListener\("keydown", handleKeyDown\);/);
+  // Search input Escape and native clear keep the current scroll position;
+  // only the explicit 清除搜索 button and Enter submit reset to the top.
+  assert.match(
+    collections,
+    /if \(event\.key === "Escape"\) \{\s*if \(event\.nativeEvent\.isComposing\) return;\s*if \(event\.currentTarget\.value !== "" \|\| keyword !== ""\) \{\s*event\.preventDefault\(\);\s*event\.stopPropagation\(\);\s*clearSearch\(\{ focusSearch: true \}\);\s*\}\s*return;\s*\}/,
+  );
+  assert.match(
+    collections,
+    /if \(value === "" && keyword !== ""\) \{[\s\S]{0,240}clearSearch\(\);\s*\}/,
+  );
+  assert.match(
+    collections,
+    /function clearSearch\(\{\s*scrollTop = false,\s*focusSearch = false,\s*\}: \{ scrollTop\?: boolean; focusSearch\?: boolean \} = \{\}\) \{[\s\S]*?setKeyword\(""\);[\s\S]*?setSearchInput\(""\);[\s\S]*?setSearchError\(null\);[\s\S]*?if \(scrollTop\) \{\s*scrollToWorkbench\(\{ focusTitle: false \}\);\s*\}[\s\S]*?if \(focusSearch\) \{\s*searchInputRef\.current\?\.focus\(\{ preventScroll: true \}\);\s*\}/,
+  );
+  assert.match(
+    collections,
+    /onClick=\{\(\) => clearSearch\(\{ scrollTop: true, focusSearch: true \}\)\}/,
+  );
+  // Selectors, ordering, search and top-entry switches reset to the top.
+  assert.match(
+    collections,
+    /function selectFolder\(folder: FavoriteFolder\) \{[\s\S]*?setActiveTarget\(folder\.id\);\s*scrollToWorkbench\(\);/,
+  );
+  assert.match(
+    collections,
+    /function selectWatchLater\(\) \{[\s\S]*?setActiveTarget\("watchlater"\);\s*scrollToWorkbench\(\);/,
+  );
+  assert.match(
+    collections,
+    /function selectOrder\(value: FavoriteOrder\) \{\s*if \(order === value\) return;\s*setOrder\(value\);\s*scrollToWorkbench\(\);\s*\}/,
+  );
+  assert.match(collections, /onClick=\{\(\) => selectOrder\(value\)\}/);
+  assert.match(
+    collections,
+    /setKeyword\(result\.keyword\);\s*scrollToWorkbench\(\{ focusTitle: false \}\);/,
+  );
+  assert.match(
+    collections,
+    /const top = workbenchOffsetTop\(\s*mainRect\.top \+ main\.clientTop,\s*rootRect\.top - transformOffset,\s*main\.scrollTop,\s*\);/,
+  );
+  assert.match(
+    collections,
+    /scrollElementToTop\(main, 0, false, true\);\s*pageScrollRef\.current = 0;/,
+  );
+  const loadMore =
+    /function loadMore\(\) \{[\s\S]*?\n  \}/.exec(collections)?.[0] ?? "";
+  assert.ok(loadMore);
+  assert.doesNotMatch(loadMore, /scrollToWorkbench/);
+  assert.match(collections, /ref=\{searchInputRef\}/);
+  // Layout and reduced-motion rules for the sticky header and top control.
+  assert.match(
+    pagesCss,
+    /\.bili-wb-head\s*\{[^}]*position: sticky;[^}]*top: 0;[^}]*z-index: 3;/,
+  );
+  assert.match(
+    pagesCss,
+    /\.bili-wb-head\.is-stuck\s*\{[^}]*border-radius: 0;[^}]*box-shadow:/,
+  );
+  assert.match(
+    pagesCss,
+    /\.bili-top-btn\s*\{[^}]*width: 28px;[^}]*height: 28px;[^}]*visibility: hidden;[^}]*opacity: 0;[^}]*pointer-events: none;/,
+  );
+  assert.match(
+    pagesCss,
+    /\.bili-wb-head\.is-stuck \.bili-top-btn\s*\{[^}]*visibility: visible;[^}]*opacity: 1;[^}]*pointer-events: auto;/,
+  );
+  // Keyboard focus must stay clear of the sticky header when the browser
+  // scrolls a tabbable control into view.
+  assert.match(
+    pagesCss,
+    /\.bilibili-workbench \.space-row input\[type="checkbox"\],\s*\.bilibili-workbench \.segment-item,\s*\.bilibili-workbench \.space-search\s*\{\s*scroll-margin-top: 72px;/,
+  );
+  assert.match(
+    pagesCss,
+    /@media \(max-width: 820px\) \{[\s\S]*?scroll-margin-top: 60px;/,
+  );
+  // The programmatically focused heading keeps the global keyboard focus ring
+  // instead of suppressing it: programmatic focus is perceivable context.
+  assert.doesNotMatch(pagesCss, /\.bili-wb-title:focus\s*\{\s*outline: none;/);
+  assert.match(
+    pagesCss,
+    /@media \(prefers-reduced-motion: reduce\) \{\s*\.bili-wb-head,\s*\.bili-top-btn \{\s*transition: none;/,
+  );
+  assert.match(
+    pagesCss,
+    /@media \(max-width: 820px\) \{[\s\S]*?\.bili-wb-head \{\s*margin: -14px -12px 0;\s*padding: 11px 12px 9px;\s*\}/,
+  );
 });
 
 test("cover thumbnails send no Referer: the B 站 CDN 403s every other Referer", () => {
