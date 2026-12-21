@@ -649,7 +649,7 @@ test("Watch Later reuses the favorites search and sort toolbar", () => {
   );
   assert.match(
     collections,
-    /import \{[\s\S]{0,80}railFolderLoadingRole,[\s\S]{0,80}workbenchSubtitle,[\s\S]{0,80}\} from "\.\.\/lib\/bilibiliWorkbenchStatus";/,
+    /import \{[\s\S]{0,80}railFolderErrorRole,[\s\S]{0,80}railFolderLoadingRole,[\s\S]{0,80}workbenchSubtitle,[\s\S]{0,80}\} from "\.\.\/lib\/bilibiliWorkbenchStatus";/,
   );
   assert.match(collections, /const sub = workbenchSubtitle\(\{/);
   assert.match(
@@ -707,7 +707,7 @@ test("workbench status wiring uses the shared helper and scoped rail role", () =
   );
   assert.match(
     collections,
-    /\{foldersError && \(\s*<p className="bili-rail-status error">\s*\{foldersError\}/,
+    /\{foldersError && \(\s*<p\s+className="bili-rail-status error"\s+role=\{railFolderErrorRole\(isWatch, activeFolder !== null\)\}\s*>\s*\{foldersError\}/,
   );
   assert.doesNotMatch(collections, /bili-rail-status error" role="alert"/);
 });
