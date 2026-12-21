@@ -25,7 +25,6 @@ export function workbenchSubtitle({
   foldersLoading,
   foldersCount,
 }: WorkbenchStatus): string {
-  if (foldersError) return `收藏夹列表加载失败：${foldersError}`;
   if (isWatch) {
     if (loading) return "正在获取稍后再看…";
     if (error) return "加载失败";
@@ -43,6 +42,7 @@ export function workbenchSubtitle({
       keyword ? "（当前为关键词筛选结果）" : ""
     }`;
   }
+  if (foldersError) return `收藏夹列表加载失败：${foldersError}`;
   if (foldersLoading) return "正在获取收藏夹…";
   return `共 ${foldersCount} 个收藏夹 · 从左侧选择一个收藏夹`;
 }
@@ -52,4 +52,11 @@ export function railFolderLoadingRole(
   hasActiveFolder: boolean,
 ): "status" | undefined {
   return isWatch || hasActiveFolder ? "status" : undefined;
+}
+
+export function railFolderErrorRole(
+  isWatch: boolean,
+  hasActiveFolder: boolean,
+): "alert" | undefined {
+  return isWatch || hasActiveFolder ? "alert" : undefined;
 }

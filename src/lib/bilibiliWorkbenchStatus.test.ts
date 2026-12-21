@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  railFolderErrorRole,
   railFolderLoadingRole,
   workbenchSubtitle,
   type WorkbenchStatus,
@@ -45,7 +46,7 @@ test("workbench subtitle reports folder-list loading, counts, and failures", () 
       folderTotal: 2,
       itemCount: 1,
     }),
-    "收藏夹列表加载失败：rejected",
+    "已加载 1 项 / 收藏夹共 2 项",
   );
   assert.equal(
     workbenchSubtitle({
@@ -54,7 +55,7 @@ test("workbench subtitle reports folder-list loading, counts, and failures", () 
       isWatch: true,
       watchTotal: 5,
     }),
-    "收藏夹列表加载失败：rejected",
+    "共 5 个视频",
   );
   assert.equal(
     workbenchSubtitle({
@@ -63,7 +64,7 @@ test("workbench subtitle reports folder-list loading, counts, and failures", () 
       isWatch: true,
       loading: true,
     }),
-    "收藏夹列表加载失败：rejected",
+    "正在获取稍后再看…",
   );
   assert.equal(
     workbenchSubtitle({
@@ -72,7 +73,7 @@ test("workbench subtitle reports folder-list loading, counts, and failures", () 
       hasActiveFolder: true,
       loading: true,
     }),
-    "收藏夹列表加载失败：rejected",
+    "正在获取收藏夹视频…",
   );
   assert.equal(
     workbenchSubtitle({
@@ -81,7 +82,56 @@ test("workbench subtitle reports folder-list loading, counts, and failures", () 
       hasActiveFolder: true,
       error: "boom",
     }),
-    "收藏夹列表加载失败：rejected",
+    "加载失败",
+  );
+});
+
+test("folder-list failure does not mask active pane status", () => {
+  const foldersError = "风控拦截";
+  const paneCases: Array<[Partial<WorkbenchStatus>, string]> = [
+    [{ isWatch: true, loading: true }, "正在获取稍后再看…"],
+    [{ isWatch: true, error: "boom", watchTotal: 8 }, "加载失败"],
+    [{ isWatch: true }, "完整列表"],
+    [{ isWatch: true, watchTotal: 8 }, "共 8 个视频"],
+    [
+      { isWatch: true, watchTotal: 8, keyword: "猫", itemCount: 2 },
+      "已筛选 2 项 / 稍后再看共 8 项（当前为关键词筛选结果）",
+    ],
+    [{ hasActiveFolder: true, loading: true }, "正在获取收藏夹视频…"],
+    [{ hasActiveFolder: true, error: "boom" }, "加载失败"],
+    [
+      { hasActiveFolder: true, folderTotal: 12, itemCount: 4 },
+      "已加载 4 项 / 收藏夹共 12 项",
+    ],
+    [
+      {
+        hasActiveFolder: true,
+        folderTotal: 12,
+        itemCount: 4,
+        keyword: "猫",
+      },
+      "已加载 4 项 / 收藏夹共 12 项（当前为关键词筛选结果）",
+    ],
+    [
+      {
+        hasActiveFolder: true,
+        folderTotal: 12,
+        itemCount: 4,
+        error: "page 2 failed",
+      },
+      "已加载 4 项 / 收藏夹共 12 项",
+    ],
+  ];
+  for (const [overrides, expected] of paneCases) {
+    assert.equal(
+      workbenchSubtitle({ ...base, foldersError, ...overrides }),
+      expected,
+      JSON.stringify(overrides),
+    );
+  }
+  assert.equal(
+    workbenchSubtitle({ ...base, foldersError, foldersCount: 3 }),
+    "收藏夹列表加载失败：风控拦截",
   );
 });
 
@@ -167,9 +217,13 @@ test("workbench subtitle covers watch later loading, errors, and filtered counts
   );
 });
 
-test("rail folder loading is live only when the header subtitle does not report it", () => {
+test("rail folder status roles are live only when an active pane owns the subtitle", () => {
   assert.equal(railFolderLoadingRole(false, false), undefined);
   assert.equal(railFolderLoadingRole(false, true), "status");
   assert.equal(railFolderLoadingRole(true, false), "status");
   assert.equal(railFolderLoadingRole(true, true), "status");
+  assert.equal(railFolderErrorRole(false, false), undefined);
+  assert.equal(railFolderErrorRole(false, true), "alert");
+  assert.equal(railFolderErrorRole(true, false), "alert");
+  assert.equal(railFolderErrorRole(true, true), "alert");
 });
