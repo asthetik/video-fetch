@@ -25,6 +25,10 @@ const authChip = readFileSync(join(SRC, "components", "AuthChip.tsx"), "utf8");
 const pagesCss = readFileSync(join(SRC, "styles", "pages.css"), "utf8");
 const shellCss = readFileSync(join(SRC, "styles", "shell.css"), "utf8");
 const urlBar = readFileSync(join(SRC, "components", "UrlBar.tsx"), "utf8");
+const workbenchStatus = readFileSync(
+  join(SRC, "lib", "bilibiliWorkbenchStatus.ts"),
+  "utf8",
+);
 
 test("HomePage hides favorites entries unless auth is confirmed logged_in", () => {
   assert.match(home, /canUseBilibiliAuth/);
@@ -708,6 +712,10 @@ test("workbench status wiring uses the shared helper and scoped rail role", () =
   assert.match(
     collections,
     /\{foldersError && \(\s*<p\s+className="bili-rail-status error"\s+role=\{railFolderErrorRole\(isWatch, activeFolder !== null\)\}\s*>\s*\{folderListErrorText\(foldersError\)\}/,
+  );
+  assert.match(
+    workbenchStatus,
+    /if \(foldersError\) return folderListErrorText\(foldersError\);/,
   );
   assert.doesNotMatch(collections, /bili-rail-status error" role="alert"/);
 });
