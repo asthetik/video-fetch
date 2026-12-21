@@ -538,4 +538,32 @@ describe("partitionQueueTasks", () => {
     assert.equal(part.failed.length, RECENT_FAILED_LIMIT);
     assert.equal(part.recentDoneFirst, false);
   });
+
+  it("orders sub-second stamps by milliseconds and treats second-precision stamps as their second's start", () => {
+    const doneLaterSameSecond = partitionQueueTasks(
+      groupQueueTasks([
+        job("f1", "failed", { updated_at: "2026-12-21 13:51:39.100" }),
+        job("d1", "done", { updated_at: "2026-12-21 13:51:39.900" }),
+      ]),
+    );
+    assert.equal(doneLaterSameSecond.recentDoneFirst, true);
+    const failedLaterSameSecond = partitionQueueTasks(
+      groupQueueTasks([
+        job("f1", "failed", { updated_at: "2026-12-21 13:51:39.900" }),
+        job("d1", "done", { updated_at: "2026-12-21 13:51:39.100" }),
+      ]),
+    );
+    assert.equal(failedLaterSameSecond.recentDoneFirst, false);
+    const legacySecondVsMillisecond = partitionQueueTasks(
+      groupQueueTasks([
+        job("f1", "failed", { updated_at: "2026-12-21 13:51:39" }),
+        job("d1", "done", { updated_at: "2026-12-21 13:51:39.050" }),
+      ]),
+    );
+    assert.equal(
+      legacySecondVsMillisecond.recentDoneFirst,
+      true,
+      "a legacy second-precision stamp sorts as the start of its second",
+    );
+  });
 });

@@ -51,6 +51,11 @@ pub struct DownloadProgressEvent {
     pub downloaded_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_bytes: Option<u64>,
+    /// Persisted write time of the row the event describes (SQLite UTC
+    /// datetime): terminal events carry the freshly written completion or
+    /// failure time so the queue can re-rank before the debounced reload.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
 }
 
 pub trait ProgressEmitter: Send + Sync {
@@ -712,6 +717,9 @@ impl DownloadManager {
         #[cfg(test)]
         terminal_write_hook::fire(&db, id);
         db.update_job(&job)?;
+        // The write stamps updated_at server-side; re-read so the returned row
+        // and the terminal event carry the authoritative timestamp.
+        let job = db.get_job(id).unwrap_or(job);
         drop(db);
 
         self.emit(&job);
@@ -1544,6 +1552,7 @@ impl DownloadManager {
                     eta: update.eta,
                     downloaded_bytes: update.downloaded_bytes,
                     total_bytes: update.total_bytes,
+                    updated_at: None,
                 });
             }) as Box<dyn Fn(ProgressUpdate) + Send>
         };
@@ -1658,6 +1667,9 @@ impl DownloadManager {
             job.status = JobStatus::Failed;
             job.error = Some(error);
             db.update_job(&job)?;
+            // The write stamps updated_at server-side; re-read so the emitted
+            // terminal event carries the authoritative timestamp.
+            let job = db.get_job(job_id).unwrap_or(job);
             // cancel() drops the work dir under the same db lock; a failed
             // download's fragments are not a resumable product either.
             if drop_fragments {
@@ -1794,7 +1806,9 @@ impl DownloadManager {
             if let Err(e) = db.update_job(&done) {
                 tracing::error!(target: "core", "download: 状态写入失败 {job_id}: {e}");
             }
-            done
+            // The write stamps updated_at server-side; re-read so the emitted
+            // terminal event carries the authoritative timestamp.
+            db.get_job(job_id).unwrap_or(done)
         };
         // Terminal writes retire the job's stop flag: a pause that raced this
         // completion otherwise leaves a marker no later path would ever clear.
@@ -1836,6 +1850,7 @@ impl DownloadManager {
             eta: None,
             downloaded_bytes: None,
             total_bytes: None,
+            updated_at: job.updated_at.clone(),
         });
     }
 
@@ -2657,12 +2672,13 @@ mod tests {
         let (manager, mut rx) = test_manager(
             dir.path(),
             &work_root,
-            Arc::new(MockDownloader::success(50.0)),
+            Arc::new(MockDownloader::slow_success(50)),
         );
         let job = manager.enqueue(sample_job("job-success"), false).unwrap();
 
         let mut saw_running = false;
         let mut saw_half = false;
+        let mut done_event_stamp: Option<String> = None;
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
             while let Ok(event) = rx.try_recv() {
@@ -2672,11 +2688,15 @@ mod tests {
                         saw_half = true;
                     }
                 }
+                if event.id == job.id && event.status == JobStatus::Done {
+                    done_event_stamp = event.updated_at.clone();
+                }
             }
             let jobs = manager.list().unwrap();
-            if jobs
-                .iter()
-                .any(|j| j.id == job.id && j.status == JobStatus::Done)
+            if done_event_stamp.is_some()
+                && jobs
+                    .iter()
+                    .any(|j| j.id == job.id && j.status == JobStatus::Done)
             {
                 break;
             }
@@ -2699,6 +2719,15 @@ mod tests {
         assert!((done.progress - 1.0).abs() < f64::EPSILON);
         assert!(done.output_path.is_some());
         assert!(saw_running || saw_half);
+        assert!(
+            done.updated_at.as_deref().is_some_and(|s| s.len() == 23),
+            "the terminal row carries a millisecond updated_at: {:?}",
+            done.updated_at
+        );
+        assert_eq!(
+            done_event_stamp, done.updated_at,
+            "the terminal progress event carries the persisted timestamp"
+        );
     }
 
     #[tokio::test]
@@ -2755,12 +2784,29 @@ mod tests {
     #[tokio::test]
     async fn enqueue_failure_marks_job_failed() {
         let dir = tempfile::tempdir().unwrap();
-        let (manager, _rx) = test_manager(
-            dir.path(),
-            &dir.path().join("work"),
-            Arc::new(MockDownloader::failure()),
-        );
+        let mut mock = MockDownloader::failure();
+        mock.delay_ms = 50;
+        let (manager, mut rx) = test_manager(dir.path(), &dir.path().join("work"), Arc::new(mock));
         let job = manager.enqueue(sample_job("job-fail"), false).unwrap();
+        let mut failed_event_stamp: Option<String> = None;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            while let Ok(event) = rx.try_recv() {
+                if event.id == job.id && event.status == JobStatus::Failed {
+                    failed_event_stamp = event.updated_at.clone();
+                }
+            }
+            if failed_event_stamp.is_some()
+                && manager
+                    .list()
+                    .unwrap()
+                    .iter()
+                    .any(|j| j.id == job.id && j.status == JobStatus::Failed)
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
         wait_for_status(&manager, &job.id, JobStatus::Failed).await;
 
         let failed = manager
@@ -2776,6 +2822,15 @@ mod tests {
                 .as_deref()
                 .unwrap()
                 .contains("mock download failed")
+        );
+        assert!(
+            failed.updated_at.as_deref().is_some_and(|s| s.len() == 23),
+            "the failed row carries a millisecond updated_at: {:?}",
+            failed.updated_at
+        );
+        assert_eq!(
+            failed_event_stamp, failed.updated_at,
+            "the failed terminal event carries the persisted timestamp"
         );
     }
 
@@ -3297,6 +3352,24 @@ mod tests {
         let cancelled = manager.cancel(&job.id).await.unwrap();
         assert_eq!(cancelled.status, JobStatus::Failed);
         assert_eq!(cancelled.error.as_deref(), Some("用户取消下载"));
+        assert!(
+            cancelled
+                .updated_at
+                .as_deref()
+                .is_some_and(|s| s.len() == 23),
+            "cancel returns the refreshed terminal timestamp: {:?}",
+            cancelled.updated_at
+        );
+        let persisted = manager
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|j| j.id == job.id)
+            .unwrap();
+        assert_eq!(
+            cancelled.updated_at, persisted.updated_at,
+            "the returned row carries the persisted terminal timestamp"
+        );
     }
 
     /// B18: a degraded kill — the child was already reaped, so only the

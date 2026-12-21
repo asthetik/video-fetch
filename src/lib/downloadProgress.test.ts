@@ -56,6 +56,30 @@ describe("mergeJob", () => {
     assert.equal(merged.output_path, "/tmp/a.mkv");
   });
 
+  it("adopts the terminal write timestamp the event carries", () => {
+    const merged = mergeJob(
+      baseJob({ updated_at: "2026-12-21 13:51:20" }),
+      {
+        id: "job-1",
+        progress: 1,
+        status: "done",
+        output_path: "/tmp/a.mkv",
+        updated_at: "2026-12-21 13:51:39.500",
+      },
+    );
+
+    assert.equal(merged.updated_at, "2026-12-21 13:51:39.500");
+  });
+
+  it("keeps the existing timestamp on events without one", () => {
+    const merged = mergeJob(
+      baseJob({ updated_at: "2026-12-21 13:51:20.250" }),
+      { id: "job-1", progress: 0.5, status: "running" },
+    );
+
+    assert.equal(merged.updated_at, "2026-12-21 13:51:20.250");
+  });
+
   it("clears live speed/eta/bytes when the patch is terminal", () => {
     const merged = mergeJob(
       baseJob({ speed: 2048, eta: 12, downloaded_bytes: 5, total_bytes: 10 }),

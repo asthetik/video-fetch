@@ -308,7 +308,7 @@ impl Db {
                 created_at, updated_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                COALESCE(?19, datetime('now')), COALESCE(?20, datetime('now'))
+                COALESCE(?19, datetime('now')), COALESCE(?20, strftime('%Y-%m-%d %H:%M:%f', 'now'))
             )",
             params![
                 job.id,
@@ -354,7 +354,7 @@ impl Db {
                 thumbnail_url = ?14,
                 duration_secs = ?15,
                 file_size = ?16,
-                updated_at = datetime('now')
+                updated_at = strftime('%Y-%m-%d %H:%M:%f', 'now')
             WHERE id = ?1",
             params![
                 job.id,
@@ -393,7 +393,7 @@ impl Db {
             "UPDATE jobs SET
                 progress = ?2,
                 status = ?3,
-                updated_at = datetime('now')
+                updated_at = strftime('%Y-%m-%d %H:%M:%f', 'now')
             WHERE id = ?1 AND status IN ('pending', 'running')",
             params![id, progress, status_to_str(&JobStatus::Running)],
         )?;
@@ -600,7 +600,7 @@ impl Db {
     /// `None` clears a stale record when a retry lands on a UTF-8 path.
     pub fn set_output_path_exact(&self, id: &str, bytes: Option<&[u8]>) -> AppResult<()> {
         let updated = self.conn.execute(
-            "UPDATE jobs SET output_path_exact = ?2, updated_at = datetime('now') WHERE id = ?1",
+            "UPDATE jobs SET output_path_exact = ?2, updated_at = strftime('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?1",
             params![id, bytes],
         )?;
         if updated == 0 {
@@ -683,7 +683,7 @@ impl Db {
     /// too — both must land in a resumable state instead of waiting forever.
     pub fn mark_running_and_pending_as_paused(&self) -> AppResult<u64> {
         let changed = self.conn.execute(
-            "UPDATE jobs SET status = 'paused', updated_at = datetime('now')
+            "UPDATE jobs SET status = 'paused', updated_at = strftime('%Y-%m-%d %H:%M:%f', 'now')
              WHERE status IN ('running', 'pending')",
             [],
         )?;
@@ -2197,9 +2197,19 @@ mod tests {
             .get_job("ts-3")
             .unwrap()
             .updated_at
-            .expect("a fresh row gets datetime('now') for updated_at");
-        chrono::NaiveDateTime::parse_from_str(&fresh_stamp, "%Y-%m-%d %H:%M:%S")
-            .expect("updated_at must be a SQLite UTC datetime");
+            .expect("a fresh row gets a timestamp for updated_at");
+        assert_eq!(
+            fresh_stamp.len(),
+            23,
+            "fresh updated_at carries milliseconds: {fresh_stamp}"
+        );
+        let parsed = chrono::NaiveDateTime::parse_from_str(&fresh_stamp, "%Y-%m-%d %H:%M:%S%.3f")
+            .expect("updated_at must be a SQLite UTC datetime with milliseconds");
+        let drift = (chrono::Utc::now().naive_utc() - parsed).num_seconds();
+        assert!(
+            drift.abs() <= 5,
+            "updated_at must be stamped at insert time, drifted {drift}s: {fresh_stamp}"
+        );
     }
 
     #[test]

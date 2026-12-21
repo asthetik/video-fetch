@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence } from "motion/react";
 import type { DownloadJob } from "../../types";
 import type { QueueTask } from "../../lib/queueGroups";
@@ -52,6 +52,32 @@ export function QueuePanel({
       setDoneExpanded(false);
     }
   }, [doneJobs.length]);
+  const listRef = useRef<HTMLDivElement>(null);
+  // Reordering the idle sections moves focused DOM nodes, which blurs them;
+  // remember what held focus as this render began and restore it after the
+  // commit when the move is what dropped it.
+  const activeBeforeRender = useRef<Element | null>(null);
+  const activeEl = document.activeElement;
+  activeBeforeRender.current =
+    activeEl !== null &&
+    activeEl !== document.body &&
+    activeEl !== document.documentElement
+      ? activeEl
+      : null;
+  useLayoutEffect(() => {
+    const el = activeBeforeRender.current;
+    activeBeforeRender.current = null;
+    if (el === null || !listRef.current?.contains(el)) {
+      return;
+    }
+    const focusLost =
+      document.activeElement === null ||
+      document.activeElement === document.body ||
+      document.activeElement === document.documentElement;
+    if (focusLost) {
+      (el as HTMLElement).focus({ preventScroll: true });
+    }
+  });
 
   function toggleGroup(groupId: string) {
     setCollapsedGroups((prev) => {
@@ -145,20 +171,22 @@ export function QueuePanel({
       </div>
     ) : null;
 
+  // Keyed fragments keep both sections mounted when the order flips; a plain
+  // conditional would remount them and drop keyboard focus mid-interaction.
+  const idleSections = recentDoneFirst
+    ? [
+        <Fragment key="recent-done">{recentDonePreview}</Fragment>,
+        <Fragment key="recent-failed">{failedSection}</Fragment>,
+      ]
+    : [
+        <Fragment key="recent-failed">{failedSection}</Fragment>,
+        <Fragment key="recent-done">{recentDonePreview}</Fragment>,
+      ];
+
   return (
-    <div className="q-list">
+    <div className="q-list" ref={listRef}>
       <AnimatePresence initial={false}>{active.map(renderTask)}</AnimatePresence>
-      {recentDoneFirst ? (
-        <>
-          {recentDonePreview}
-          {failedSection}
-        </>
-      ) : (
-        <>
-          {failedSection}
-          {recentDonePreview}
-        </>
-      )}
+      {idleSections}
       {doneJobs.length > 0 && (
         <QueueDoneFooter
           doneJobs={doneJobs}

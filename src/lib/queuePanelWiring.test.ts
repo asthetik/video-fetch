@@ -277,8 +277,20 @@ test("idle done preview swaps order with failures by recency and hides when expa
   );
   assert.match(
     panel,
-    /\{recentDoneFirst \? \(\s*<>\s*\{recentDonePreview\}\s*\{failedSection\}\s*<\/>\s*\) : \(\s*<>\s*\{failedSection\}\s*\{recentDonePreview\}\s*<\/>\s*\)\}/,
-    "the preview goes above the failed section only when recentDoneFirst",
+    /const idleSections = recentDoneFirst\s*\?\s*\[\s*<Fragment key="recent-done">\{recentDonePreview\}<\/Fragment>,\s*<Fragment key="recent-failed">\{failedSection\}<\/Fragment>,\s*\]\s*:\s*\[\s*<Fragment key="recent-failed">\{failedSection\}<\/Fragment>,\s*<Fragment key="recent-done">\{recentDonePreview\}<\/Fragment>,\s*\];/,
+    "the preview goes above the failed section only when recentDoneFirst, keyed so a flip moves instead of remounting",
+  );
+  assert.match(panel, /\{idleSections\}/, "the keyed sections render in recency order");
+  assert.match(
+    panel,
+    /const el = activeBeforeRender\.current;\s*activeBeforeRender\.current = null;\s*if \(el === null \|\| !listRef\.current\?\.contains\(el\)\) \{\s*return;\s*\}[\s\S]{0,260}?if \(focusLost\) \{\s*\(el as HTMLElement\)\.focus\(\{ preventScroll: true \}\);\s*\}/,
+    "a reorder restores keyboard focus that the DOM move dropped",
+  );
+  assert.match(panel, /ref=\{listRef\}/, "the panel tracks its own focusability scope");
+  assert.match(
+    panel,
+    /activeBeforeRender\.current =\s*activeEl !== null &&[\s\S]{0,160}?activeEl !== document\.documentElement\s*\?\s*activeEl\s*:\s*null;/,
+    "focus is captured as the render begins, before the commit moves the DOM",
   );
   assert.doesNotMatch(
     footer,

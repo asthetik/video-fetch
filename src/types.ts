@@ -84,8 +84,9 @@ export interface DownloadJob {
   /** SQLite UTC datetime "YYYY-MM-DD HH:MM:SS". */
   created_at?: string | null;
   /**
-   * Row's last write time (SQLite UTC datetime "YYYY-MM-DD HH:MM:SS"); for
-   * done and failed rows this is the completion or failure time.
+   * Row's last write time (SQLite UTC datetime "YYYY-MM-DD HH:MM:SS.SSS";
+   * legacy rows only carry second precision); for done and failed rows this
+   * is the completion or failure time.
    */
   updated_at?: string | null;
   /** Batch id minted by the backend for multi-P or space-batch enqueues; null for single jobs and legacy rows. */
