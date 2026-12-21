@@ -9,8 +9,9 @@ const DONE_RENDER_LIMIT = 100;
 
 interface QueueDoneFooterProps {
   doneJobs: DownloadJob[];
-  /** Done rows previewed above the summary while folded; empty unless idle. */
-  recentDone: DownloadJob[];
+  /** Owned by the panel so the idle preview above hides while expanded. */
+  expanded: boolean;
+  onToggle: () => void;
   onClear: () => void;
   busy: boolean;
   actions: QueueRowActions;
@@ -19,20 +20,18 @@ interface QueueDoneFooterProps {
 /**
  * Sticky bottom of the queue panel: completed count and known total size,
  * a toggle that expands the completed rows (windowed), and "清空已完成".
- * While folded, the recentDone preview (the panel leaves it empty unless
- * idle) shows the head of the done list above the summary so a finished
- * download stays visible without expanding.
+ * The panel owns `expanded` so the idle recent-completions preview and this
+ * expanded list stay mutually exclusive; the render window stays local and
+ * resets when the footer unmounts with an empty done list.
  */
 export function QueueDoneFooter({
   doneJobs,
-  recentDone,
+  expanded,
+  onToggle,
   onClear,
   busy,
   actions,
 }: QueueDoneFooterProps) {
-  // Local to the footer so the folded default also comes back after the
-  // footer unmounts with an empty done list and remounts on the next finish.
-  const [expanded, setExpanded] = useState(false);
   const [limit, setLimit] = useState(DONE_RENDER_LIMIT);
   const groupRef = useRef<HTMLDivElement>(null);
   const focusGroupRef = useRef(false);
@@ -90,28 +89,6 @@ export function QueueDoneFooter({
           )}
         </div>
       )}
-      {!expanded && recentDone.length > 0 && (
-        <div
-          className="done-recent"
-          id="queue-done-preview"
-          role="group"
-          aria-labelledby="queue-recent-label"
-        >
-          <div className="queue-section-heading">
-            <p className="queue-section-label" id="queue-recent-label">
-              最近完成
-            </p>
-          </div>
-          {recentDone.map((job) => (
-            <QueueItemRow
-              key={job.id}
-              job={job}
-              actions={actions}
-              busy={busy}
-            />
-          ))}
-        </div>
-      )}
       <div className="done-summary">
         <button
           type="button"
@@ -120,7 +97,7 @@ export function QueueDoneFooter({
           aria-controls={expanded ? "queue-done-children" : undefined}
           aria-label={`${expanded ? "收起已完成" : "展开已完成"} ${doneJobs.length} 项`}
           title={expanded ? "收起已完成" : "展开已完成"}
-          onClick={() => setExpanded((value) => !value)}
+          onClick={onToggle}
         >
           <ChevronRight size={14} strokeWidth={2} />
         </button>

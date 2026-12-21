@@ -88,6 +88,7 @@ impl Harness {
             batch_id: None,
             platform: "bilibili".into(),
             created_at: None,
+            updated_at: None,
         }
     }
 

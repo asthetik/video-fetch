@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AnimatePresence } from "motion/react";
 import type { DownloadJob } from "../../types";
 import type { QueueTask } from "../../lib/queueGroups";
@@ -12,6 +12,7 @@ interface QueuePanelProps {
   failedTotal: number;
   doneJobs: DownloadJob[];
   recentDone: DownloadJob[];
+  recentDoneFirst: boolean;
   actions: QueueRowActions;
   groupActions: QueueGroupActions;
   onOpenHistory: () => void;
@@ -20,11 +21,14 @@ interface QueuePanelProps {
 }
 
 /**
- * The bordered queue panel: active tasks (groups and singles), recent failed
- * tasks, and the sticky completed footer (which previews recent completions
- * while idle), separated by 1px hairline borders. Expansion state is local
- * and resets on remount: active groups start open, the completed list starts
- * folded.
+ * The bordered queue panel: active tasks (groups and singles), the idle
+ * recent-completions preview, recent failed tasks, and the sticky completed
+ * footer, separated by 1px hairline borders. While idle, the preview sits
+ * above the failed section exactly when its newest completion is newer than
+ * the newest failure, and hides once the completed list expands. Group
+ * collapse and completed-list expansion are local state: active groups start
+ * open, and the completed list refolds when its footer unmounts with an
+ * empty done list.
  */
 export function QueuePanel({
   active,
@@ -32,6 +36,7 @@ export function QueuePanel({
   failedTotal,
   doneJobs,
   recentDone,
+  recentDoneFirst,
   actions,
   groupActions,
   onOpenHistory,
@@ -41,6 +46,12 @@ export function QueuePanel({
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
     () => new Set(),
   );
+  const [doneExpanded, setDoneExpanded] = useState(false);
+  useEffect(() => {
+    if (doneJobs.length === 0) {
+      setDoneExpanded(false);
+    }
+  }, [doneJobs.length]);
 
   function toggleGroup(groupId: string) {
     setCollapsedGroups((prev) => {
@@ -78,43 +89,81 @@ export function QueuePanel({
     );
   }
 
-  return (
-    <div className="q-list">
-      <AnimatePresence initial={false}>{active.map(renderTask)}</AnimatePresence>
-      {failed.length > 0 && (
-        <>
-          <div className="queue-section-heading">
-            <p className="queue-section-label">最近失败</p>
-            <div className="queue-section-actions">
-              {doneJobs.length === 0 && (
-                <button
-                  type="button"
-                  className="btn-text queue-section-link"
-                  data-action="clear-finished"
-                  disabled={busy}
-                  onClick={onClearFinished}
-                >
-                  清空记录
-                </button>
-              )}
+  const failedSection =
+    failed.length > 0 ? (
+      <>
+        <div className="queue-section-heading">
+          <p className="queue-section-label">最近失败</p>
+          <div className="queue-section-actions">
+            {doneJobs.length === 0 && (
               <button
                 type="button"
                 className="btn-text queue-section-link"
-                onClick={onOpenHistory}
+                data-action="clear-finished"
+                disabled={busy}
+                onClick={onClearFinished}
               >
-                共 {failedTotal} 条 · 在历史查看
+                清空记录
               </button>
-            </div>
+            )}
+            <button
+              type="button"
+              className="btn-text queue-section-link"
+              onClick={onOpenHistory}
+            >
+              共 {failedTotal} 条 · 在历史查看
+            </button>
           </div>
-          <AnimatePresence initial={false}>
-            {failed.map(renderTask)}
-          </AnimatePresence>
+        </div>
+        <AnimatePresence initial={false}>
+          {failed.map(renderTask)}
+        </AnimatePresence>
+      </>
+    ) : null;
+
+  const recentDonePreview =
+    !doneExpanded && recentDone.length > 0 ? (
+      <div
+        className="done-recent"
+        id="queue-done-preview"
+        role="group"
+        aria-labelledby="queue-recent-label"
+      >
+        <div className="queue-section-heading">
+          <p className="queue-section-label" id="queue-recent-label">
+            最近完成
+          </p>
+        </div>
+        {recentDone.map((job) => (
+          <QueueItemRow
+            key={job.id}
+            job={job}
+            actions={actions}
+            busy={busy}
+          />
+        ))}
+      </div>
+    ) : null;
+
+  return (
+    <div className="q-list">
+      <AnimatePresence initial={false}>{active.map(renderTask)}</AnimatePresence>
+      {recentDoneFirst ? (
+        <>
+          {recentDonePreview}
+          {failedSection}
+        </>
+      ) : (
+        <>
+          {failedSection}
+          {recentDonePreview}
         </>
       )}
       {doneJobs.length > 0 && (
         <QueueDoneFooter
           doneJobs={doneJobs}
-          recentDone={recentDone}
+          expanded={doneExpanded}
+          onToggle={() => setDoneExpanded((value) => !value)}
           onClear={onClearFinished}
           busy={busy}
           actions={actions}
