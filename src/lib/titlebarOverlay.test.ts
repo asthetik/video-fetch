@@ -317,6 +317,11 @@ test("native fullscreen drops the macOS title strip, its offsets and the main ha
   const app =
     /^html\.is-macos\.is-fullscreen \.app \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
   assert.match(app, /padding-top:\s*0;/, "fullscreen reclaims the 32px top band");
+  assert.doesNotMatch(
+    app,
+    /--sidebar-rail-w/,
+    "fullscreen keeps the macOS 80px rail so entering or leaving fullscreen never shifts the collapsed sidebar",
+  );
   const strip =
     /^html\.is-macos\.is-fullscreen \.titlebar-strip \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
   assert.match(strip, /display:\s*none;/, "open fullscreen hides the empty strip");

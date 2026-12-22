@@ -167,8 +167,8 @@ test("sidebar collapse phases the fade, rail swap and 300ms slide", () => {
   }
   assert.match(
     cssBlock(css, "@keyframes rail-in"),
-    /translateX\(calc\(var\(--sidebar-rail-w\) - 10px\)\)/,
-    "rail-in starts fully outside the rail at either rail width (46px at 56px, 70px at the macOS 80px rail)",
+    /translateX\(\s*calc\(\s*var\(--sidebar-rail-w\)\s*-\s*10px\s*\)\s*\)/,
+    "rail-in slides the 36px control column fully past the rail edge at both rail widths (46px at 56px, 70px at the macOS 80px rail)",
   );
   // Vertical anchors mirror the expanded layout: new-task centre 72, first nav
   // centre 122, footer bottom-pinned with the same 6px foot.
