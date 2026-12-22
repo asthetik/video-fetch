@@ -81,14 +81,24 @@ test("About wires each update action to the controller and gates the switch on s
   assert.match(about, /const copy = describeUpdate\(status\)/);
   assert.match(about, /await update\.check\(\)/);
   assert.match(about, /await update\.download\(\)/);
-  assert.match(about, /onRequestInstall\(\)/);
+  assert.match(about, /onRequestInstall\(opener\)/);
+  assert.match(
+    about,
+    /onClick=\{\(event\) => void runAction\("install", event\.currentTarget\)\}/,
+    "the install button must pass itself as the confirm-dialog opener",
+  );
+  assert.match(
+    about,
+    /onClick=\{\(event\) => void runAction\("retry", event\.currentTarget\)\}/,
+    "the retry button must pass itself so an install retry can restore focus",
+  );
   // Retry dispatches on the recorded failure kind; the download fallback is
   // pinned inside the retry branch itself, not just anywhere in the file.
   const retryStart = about.indexOf('if (action === "retry")');
   const checkBranch = about.indexOf('if (action === "check")', retryStart);
   assert.ok(retryStart > 0 && checkBranch > retryStart);
   const retryBlock = about.slice(retryStart, checkBranch);
-  assert.match(retryBlock, /status\.errorKind === "install"\) \{\s*onRequestInstall\(\);/);
+  assert.match(retryBlock, /status\.errorKind === "install"\) \{\s*onRequestInstall\(opener\);/);
   assert.match(retryBlock, /status\.errorKind === "check"\) \{\s*await update\.check\(\);/);
   assert.match(
     retryBlock,
@@ -152,17 +162,40 @@ test("App gates install on the backend outcome and confirms blocked restarts", (
     /if \(installing && settingsModal\.open\) \{\s*closeSettings\(\);/,
   );
   assert.match(app, /inert=\{settingsModal\.open \|\| installing\}/);
-  assert.match(app, /opener=\{installOpenerRef\.current\}/);
+  // Opener capture is pinned inside requestInstallAction itself, and the
+  // dialog JSX must receive that ref; a call bypassing the capture fails.
+  const requestActionStart = app.indexOf(
+    "const requestInstallAction = useCallback(",
+  );
+  const requestActionEnd = app.indexOf(
+    "const confirmRestartInstall = useCallback(",
+    requestActionStart,
+  );
+  assert.ok(
+    requestActionStart > 0 && requestActionEnd > requestActionStart,
+    "requestInstallAction block not found",
+  );
+  const requestActionBlock = app.slice(requestActionStart, requestActionEnd);
   assert.match(
-    app,
-    /installOpenerRef\.current =\s*document\.activeElement instanceof HTMLElement &&\s*document\.activeElement !== document\.body\s*\? document\.activeElement\s*: null;/,
-    "the confirm dialog opener must be captured before the prompt turns inert",
+    requestActionBlock,
+    /installOpenerRef\.current =\s*opener \?\?\s*\(document\.activeElement instanceof HTMLElement &&\s*document\.activeElement !== document\.body\s*\? document\.activeElement\s*: null\);/,
+    "the confirm dialog opener must be captured before the prompt turns inert (trigger passed explicitly, activeElement fallback)",
+  );
+  const confirmStart = app.indexOf("<ConfirmDialog");
+  const confirmBlock = app.slice(confirmStart, app.indexOf("/>", confirmStart));
+  assert.match(confirmBlock, /open=\{confirmRestartOpen\}/);
+  assert.match(
+    confirmBlock,
+    /opener=\{installOpenerRef\.current\}/,
+    "ConfirmDialog must receive the captured trigger as opener",
   );
   assert.match(
     confirm,
     /useModalFocus\(open, panelRef, opener, \(\) => \{/,
     "ConfirmDialog must restore focus to the caller-supplied opener",
   );
+  assert.match(app, /onInstall=\{requestInstallAction\}/);
+  assert.match(app, /onRequestInstall=\{requestInstallAction\}/);
   // The restart confirmation is single-flight, installable-scoped and self-clearing.
   assert.match(app, /if \(installRequestRef\.current\) \{\s*return;/);
   assert.match(
@@ -173,11 +206,7 @@ test("App gates install on the backend outcome and confirms blocked restarts", (
     app,
     /if \(!installableUpdate\(updateStatus\) && blockedInstallJobs !== null\) \{\s*setBlockedInstallJobs\(null\);/,
   );
-  assert.match(
-    app,
-    /const confirmRestartOpen =\s*blockedInstallJobs !== null && installableUpdate\(updateStatus\);/,
-  );
-  assert.match(app, /open=\{confirmRestartOpen\}/);
+  assert.match(app, /const confirmRestartOpen =\s*blockedInstallJobs !== null && installableUpdate\(updateStatus\);/);
   // Install failures are never silent when the About page is closed.
   assert.match(
     app,
@@ -214,7 +243,11 @@ test("prompt card and installing overlay render their pinned copy and actions", 
   assert.match(prompt, /新版本 v\{version\} 已下载/);
   assert.match(prompt, /重启应用以完成更新。/);
   assert.match(prompt, /onClick=\{\(\) => onLater\(version\)\}/);
-  assert.match(prompt, /onClick=\{onInstall\}/);
+  assert.match(
+    prompt,
+    /onClick=\{\(event\) => onInstall\(event\.currentTarget\)\}/,
+    "the prompt install button must pass itself as the opener (WebKit click blur)",
+  );
   assert.match(prompt, /promptJobsWarning\(status\.activeJobs\)/);
   assert.match(prompt, /inert=\{suppressed \|\| undefined\}/);
   assert.match(prompt, /aria-hidden=\{suppressed \|\| undefined\}/);

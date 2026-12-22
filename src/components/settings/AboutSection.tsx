@@ -67,7 +67,7 @@ interface AboutSectionProps {
   draft: SettingsDraftController;
   update: UpdateController;
   /** Opens the restart confirmation (if needed) and starts installing. */
-  onRequestInstall: () => void;
+  onRequestInstall: (opener?: HTMLElement) => void;
 }
 
 export function AboutSection({
@@ -119,17 +119,17 @@ export function AboutSection({
   const version = status?.availableVersion ?? null;
 
   const runAction = useCallback(
-    async (action: UpdateAction) => {
+    async (action: UpdateAction, opener?: HTMLElement) => {
       if (!status) return;
       if (action === "install") {
-        onRequestInstall();
+        onRequestInstall(opener);
         return;
       }
       if (action === "retry") {
         // The retry target is whichever operation failed last. Install keeps
         // its downloaded package; check and download re-run their requests.
         if (status.errorKind === "install") {
-          onRequestInstall();
+          onRequestInstall(opener);
           return;
         }
         if (status.errorKind === "check") {
@@ -195,7 +195,7 @@ export function AboutSection({
       <button
         type="button"
         className="btn btn-primary"
-        onClick={() => void runAction("install")}
+        onClick={(event) => void runAction("install", event.currentTarget)}
       >
         重启并安装
       </button>
@@ -205,7 +205,7 @@ export function AboutSection({
       <button
         type="button"
         className="btn btn-outline"
-        onClick={() => void runAction("retry")}
+        onClick={(event) => void runAction("retry", event.currentTarget)}
       >
         <RefreshCw size={14} strokeWidth={2} aria-hidden="true" />
         重试

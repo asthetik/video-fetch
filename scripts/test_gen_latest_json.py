@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -211,6 +212,29 @@ class TestStripInlineCode(unittest.TestCase):
             "引号 未配对，另一个x` 配对",
         )
         self.assertEqual(strip_inline_code("未配对 `` 双引"), "未配对 `` 双引")
+        # All-space code spans are valid CommonMark and keep their spaces.
+        self.assertEqual(strip_inline_code("` `"), " ")
+        self.assertEqual(strip_inline_code("`  `"), "  ")
+        self.assertEqual(strip_inline_code("``  ``"), "  ")
+        # Backslash-escaped punctuation outside spans yields the character
+        # and does not open a span; inside a span escapes do not apply.
+        self.assertEqual(strip_inline_code(r"\`foo\`"), "`foo`")
+        self.assertEqual(strip_inline_code(r"字面 \` 与 `x` 配对"), "字面 ` 与 x 配对")
+        self.assertEqual(strip_inline_code(r"\\`x`"), r"\x")
+        self.assertEqual(strip_inline_code("`\\`"), "\\")
+        # Line endings inside a span become spaces.
+        self.assertEqual(strip_inline_code("`a\nb`"), "a b")
+
+    def test_unmatched_varying_runs_stay_linear(self) -> None:
+        source = "x".join("`" * n for n in range(1, 1001))
+        started = time.perf_counter()
+        self.assertEqual(strip_inline_code(source), source)
+        elapsed = time.perf_counter() - started
+        self.assertLess(
+            elapsed,
+            2.0,
+            f"strip_inline_code took {elapsed:.2f}s on unmatched runs (quadratic scan?)",
+        )
 
 
 class TestExtractNotes(unittest.TestCase):
@@ -230,6 +254,16 @@ class TestExtractNotes(unittest.TestCase):
 
     def test_missing_version_section_yields_empty_notes(self) -> None:
         self.assertEqual(extract_notes("9.9.9", CHANGELOG), "")
+
+    def test_code_spans_may_join_continuation_lines(self) -> None:
+        changelog = (
+            "# Changelog\n\n## [0.4.11]\n\n"
+            "- 支持 `bundle.\n  createUpdaterArtifacts` 配置。\n"
+        )
+        self.assertEqual(
+            extract_notes("0.4.11", changelog),
+            "- 支持 bundle. createUpdaterArtifacts 配置。",
+        )
 
 
 class TestBuildManifest(unittest.TestCase):

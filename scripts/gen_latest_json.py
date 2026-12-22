@@ -155,44 +155,61 @@ def load_pubkey(tauri_conf: Path) -> str:
     return pubkey
 
 
-def strip_inline_code(line: str) -> str:
+_ASCII_PUNCTUATION = frozenset(r"""!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~""")
+_LINE_ENDING = re.compile(r"\r\n|\r|\n")
+
+
+def strip_inline_code(text: str) -> str:
     """Replace Markdown code spans with their text, CommonMark style.
 
-    A span opens with a run of backticks and closes with the next run of the
-    same length. Unmatched runs stay literal. Per CommonMark, a span whose
-    content starts and ends with a space (and is not all spaces) loses one
-    surrounding space.
+    A span opens with a backtick run and closes with the next run of the same
+    length (escapes do not apply inside a span). Unmatched runs stay literal;
+    outside spans backslash escapes of ASCII punctuation yield the escaped
+    character. Per CommonMark, line endings inside a span become spaces, and
+    a span whose content starts and ends with a space (and is not all spaces)
+    loses one surrounding space. Linear time via a next-equal-run index.
     """
+    runs: list[tuple[int, int]] = []
+    i = 0
+    length = len(text)
+    while i < length:
+        if text[i] == "`":
+            end = i + 1
+            while end < length and text[end] == "`":
+                end += 1
+            runs.append((i, end))
+            i = end
+        else:
+            i += 1
+    next_same: list[int | None] = [None] * len(runs)
+    last_by_length: dict[int, int] = {}
+    for k in range(len(runs) - 1, -1, -1):
+        run_length = runs[k][1] - runs[k][0]
+        next_same[k] = last_by_length.get(run_length)
+        last_by_length[run_length] = k
+
     out: list[str] = []
     i = 0
-    length = len(line)
+    ri = 0
     while i < length:
-        if line[i] != "`":
-            out.append(line[i])
+        while ri < len(runs) and runs[ri][0] < i:
+            ri += 1
+        ch = text[i]
+        if ch == "\\" and i + 1 < length and text[i + 1] in _ASCII_PUNCTUATION:
+            out.append(text[i + 1])
+            i += 2
+            continue
+        if ch != "`" or ri >= len(runs) or runs[ri][0] != i:
+            out.append(ch)
             i += 1
             continue
-        run_end = i
-        while run_end < length and line[run_end] == "`":
-            run_end += 1
-        run_len = run_end - i
-        search = run_end
-        close_start = -1
-        while search < length:
-            if line[search] != "`":
-                search += 1
-                continue
-            close_end = search
-            while close_end < length and line[close_end] == "`":
-                close_end += 1
-            if close_end - search == run_len:
-                close_start = search
-                break
-            search = close_end
-        if close_start == -1:
-            out.append(line[i:run_end])
-            i = run_end
+        close = next_same[ri]
+        if close is None:
+            out.append(text[i : runs[ri][1]])
+            i = runs[ri][1]
+            ri += 1
             continue
-        content = line[run_end:close_start]
+        content = _LINE_ENDING.sub(" ", text[runs[ri][1] : runs[close][0]])
         if (
             len(content) >= 2
             and content.startswith(" ")
@@ -201,7 +218,8 @@ def strip_inline_code(line: str) -> str:
         ):
             content = content[1:-1]
         out.append(content)
-        i = close_start + run_len
+        i = runs[close][1]
+        ri = close + 1
     return "".join(out)
 
 
@@ -221,13 +239,13 @@ def extract_notes(version: str, changelog: str) -> str:
     next_heading = re.search(r"^## \[", rest, re.M)
     if next_heading:
         rest = rest[:next_heading.start()]
-    lines: list[str] = []
+    kept: list[str] = []
     for raw in rest.splitlines():
         line = raw.strip()
         if not line or line.startswith("### "):
             continue
-        lines.append(strip_inline_code(line))
-    return "\n".join(lines)
+        kept.append(line)
+    return strip_inline_code("\n".join(kept))
 
 
 def build_manifest(
