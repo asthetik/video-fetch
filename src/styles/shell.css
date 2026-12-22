@@ -1,5 +1,6 @@
-/* Shell: sidebar (180px / 56px rail) + main scroll area + source page chrome.
-   Geometry follows the scheme C prototype (DeepSeek Harness sidebar/main). */
+/* Shell: sidebar (180px / 56px rail, macOS 80px for the traffic lights) + main
+   scroll area + source page chrome. Geometry follows the scheme C prototype
+   (DeepSeek Harness sidebar/main). */
 
 .app {
   /* One geometry source for the sidebar and the titlebar plate that mirrors
@@ -79,6 +80,8 @@ html[data-theme="dark"] .sidebar {
 .sidebar-inner.rail {
   width: var(--sidebar-rail-w);
   padding: 0 10px 6px;
+  /* Controls stay a centered 36px column inside the wider macOS rail. */
+  align-items: center;
 }
 
 .sidebar-inner.rail-in > * {
@@ -135,8 +138,15 @@ html[data-theme="dark"] .sidebar {
    hairline sits on .main's top edge, not the strip's bottom, so it never
    cuts the sidebar wash that continues below the strip. Native fullscreen
    hides the traffic lights, so html.is-macos.is-fullscreen removes the top
-   offset, hides the strip and drops the main hairline. */
+   offset, hides the strip and drops the main hairline. The macOS collapsed
+   rail widens to 80px (--sidebar-rail-w below) so the lights stay inside the
+   sidebar plate in both states. */
 html.is-macos .app {
+  /* The overlay strip holds the native traffic lights at (16, 18); on current
+     macOS the trio reaches ~77px, so the 56px rail would leave the zoom button
+     over the main column. Widen only the macOS rail so all three lights stay
+     on the sidebar plate in both states. */
+  --sidebar-rail-w: 80px;
   padding-top: 32px;
   box-sizing: border-box;
 }
@@ -371,7 +381,10 @@ html.is-macos.is-fullscreen .app > .main {
   padding-top: 8px;
 }
 
-/* Collapsed sidebar: 56px icon rail (36×36 controls, 10px side padding).
+/* Collapsed sidebar: icon rail, 56px on Windows/Linux and 80px on macOS so
+   the overlay strip's native traffic lights (reaching ~77px) stay on the
+   sidebar plate. Controls keep the 36×36 column centered (10px side padding
+   fits 56px exactly; the wider macOS rail centers the same column).
    Vertical anchors mirror the expanded layout: the rail toggle shares the
    sidebar toggle's centre (y 28), New download shares its centre (y 72), the
    first nav row shares its centre (y 122), and the footer stays bottom-pinned
@@ -402,7 +415,9 @@ html.is-macos.is-fullscreen .app > .main {
 
 .sidebar-inner.rail .logo-row {
   /* Bleed over the rail's 10px inline padding so the full header band drags;
-     the centered button keeps its original centre. */
+     the centered button keeps its original centre. Stretch overrides the
+     rail's centered cross axis so the band spans the whole macOS rail too. */
+  align-self: stretch;
   margin: 0 -10px;
   padding: 0;
   justify-content: center;
@@ -421,6 +436,7 @@ html.is-macos.is-fullscreen .app > .main {
 }
 
 .sidebar-inner.rail .new-task-row {
+  width: 36px;
   margin: -2px 0 14px;
 }
 
@@ -442,6 +458,7 @@ html.is-macos.is-fullscreen .app > .main {
 }
 
 .sidebar-inner.rail .nav {
+  width: 36px;
   gap: 12px;
   padding: 0 0 8px;
 }
@@ -461,6 +478,7 @@ html.is-macos.is-fullscreen .app > .main {
 }
 
 .sidebar-inner.rail .foot-area {
+  width: 36px;
   padding-top: 8px;
 }
 
