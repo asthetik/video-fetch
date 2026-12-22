@@ -389,7 +389,10 @@ def _note_blocks(rest: str) -> list[tuple[bool, list[str]]]:
             leaf = "paragraph"
             return
 
-    for raw in rest.splitlines():
+    lines = _LINE_ENDING.split(rest)
+    if lines and lines[-1] == "":
+        lines.pop()
+    for raw in lines:
         indent, marker_at = _leading_indent(raw)
         content = raw[marker_at:].rstrip(" \t")
         line = content
@@ -457,7 +460,7 @@ def _note_blocks(rest: str) -> list[tuple[bool, list[str]]]:
                 flush()
                 del containers[matched:]
                 if heading:
-                    if not _GROUP_HEADING.match(content):
+                    if matched > 0 or not _GROUP_HEADING.match(content):
                         blocks.append((False, [line]))
                 elif fence_open:
                     current.append(line)
@@ -491,7 +494,7 @@ def _note_blocks(rest: str) -> list[tuple[bool, list[str]]]:
             del containers[matched:]
         if heading:
             flush()
-            if not _GROUP_HEADING.match(content):
+            if matched > 0 or not _GROUP_HEADING.match(content):
                 blocks.append((False, [line]))
             continue
         if thematic_break:

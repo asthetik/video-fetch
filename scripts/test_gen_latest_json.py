@@ -558,6 +558,10 @@ class TestExtractNotes(unittest.TestCase):
             self._notes("- - ```\n    code\n    ```\n    after `x`\n"),
             "- - ```\ncode\n```\nafter x",
         )
+        self.assertEqual(
+            self._notes("- - ```\n    code\n       ```\n    after `x`\n"),
+            "- - ```\ncode\n```\nafter x",
+        )
 
     def test_atx_headings_inside_marker_lines(self) -> None:
         self.assertEqual(
@@ -607,6 +611,24 @@ class TestExtractNotes(unittest.TestCase):
         )
         self.assertEqual(self._notes("- * * *\n      `x`\n"), "`x`")
         self.assertEqual(self._notes("- 1. ***\n      `x`\n"), "x")
+        self.assertEqual(self._notes("-     ***\n"), "-     ***")
+
+    def test_unicode_line_separators_are_not_line_breaks(self) -> None:
+        for sep in ["\u2028", "\u2029", "\u0085", "\v", "\f"]:
+            with self.subTest(sep=sep):
+                self.assertEqual(self._notes(f"a{sep}b\n"), f"a{sep}b")
+                self.assertEqual(self._notes(f"a{sep}---\n"), f"a{sep}---")
+                self.assertEqual(self._notes(f"`a{sep}b`\n"), f"a{sep}b")
+                self.assertEqual(self._notes(f"-{sep}a\n"), f"-{sep}a")
+        self.assertEqual(self._notes("- a\r\n- b\r\n"), "- a\n- b")
+
+    def test_group_heading_dropping_only_at_top_level(self) -> None:
+        self.assertEqual(
+            self._notes("- a\n  ### Added\n  b\n"),
+            "- a\n### Added\nb",
+        )
+        self.assertEqual(self._notes("-\n  ### Added\n"), "-\n### Added")
+        self.assertEqual(self._notes("- a\n### Added\n  b\n"), "- a\nb")
 
     def test_heading_markers_and_group_heading_dropping(self) -> None:
         self.assertEqual(self._notes("### Added\n- x `a`\n"), "- x a")
@@ -698,7 +720,7 @@ class TestExtractNotes(unittest.TestCase):
         )
         self.assertEqual(
             self._notes("- 外层\n  ### Added\n    - 子项 `foo\n    - 子项 `bar`\n"),
-            "- 外层\n- 子项 `foo\n- 子项 bar",
+            "- 外层\n### Added\n- 子项 `foo\n- 子项 bar",
         )
 
     def test_indented_code_and_list_items_without_paragraphs_split(self) -> None:
