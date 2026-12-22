@@ -193,9 +193,13 @@ def _leading_indent(raw: str) -> tuple[int, int]:
     return columns, index
 
 
-def _parse_list_marker(raw: str) -> _ListMarker | None:
+def _parse_list_marker(raw: str, column_offset: int = 0) -> _ListMarker | None:
     """Parse a CommonMark list marker: ASCII bullets or 1–9 ASCII digits with
-    `.`/`)`, followed by a space/tab or line end, under the leading indent."""
+    `.`/`)`, followed by a space/tab or line end, under the leading indent.
+
+    `column_offset` is the display column where `raw` starts, so tab stops
+    and marker spacing inside nested markers use document columns.
+    """
     indent, marker_at = _leading_indent(raw)
     rest = raw[marker_at:]
     if not rest:
@@ -219,7 +223,7 @@ def _parse_list_marker(raw: str) -> _ListMarker | None:
     if after and after[0] not in " \t":
         return None
     empty = not after.strip(" \t")
-    marker_end = indent + marker_len
+    marker_end = column_offset + indent + marker_len
     whitespace = 0
     if empty:
         content_indent = marker_end + 1
@@ -361,17 +365,17 @@ def _note_blocks(rest: str) -> list[tuple[bool, list[str]]]:
                 code_base = content_col
                 return
             content_raw = raw[content_offset:]
-            nested = _parse_list_marker(content_raw)
+            content = content_raw.rstrip(" \t")
+            if _THEMATIC_BREAK.match(content):
+                leaf = "container"
+                return
+            nested = _parse_list_marker(content_raw, content_col)
             if nested is not None and nested.indent == 0:
-                content_col += nested.content_indent
+                content_col = nested.content_indent
                 content_offset += nested.content_start
                 current_marker = nested
                 continue
-            content = content_raw.rstrip(" \t")
             if _ATX_HEADING.match(content):
-                if _GROUP_HEADING.match(content):
-                    leaf = "container"
-                    return
                 blocks.append((False, [text]))
                 leaf = "container"
                 return
@@ -386,11 +390,9 @@ def _note_blocks(rest: str) -> list[tuple[bool, list[str]]]:
             return
 
     for raw in rest.splitlines():
-        line = raw.strip()
         indent, marker_at = _leading_indent(raw)
         content = raw[marker_at:].rstrip(" \t")
-        if not line and content:
-            line = content
+        line = content
 
         if leaf == "fence" and fence is not None:
             if not content:

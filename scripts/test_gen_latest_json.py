@@ -539,6 +539,25 @@ class TestExtractNotes(unittest.TestCase):
             self._notes("1. - a\n        b `x`\n"),
             "1. - a\nb x",
         )
+        self.assertEqual(
+            self._notes("- 1. a\n\n        b `x`\n"),
+            "- 1. a\nb x",
+        )
+        # The second line aligns with the outer item column, so "2." starts
+        # a new list inside it instead of continuing the inner paragraph.
+        self.assertEqual(
+            self._notes("- - a `x\n  2. b` y\n"),
+            "- - a `x\n2. b` y",
+        )
+        self.assertEqual(self._notes("- * \t`a`\n"), "- * \t`a`")
+        self.assertEqual(
+            self._notes("- * \t# h `a\n         b` c\n"),
+            "- * \t# h `a\nb` c",
+        )
+        self.assertEqual(
+            self._notes("- - ```\n    code\n    ```\n    after `x`\n"),
+            "- - ```\ncode\n```\nafter x",
+        )
 
     def test_atx_headings_inside_marker_lines(self) -> None:
         self.assertEqual(
@@ -546,20 +565,29 @@ class TestExtractNotes(unittest.TestCase):
             "- # 标题 `a\nb` c",
         )
         self.assertEqual(self._notes("- # h\n  ===\n"), "- # h\n===")
-        self.assertEqual(self._notes("- ### Added\n- x `a`\n"), "- x a")
+        self.assertEqual(
+            self._notes("- ### Added\n- x `a`\n"),
+            "- ### Added\n- x a",
+        )
 
     def test_unicode_whitespace_is_not_block_syntax(self) -> None:
         self.assertEqual(
             self._notes("\u3000```\ncode\n\u3000```\n"),
-            "code",
+            "\u3000 code \u3000",
         )
         self.assertEqual(
             self._notes("说明 `a\n\u3000---\n"),
-            "说明 `a\n---",
+            "说明 `a\n\u3000---",
         )
         self.assertEqual(
             self._notes("\u3000# 标题 `a\n说明 `b` c\n"),
-            "# 标题 a 说明 b` c",
+            "\u3000# 标题 a 说明 b` c",
+        )
+        self.assertEqual(self._notes("a\n\u3000\nb\n"), "a\n\u3000\nb")
+        self.assertEqual(self._notes("`a\n\u3000x\nb`\n"), "a \u3000x b")
+        self.assertEqual(
+            self._notes("```\n\u3000foo\n```\n"),
+            "```\n\u3000foo\n```",
         )
 
     def test_thematic_breaks_end_blocks_and_are_dropped(self) -> None:
@@ -570,6 +598,15 @@ class TestExtractNotes(unittest.TestCase):
             "a\ncode `x`",
         )
         self.assertEqual(self._notes("- a\n---\n"), "- a")
+        self.assertEqual(self._notes("a\n    ***\n"), "a\n***")
+        self.assertEqual(self._notes("- ***\n"), "")
+        self.assertEqual(self._notes("+ ___\n"), "")
+        self.assertEqual(
+            self._notes("- a\n  - b\n  - ***\n"),
+            "- a\n- b",
+        )
+        self.assertEqual(self._notes("- * * *\n      `x`\n"), "`x`")
+        self.assertEqual(self._notes("- 1. ***\n      `x`\n"), "x")
 
     def test_heading_markers_and_group_heading_dropping(self) -> None:
         self.assertEqual(self._notes("### Added\n- x `a`\n"), "- x a")
@@ -602,6 +639,10 @@ class TestExtractNotes(unittest.TestCase):
         self.assertEqual(
             self._notes("-\n  -\n\n      code `x`\n"),
             "-\n-\ncode `x`",
+        )
+        self.assertEqual(
+            self._notes("-\n  -\n\n  b\n    ***\n"),
+            "-\n-\nb",
         )
 
     def test_setext_heading_underlines_close_the_paragraph(self) -> None:
