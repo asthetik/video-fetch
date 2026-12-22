@@ -17,9 +17,9 @@ export interface WorkbenchGeometryInput {
   pageShellTop: number | null;
 }
 
-/** The source page shell translates vertically during PageTransition. Its
- * transform shifts every child rect equally, so subtracting it before
- * comparing geometry keeps the sticky-header measurement stable mid-animation. */
+/** Any transform on the source page shell shifts every child rect equally;
+ * subtracting it before comparing geometry keeps the sticky-header
+ * measurement stable mid-animation. */
 export function pageShellTransformOffset(
   mainTop: number,
   mainClientTop: number,

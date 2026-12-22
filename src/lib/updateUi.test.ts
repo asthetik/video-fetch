@@ -12,6 +12,7 @@ import {
   restartConfirmMessage,
   showUpdateNotes,
   sidebarBadge,
+  unsupportedUpdateHint,
   writeDismissedVersion,
 } from "./updateUi.ts";
 import type { UpdateStatus } from "../types.ts";
@@ -33,7 +34,7 @@ function status(overrides: Partial<UpdateStatus>): UpdateStatus {
 }
 
 const NEW = {
-  availableVersion: "0.4.11",
+  availableVersion: "1.2.3",
   notes: "更新说明",
 } as const;
 
@@ -49,25 +50,25 @@ test("sidebar badge maps every update phase to its pill text and title", () => {
   }
   assert.deepEqual(sidebarBadge(status({ phase: "available", ...NEW })), {
     text: "新版本",
-    title: "发现新版本 v0.4.11，点击打开关于页",
+    title: "发现新版本 v1.2.3，点击打开关于页",
   });
   assert.deepEqual(
     sidebarBadge(status({ phase: "downloading", progress: 42, ...NEW })),
     {
       text: "42%",
-      title: "正在下载更新 v0.4.11（42%），点击打开关于页",
+      title: "正在下载更新 v1.2.3（42%），点击打开关于页",
     },
   );
   assert.deepEqual(
     sidebarBadge(status({ phase: "downloading", progress: null, ...NEW })),
     {
       text: "更新中",
-      title: "正在下载更新 v0.4.11（更新中），点击打开关于页",
+      title: "正在下载更新 v1.2.3（更新中），点击打开关于页",
     },
   );
   assert.deepEqual(sidebarBadge(status({ phase: "ready", ...NEW })), {
     text: "重启更新",
-    title: "新版本 v0.4.11 已下载，点击打开关于页安装",
+    title: "新版本 v1.2.3 已下载，点击打开关于页安装",
   });
   assert.equal(
     sidebarBadge(status({ phase: "error", errorKind: "download", ...NEW }))
@@ -88,7 +89,7 @@ test("sidebar badge maps every update phase to its pill text and title", () => {
 test("prompt visibility requires a ready version that was not dismissed", () => {
   const ready = status({ phase: "ready", ...NEW });
   assert.equal(promptVisible(ready, null), true);
-  assert.equal(promptVisible(ready, "0.4.11"), false);
+  assert.equal(promptVisible(ready, "1.2.3"), false);
   assert.equal(promptVisible(ready, "0.4.9"), true, "another dismissed version does not hide it");
   assert.equal(promptVisible(status({ phase: "available", ...NEW }), null), false);
   assert.equal(promptVisible(status({ phase: "ready" }), null), false);
@@ -109,9 +110,9 @@ test("dismissed version persists in localStorage and tolerates unavailable stora
   });
   try {
     assert.equal(readDismissedVersion(), null);
-    writeDismissedVersion("0.4.11");
-    assert.equal(store.get(UPDATE_DISMISSED_KEY), "0.4.11");
-    assert.equal(readDismissedVersion(), "0.4.11");
+    writeDismissedVersion("1.2.3");
+    assert.equal(store.get(UPDATE_DISMISSED_KEY), "1.2.3");
+    assert.equal(readDismissedVersion(), "1.2.3");
   } finally {
     if (original) {
       Object.defineProperty(globalThis, "localStorage", original);
@@ -120,7 +121,7 @@ test("dismissed version persists in localStorage and tolerates unavailable stora
     }
   }
   assert.equal(readDismissedVersion(), null, "missing storage degrades to null");
-  writeDismissedVersion("0.4.11");
+  writeDismissedVersion("1.2.3");
 });
 
 test("describeUpdate covers every phase with its status line, hint and action", () => {
@@ -146,24 +147,24 @@ test("describeUpdate covers every phase with its status line, hint and action", 
     action: "check",
   });
   assert.deepEqual(describeUpdate(status({ phase: "available", ...NEW })), {
-    desc: "发现新版本 v0.4.11（当前 v0.4.10）",
+    desc: "发现新版本 v1.2.3（当前 v0.4.10）",
     hint: null,
     action: "download",
   });
   assert.deepEqual(
     describeUpdate(status({ phase: "downloading", progress: 42, ...NEW })),
     {
-      desc: "正在下载更新 v0.4.11 · 42%",
+      desc: "正在下载更新 v1.2.3 · 42%",
       hint: null,
       action: null,
     },
   );
   assert.equal(
     describeUpdate(status({ phase: "downloading", progress: null, ...NEW })).desc,
-    "正在下载更新 v0.4.11",
+    "正在下载更新 v1.2.3",
   );
   assert.deepEqual(describeUpdate(status({ phase: "ready", ...NEW })), {
-    desc: "v0.4.11 已下载，重启后生效",
+    desc: "v1.2.3 已下载，重启后生效",
     hint: null,
     action: "install",
   });
@@ -273,16 +274,27 @@ test("overlay focus restore rejects body, detached and unrendered openers", () =
   assert.equal(pick(null), about);
 });
 
+test("unsupported install hint only mentions a new version when one is known", () => {
+  assert.equal(
+    unsupportedUpdateHint({ availableVersion: null }),
+    "当前安装方式不支持应用内自动更新（开发模式或该安装格式）。",
+  );
+  assert.equal(
+    unsupportedUpdateHint({ availableVersion: "1.2.3" }),
+    "当前安装方式不支持应用内自动更新，请前往 GitHub Releases 下载新版本，或使用系统包管理器更新。",
+  );
+});
+
 test("prompt warning and restart confirmation copy handle singular and plural", () => {
   assert.equal(promptJobsWarning(0), null);
   assert.equal(promptJobsWarning(1), "有 1 个下载任务进行中，重启后会暂停。");
   assert.equal(promptJobsWarning(3), "有 3 个下载任务进行中，重启后会暂停。");
   assert.equal(
-    restartConfirmMessage("0.4.11", 1),
-    "更新到 v0.4.11 需要重启应用。还有 1 个下载任务进行中，重启会中断它；下次启动后任务会显示为已暂停，可手动继续。",
+    restartConfirmMessage("1.2.3", 1),
+    "更新到 v1.2.3 需要重启应用。还有 1 个下载任务进行中，重启会中断它；下次启动后任务会显示为已暂停，可手动继续。",
   );
   assert.equal(
-    restartConfirmMessage("0.4.11", 2),
-    "更新到 v0.4.11 需要重启应用。还有 2 个下载任务进行中，重启会中断它们；下次启动后任务会显示为已暂停，可手动继续。",
+    restartConfirmMessage("1.2.3", 2),
+    "更新到 v1.2.3 需要重启应用。还有 2 个下载任务进行中，重启会中断它们；下次启动后任务会显示为已暂停，可手动继续。",
   );
 });

@@ -1,5 +1,13 @@
 // src/components/PageTransition.tsx
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { motion, useReducedMotion } from "motion/react";
 import {
   SOURCE_IDS,
@@ -41,7 +49,9 @@ interface PageTransitionProps {
  * Container-level two-phase page transition (fade out -> swap -> fade in).
  * Source pages stay mounted inside one shared source page; the active flag
  * tells each whether it is the displayed source. Global pages render
- * conditionally from `displayed`.
+ * conditionally from `displayed`. Each page remembers its own `.main`
+ * scroll offset across switches (the shared scroller would otherwise hand
+ * the previous page's offset to the next one).
  */
 export function PageTransition({
   page,
@@ -52,31 +62,54 @@ export function PageTransition({
   const [displayed, setDisplayed] = useState<AppPage>(page);
   const [visible, setVisible] = useState(true);
   const reduced = useReducedMotion();
+  const shellRef = useRef<HTMLDivElement>(null);
+  const savedScrollRef = useRef(new Map<AppPage, number>());
   const sourceDisplayed = isSourcePage(displayed);
   const activeSource: SourceId | null = sourceDisplayed ? displayed : null;
 
+  const captureScroll = useCallback((forPage: AppPage) => {
+    const main = shellRef.current?.closest<HTMLElement>(".main");
+    if (main) {
+      savedScrollRef.current.set(forPage, main.scrollTop);
+    }
+  }, []);
+
+  // Child layout effects (collections workbench restore) run before this
+  // parent effect, so the incoming page's top-level offset settles last and
+  // before paint.
+  useLayoutEffect(() => {
+    const main = shellRef.current?.closest<HTMLElement>(".main");
+    if (!main) return;
+    main.scrollTop = savedScrollRef.current.get(displayed) ?? 0;
+  }, [displayed]);
+
   useEffect(() => {
     if (reduced) {
-      setDisplayed(page);
+      if (displayed !== page) {
+        captureScroll(displayed);
+        setDisplayed(page);
+      }
       setVisible(true);
       return;
     }
     if (page !== displayed && visible) {
       setVisible(false);
     }
-  }, [page, displayed, visible, reduced]);
+  }, [page, displayed, visible, reduced, captureScroll]);
 
   return (
     <motion.div
+      ref={shellRef}
       className="page-shell"
       initial={false}
-      animate={{ opacity: visible ? 1 : 0, y: visible ? 0 : 4 }}
+      animate={{ opacity: visible ? 1 : 0 }}
       transition={{
         duration: visible ? ENTER_S : EXIT_S,
         ease: visible ? "easeOut" : "easeIn",
       }}
       onAnimationComplete={() => {
         if (!visible) {
+          captureScroll(displayed);
           if (displayed !== page) {
             setDisplayed(page);
           }

@@ -126,6 +126,11 @@ test("About wires each update action to the controller and gates the switch on s
   );
   assert.match(about, /showUpdateNotes\(status\)/);
   assert.match(about, /className="settings-hint warn">\{copy\.hint\}/);
+  assert.match(
+    about,
+    /<p className="settings-hint">\s*\{unsupportedUpdateHint\(status\)\}\s*<\/p>/,
+    "unsupported installs explain the disabled switch without implying a new version",
+  );
 });
 
 test("SettingsModal passes the draft and update controller into About", () => {

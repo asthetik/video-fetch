@@ -14,6 +14,7 @@ import { api } from "../../lib/tauri";
 import {
   describeUpdate,
   showUpdateNotes,
+  unsupportedUpdateHint,
   type UpdateAction,
 } from "../../lib/updateUi";
 import type { UpdateController } from "../../hooks/useUpdateStatus";
@@ -246,7 +247,7 @@ export function AboutSection({
             {copy.hint ? <p className="settings-hint warn">{copy.hint}</p> : null}
             {status && !status.supported ? (
               <p className="settings-hint">
-                当前安装方式不支持应用内自动更新，请前往 GitHub Releases 下载新版本，或使用系统包管理器更新。
+                {unsupportedUpdateHint(status)}
               </p>
             ) : null}
             {status && version && showUpdateNotes(status) ? (

@@ -24,8 +24,8 @@ from gen_latest_json import (
     strip_inline_code,
 )
 
-VERSION = "0.4.11"
-BASE_URL = "https://github.com/asthetik/video-fetch/releases/download/v0.4.11"
+VERSION = "1.2.3"
+BASE_URL = "https://github.com/asthetik/video-fetch/releases/download/v1.2.3"
 
 # Key id bytes as they appear inside the minisign key line (the comment shows
 # them reversed, uppercase, matching the tauri signer output).
@@ -39,17 +39,17 @@ REAL_PUBKEY = (
     "UldRa0hxRmI0alFIT1Y0R2xpMXdsMkJkeTEvTEdoeHUrNFdwMUEveVZGTXVHWW13ekhyZmJhazUK"
 )
 REAL_SIGNATURE = (
-    "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkK"
-    "UlVRa0hxRmI0alFIT1lUd0lIclRRY2RjUXhlcjQvb1VHdzZXa0x3K25pbzNvV2dvY00zeWM4clFS"
-    "ckh2bEhoSU5GMjl0OVNMQ1Q5QlFpcVY5cml3YW5xenZZbTIyMEhkK0FjPQp0cnVzdGVkIGNvbW1l"
-    "bnQ6IHRpbWVzdGFtcDoxNzk3OTI1MzQwCWZpbGU6ZHVtbXkuYmluCXZlcnNpb246MC40LjExCk9F"
-    "N29Bc1JjcVRzdDFRT1FEdWxxRlJINkRBY0gxSk5sOFA2a24wNlpTQisyeVI5UVh2VTFwc2trQ0pJ"
-    "YVhqYUoyNlRKc2t4TkJiMVdWc1VJbTNVbEFRPT0K"
+    "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRa0hx"
+    "RmI0alFIT1Z1R21TbllyY1hXWU9KZktYcjZ6TVMrRXR4Q2hYU2daNjhZQzJLMHllSkpyS1BxSCtw"
+    "VVY2NXQ4dWFsSjYyQmpFT1gwcGFoTHUwOXp2ZG1YUFJXRGdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRp"
+    "bWVzdGFtcDoxNzk3OTQ4NTE1CWZpbGU6dXBkYXRlLWR1bW15LmJpbgl2ZXJzaW9uOjEuMi4zCmd3"
+    "WWRORjN5a25IMEZwUXU0c0QwdC9RMFY1UVdRV3dJeEtTWlBKSTlqejVLaVVSZHQ1Rnp2dWZnbWRD"
+    "TWpyV0lBTnFLWC93NUw0UG0veDZwSlFSVUJRPT0K"
 )
 
 CHANGELOG = """# Changelog
 
-## [0.4.11] - 未发布
+## [1.2.3] - 未发布
 
 ### Added
 
@@ -108,7 +108,7 @@ def raw_signature(box: bytes, global_sig: bytes = b"\x03" * 64) -> str:
     text = (
         "untrusted comment: signature from tauri secret key\n"
         f"{base64.b64encode(box).decode()}\n"
-        "trusted comment: timestamp:1\tfile:asset\tversion:0.4.11\n"
+        "trusted comment: timestamp:1\tfile:asset\tversion:1.2.3\n"
         f"{base64.b64encode(global_sig).decode()}\n"
     )
     return base64.b64encode(text.encode()).decode()
@@ -120,7 +120,7 @@ class TestMinisignDocuments(unittest.TestCase):
         self.assertEqual(minisign_key_id(REAL_SIGNATURE), KEY_ID)
         self.assertEqual(minisign_key_id(PUBKEY), KEY_ID)
         # The CLI's app-version binding lands in the trusted comment.
-        self.assertEqual(minisign_signed_version(REAL_SIGNATURE), "0.4.11")
+        self.assertEqual(minisign_signed_version(REAL_SIGNATURE), "1.2.3")
         self.assertIsNone(minisign_signed_version(fake_signature(version=None)))
 
     def test_malformed_documents_raise_value_error(self) -> None:
@@ -161,39 +161,39 @@ class TestPlatformAssets(unittest.TestCase):
         names = dict(assets)
         self.assertEqual(
             names["darwin-aarch64"],
-            "Video-Fetch-v0.4.11-macOS.app.tar.gz",
+            "Video-Fetch-v1.2.3-macOS.app.tar.gz",
         )
         self.assertEqual(
             names["windows-x86_64-nsis"],
-            "Video-Fetch-v0.4.11-Windows-x64.exe",
+            "Video-Fetch-v1.2.3-Windows-x64.exe",
         )
         self.assertEqual(
             names["windows-x86_64-msi"],
-            "Video-Fetch-v0.4.11-Windows-x64.msi",
+            "Video-Fetch-v1.2.3-Windows-x64.msi",
         )
         self.assertEqual(
             names["windows-aarch64-nsis"],
-            "Video-Fetch-v0.4.11-Windows-arm64.exe",
+            "Video-Fetch-v1.2.3-Windows-arm64.exe",
         )
         self.assertEqual(
             names["windows-aarch64-msi"],
-            "Video-Fetch-v0.4.11-Windows-arm64.msi",
+            "Video-Fetch-v1.2.3-Windows-arm64.msi",
         )
         self.assertEqual(
             names["linux-x86_64-appimage"],
-            "Video-Fetch-v0.4.11-Linux-x86_64.AppImage",
+            "Video-Fetch-v1.2.3-Linux-x86_64.AppImage",
         )
         self.assertEqual(
             names["linux-aarch64-appimage"],
-            "Video-Fetch-v0.4.11-Linux-arm64.AppImage",
+            "Video-Fetch-v1.2.3-Linux-arm64.AppImage",
         )
 
     def test_macos_updater_archive_extension_passes_through_release_asset_name(self) -> None:
         from release_asset_name import asset_filename
 
         self.assertEqual(
-            asset_filename("macOS", "arm64", "v0.4.11", "app.tar.gz"),
-            "Video-Fetch-v0.4.11-macOS.app.tar.gz",
+            asset_filename("macOS", "arm64", "v1.2.3", "app.tar.gz"),
+            "Video-Fetch-v1.2.3-macOS.app.tar.gz",
         )
 
 
@@ -247,7 +247,7 @@ class TestStripInlineCode(unittest.TestCase):
 
 class TestExtractNotes(unittest.TestCase):
     def test_reads_the_requested_version_section_only(self) -> None:
-        notes = extract_notes("0.4.11", CHANGELOG)
+        notes = extract_notes("1.2.3", CHANGELOG)
         self.assertEqual(
             notes,
             "- 新增「自动更新」开关：检测到新版本后自动在后台下载。\n"
@@ -265,22 +265,22 @@ class TestExtractNotes(unittest.TestCase):
 
     def test_code_spans_may_join_continuation_lines(self) -> None:
         changelog = (
-            "# Changelog\n\n## [0.4.11]\n\n"
+            "# Changelog\n\n## [1.2.3]\n\n"
             "- 支持 `bundle.\n  createUpdaterArtifacts` 配置。\n"
         )
         self.assertEqual(
-            extract_notes("0.4.11", changelog),
+            extract_notes("1.2.3", changelog),
             "- 支持 bundle. createUpdaterArtifacts 配置。",
         )
 
     def test_spans_never_pair_across_list_items(self) -> None:
         changelog = (
-            "# Changelog\n\n## [0.4.11]\n\n"
+            "# Changelog\n\n## [1.2.3]\n\n"
             "- 修复 `settings.json 缺失时报错。\n"
             "- 新增 `bar` 命令。\n"
         )
         self.assertEqual(
-            extract_notes("0.4.11", changelog),
+            extract_notes("1.2.3", changelog),
             "- 修复 `settings.json 缺失时报错。\n- 新增 bar 命令。",
         )
 
@@ -301,18 +301,18 @@ class TestExtractNotes(unittest.TestCase):
         for first_marker, second_marker in cases:
             with self.subTest(first=first_marker, second=second_marker):
                 changelog = (
-                    "# Changelog\n\n## [0.4.11]\n\n"
+                    "# Changelog\n\n## [1.2.3]\n\n"
                     f"{first_marker}修复 `settings.json 缺失时报错。\n"
                     f"{second_marker}新增 `bar` 命令。\n"
                 )
                 self.assertEqual(
-                    extract_notes("0.4.11", changelog),
+                    extract_notes("1.2.3", changelog),
                     f"{first_marker}修复 `settings.json 缺失时报错。\n"
                     f"{second_marker}新增 bar 命令。",
                 )
 
     def _notes(self, body: str) -> str:
-        return extract_notes("0.4.11", f"# Changelog\n\n## [0.4.11]\n\n{body}")
+        return extract_notes("1.2.3", f"# Changelog\n\n## [1.2.3]\n\n{body}")
 
     def test_empty_list_items_still_split_open_items(self) -> None:
         self.assertEqual(
@@ -404,14 +404,14 @@ class TestBuildManifest(unittest.TestCase):
             assets_dir = Path(tmp)
             seed_assets(assets_dir)
             manifest = build_manifest(
-                "v0.4.11",
+                "v1.2.3",
                 "更新说明",
                 "2026-12-22T00:00:00Z",
                 BASE_URL + "/",
                 assets_dir,
                 PUBKEY,
             )
-            self.assertEqual(manifest["version"], "0.4.11")
+            self.assertEqual(manifest["version"], "1.2.3")
             self.assertEqual(manifest["notes"], "更新说明")
             self.assertEqual(manifest["pub_date"], "2026-12-22T00:00:00Z")
             platforms = manifest["platforms"]
@@ -419,22 +419,22 @@ class TestBuildManifest(unittest.TestCase):
             entry = platforms["darwin-aarch64"]
             self.assertEqual(
                 entry["url"],
-                f"{BASE_URL}/Video-Fetch-v0.4.11-macOS.app.tar.gz",
+                f"{BASE_URL}/Video-Fetch-v1.2.3-macOS.app.tar.gz",
             )
             self.assertEqual(
                 entry["signature"],
-                fake_signature(KEY_ID, "Video-Fetch-v0.4.11-macOS.app.tar.gz"),
+                fake_signature(KEY_ID, "Video-Fetch-v1.2.3-macOS.app.tar.gz"),
             )
             self.assertEqual(
                 platforms["windows-x86_64-msi"]["url"],
-                f"{BASE_URL}/Video-Fetch-v0.4.11-Windows-x64.msi",
+                f"{BASE_URL}/Video-Fetch-v1.2.3-Windows-x64.msi",
             )
 
     def test_any_missing_signature_fails_the_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             assets_dir = Path(tmp)
             seed_assets(assets_dir)
-            (assets_dir / "Video-Fetch-v0.4.11-Windows-x64.msi.sig").unlink()
+            (assets_dir / "Video-Fetch-v1.2.3-Windows-x64.msi.sig").unlink()
             with self.assertRaises(MissingSignature) as raised:
                 build_manifest(
                     VERSION, "", "2026-12-22T00:00:00Z", BASE_URL, assets_dir, PUBKEY
@@ -445,21 +445,21 @@ class TestBuildManifest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             assets_dir = Path(tmp)
             seed_assets(assets_dir)
-            (assets_dir / "Video-Fetch-v0.4.11-Windows-arm64.exe").unlink()
+            (assets_dir / "Video-Fetch-v1.2.3-Windows-arm64.exe").unlink()
             with self.assertRaises(MissingAsset) as raised:
                 build_manifest(
                     VERSION, "", "2026-12-22T00:00:00Z", BASE_URL, assets_dir, PUBKEY
                 )
             message = str(raised.exception)
             self.assertIn("windows-aarch64-nsis", message)
-            self.assertIn("Video-Fetch-v0.4.11-Windows-arm64.exe", message)
+            self.assertIn("Video-Fetch-v1.2.3-Windows-arm64.exe", message)
 
     def test_truncated_signature_fails_the_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             assets_dir = Path(tmp)
             seed_assets(assets_dir)
             truncated = raw_signature(b"Ed" + KEY_ID + b"\x02" * 8)
-            (assets_dir / "Video-Fetch-v0.4.11-macOS.app.tar.gz.sig").write_text(
+            (assets_dir / "Video-Fetch-v1.2.3-macOS.app.tar.gz.sig").write_text(
                 truncated, encoding="utf-8"
             )
             with self.assertRaises(SignatureKeyMismatch) as raised:
@@ -475,7 +475,7 @@ class TestBuildManifest(unittest.TestCase):
             assets_dir = Path(tmp)
             seed_assets(assets_dir)
             mislabeled = raw_signature(b"XX" + KEY_ID + b"\x02" * 64)
-            (assets_dir / "Video-Fetch-v0.4.11-Linux-arm64.AppImage.sig").write_text(
+            (assets_dir / "Video-Fetch-v1.2.3-Linux-arm64.AppImage.sig").write_text(
                 mislabeled, encoding="utf-8"
             )
             with self.assertRaises(SignatureKeyMismatch) as raised:
@@ -491,7 +491,7 @@ class TestBuildManifest(unittest.TestCase):
             assets_dir = Path(tmp)
             seed_assets(assets_dir)
             short_global = raw_signature(b"Ed" + KEY_ID + b"\x02" * 64, b"\x03" * 32)
-            (assets_dir / "Video-Fetch-v0.4.11-Windows-x64.msi.sig").write_text(
+            (assets_dir / "Video-Fetch-v1.2.3-Windows-x64.msi.sig").write_text(
                 short_global, encoding="utf-8"
             )
             with self.assertRaises(SignatureKeyMismatch) as raised:
@@ -542,7 +542,7 @@ class TestBuildManifest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             assets_dir = Path(tmp)
             seed_assets(assets_dir)
-            (assets_dir / "Video-Fetch-v0.4.11-Linux-x86_64.AppImage.sig").write_text(
+            (assets_dir / "Video-Fetch-v1.2.3-Linux-x86_64.AppImage.sig").write_text(
                 "not-a-minisign-signature", encoding="utf-8"
             )
             with self.assertRaises(SignatureKeyMismatch) as raised:
@@ -555,8 +555,8 @@ class TestBuildManifest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             assets_dir = Path(tmp)
             seed_assets(assets_dir)
-            (assets_dir / "Video-Fetch-v0.4.11-Windows-x64.msi.sig").write_text(
-                fake_signature(KEY_ID, "Video-Fetch-v0.4.11-Windows-x64.msi", "0.4.10"),
+            (assets_dir / "Video-Fetch-v1.2.3-Windows-x64.msi.sig").write_text(
+                fake_signature(KEY_ID, "Video-Fetch-v1.2.3-Windows-x64.msi", "0.4.10"),
                 encoding="utf-8",
             )
             with self.assertRaises(SignedVersionMismatch) as raised:
@@ -571,8 +571,8 @@ class TestBuildManifest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             assets_dir = Path(tmp)
             seed_assets(assets_dir)
-            (assets_dir / "Video-Fetch-v0.4.11-Linux-x86_64.AppImage.sig").write_text(
-                fake_signature(KEY_ID, "Video-Fetch-v0.4.11-Linux-x86_64.AppImage", None),
+            (assets_dir / "Video-Fetch-v1.2.3-Linux-x86_64.AppImage.sig").write_text(
+                fake_signature(KEY_ID, "Video-Fetch-v1.2.3-Linux-x86_64.AppImage", None),
                 encoding="utf-8",
             )
             with self.assertRaises(SignedVersionMismatch) as raised:
@@ -632,7 +632,7 @@ class TestCli(unittest.TestCase):
             self.assertEqual(manifest["version"], VERSION)
             self.assertIn("自动更新", manifest["notes"])
 
-            (assets_dir / "Video-Fetch-v0.4.11-Linux-arm64.AppImage.sig").unlink()
+            (assets_dir / "Video-Fetch-v1.2.3-Linux-arm64.AppImage.sig").unlink()
             code = main(
                 [
                     "--version",
@@ -658,7 +658,7 @@ class TestCli(unittest.TestCase):
             assets_dir = root / "artifacts"
             assets_dir.mkdir()
             seed_assets(assets_dir)
-            (assets_dir / "Video-Fetch-v0.4.11-macOS.app.tar.gz").unlink()
+            (assets_dir / "Video-Fetch-v1.2.3-macOS.app.tar.gz").unlink()
             changelog = root / "CHANGELOG.md"
             changelog.write_text(CHANGELOG, encoding="utf-8")
             conf = self._write_conf(root)
