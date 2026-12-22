@@ -4,9 +4,11 @@ import {
   UPDATE_DISMISSED_KEY,
   UPDATE_STATUS_EVENT,
   describeUpdate,
+  installableUpdate,
   promptJobsWarning,
   promptVisible,
   readDismissedVersion,
+  restorableFocusTarget,
   restartConfirmMessage,
   showUpdateNotes,
   sidebarBadge,
@@ -223,6 +225,52 @@ test("release notes render only while an update version is known", () => {
     );
   }
   assert.equal(showUpdateNotes(status({ phase: "installing", ...NEW })), false);
+});
+
+test("installable covers ready and a failed install retry only", () => {
+  assert.equal(installableUpdate(null), false);
+  assert.equal(installableUpdate(undefined), false);
+  assert.equal(installableUpdate(status({ phase: "ready" })), true);
+  assert.equal(
+    installableUpdate(status({ phase: "error", errorKind: "install" })),
+    true,
+  );
+  for (const errorKind of ["check", "download", null] as const) {
+    assert.equal(installableUpdate(status({ phase: "error", errorKind })), false);
+  }
+  for (const phase of [
+    "idle",
+    "checking",
+    "up_to_date",
+    "available",
+    "downloading",
+    "installing",
+  ] as const) {
+    assert.equal(installableUpdate(status({ phase })), false);
+  }
+});
+
+test("overlay focus restore rejects body, detached and unrendered openers", () => {
+  type Candidate = {
+    isConnected: boolean;
+    getClientRects(): ArrayLike<unknown>;
+  };
+  const rendered = (): Candidate => ({
+    isConnected: true,
+    getClientRects: () => [{}],
+  });
+  const body = rendered();
+  const documentElement = rendered();
+  const about = rendered();
+  const pick = (previous: Candidate | null) =>
+    restorableFocusTarget(previous, { body, documentElement }, () => about);
+  const opener = rendered();
+  assert.equal(pick(opener), opener);
+  assert.equal(pick(body), about);
+  assert.equal(pick(documentElement), about);
+  assert.equal(pick({ isConnected: false, getClientRects: () => [{}] }), about);
+  assert.equal(pick({ isConnected: true, getClientRects: () => [] }), about);
+  assert.equal(pick(null), about);
 });
 
 test("prompt warning and restart confirmation copy handle singular and plural", () => {

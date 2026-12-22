@@ -158,8 +158,9 @@ def load_pubkey(tauri_conf: Path) -> str:
 def extract_notes(version: str, changelog: str) -> str:
     """Pull the plain-text release notes for `version` out of CHANGELOG.md.
 
-    Section markers and `###` grouping lines are dropped; blank lines
-    collapse so the manifest carries just the bullet lines.
+    Section markers and `###` grouping lines are dropped, inline code
+    backticks are stripped (notes render as plain text in the About page),
+    and blank lines collapse so the manifest carries just the bullet lines.
     """
     ver = normalize_version(version)
     heading = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n", changelog, re.M)
@@ -174,7 +175,7 @@ def extract_notes(version: str, changelog: str) -> str:
         line = raw.strip()
         if not line or line.startswith("### "):
             continue
-        lines.append(line)
+        lines.append(re.sub(r"`([^`\n]+)`", r"\1", line))
     return "\n".join(lines)
 
 

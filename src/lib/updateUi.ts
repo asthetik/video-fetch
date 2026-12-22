@@ -150,6 +150,42 @@ export function describeUpdate(status: UpdateStatus | null): UpdateCopy {
   }
 }
 
+/** Whether an update can be handed to the installer now: a downloaded
+ *  package is ready, or the previous install failed and is retryable. */
+export function installableUpdate(
+  status: Pick<UpdateStatus, "phase" | "errorKind"> | null | undefined,
+): boolean {
+  return (
+    status?.phase === "ready" ||
+    (status?.phase === "error" && status.errorKind === "install")
+  );
+}
+
+export interface FocusRestoreCandidate {
+  readonly isConnected: boolean;
+  getClientRects(): ArrayLike<unknown>;
+}
+
+/** Target to focus when the installing overlay unmounts: the opener when it
+ *  is still rendered and focusable, otherwise the sidebar 关于 entry (a
+ *  prompt or dialog opener unmounts with the overlay, leaving body). */
+export function restorableFocusTarget<T extends FocusRestoreCandidate>(
+  previous: T | null,
+  doc: { body: T | null; documentElement: T | null },
+  fallback: () => T | null,
+): T | null {
+  if (
+    previous !== null &&
+    previous !== doc.body &&
+    previous !== doc.documentElement &&
+    previous.isConnected &&
+    previous.getClientRects().length > 0
+  ) {
+    return previous;
+  }
+  return fallback();
+}
+
 /** Release notes block visibility: an update is known and the state is past
  *  the check (or shows an error for that same version). */
 export function showUpdateNotes(status: UpdateStatus | null): boolean {

@@ -107,22 +107,69 @@ pub fn update_supported(
     true
 }
 
-/// True when `exe` sits at `.../Foo.app/Contents/MacOS/<binary>`.
-pub fn is_macos_app_bundle(exe: &Path) -> bool {
-    let Some(macos_dir) = exe.parent() else {
-        return false;
-    };
-    let Some(contents) = macos_dir.parent() else {
-        return false;
-    };
-    let Some(bundle) = contents.parent() else {
-        return false;
-    };
-    macos_dir.file_name().is_some_and(|name| name == "MacOS")
+/// The `.app` bundle root when `exe` sits at `.../Foo.app/Contents/MacOS/<binary>`
+/// outside an App Translocation copy.
+fn macos_bundle_root(exe: &Path) -> Option<&Path> {
+    if exe
+        .components()
+        .any(|component| component.as_os_str() == "AppTranslocation")
+    {
+        return None;
+    }
+    let macos_dir = exe.parent()?;
+    let contents = macos_dir.parent()?;
+    let bundle = contents.parent()?;
+    (macos_dir.file_name().is_some_and(|name| name == "MacOS")
         && contents.file_name().is_some_and(|name| name == "Contents")
         && bundle
             .file_name()
-            .is_some_and(|name| name.to_string_lossy().ends_with(".app"))
+            .is_some_and(|name| name.to_string_lossy().ends_with(".app")))
+    .then_some(bundle)
+}
+
+fn macos_bundle_supported(exe: &Path, read_only_volume: impl FnOnce(&Path) -> bool) -> bool {
+    let Some(bundle) = macos_bundle_root(exe) else {
+        return false;
+    };
+    !read_only_volume(bundle)
+}
+
+/// True when `exe` sits at a `.../Foo.app/Contents/MacOS/<binary>` bundle on
+/// a writable volume. A mounted DMG or read-only volume cannot host the
+/// plugin's staged swap, and App Translocation runs from a randomized
+/// read-only copy, so those are not offered an in-app install that can only
+/// fail after the full download.
+pub fn is_macos_app_bundle(exe: &Path) -> bool {
+    macos_bundle_supported(exe, volume_is_read_only)
+}
+
+#[cfg(target_os = "macos")]
+fn volume_is_read_only(path: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    // Probe the bundle and then its nearest existing ancestor: statfs reports
+    // the mount flags (MNT_RDONLY covers read-only DMG and sealed volumes).
+    let mut probe = path;
+    loop {
+        if let Ok(c_path) = CString::new(probe.as_os_str().as_bytes()) {
+            let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
+            // SAFETY: c_path is NUL-terminated and stats is a writable
+            // statfs buffer owned by this call.
+            if unsafe { libc::statfs(c_path.as_ptr(), &mut stats) } == 0 {
+                return stats.f_flags & libc::MNT_RDONLY as u32 != 0;
+            }
+        }
+        match probe.parent() {
+            Some(parent) if parent != probe => probe = parent,
+            _ => return false,
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn volume_is_read_only(_path: &Path) -> bool {
+    false
 }
 
 /// Active download jobs: running or queued. Paused rows are not counted —
@@ -360,37 +407,85 @@ struct ServiceState {
     progress: Option<u8>,
     /// Cancels the in-flight download task when auto-update is switched off.
     download_cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Live manual check futures queued behind or owning the Checking phase;
+    /// the last one ending restores `manual_previous` if Checking is still
+    /// only the pre-check marker.
+    manual_checkers: u32,
+    /// State saved when the first live manual checker replaced it with
+    /// Checking.
+    manual_previous: Option<(UpdatePhase, Option<UpdateErrorKind>, Option<u8>)>,
+}
+
+impl ServiceState {
+    /// Register a live manual check. Shows Checking and saves the previous
+    /// state unless a download, ready package or install owns the phase.
+    fn mark_manual_checking(&mut self) -> bool {
+        self.manual_checkers += 1;
+        self.mask_with_checking()
+    }
+
+    /// Start a waiting manual check's own request after the in-flight check
+    /// released the lock: re-mask Checking unless the background result
+    /// already left the phase again or another flow owns it.
+    fn remark_manual_checking(&mut self) -> bool {
+        self.mask_with_checking()
+    }
+
+    fn mask_with_checking(&mut self) -> bool {
+        if matches!(
+            self.phase,
+            UpdatePhase::Checking
+                | UpdatePhase::Downloading
+                | UpdatePhase::Ready
+                | UpdatePhase::Installing
+        ) {
+            return false;
+        }
+        self.manual_previous = Some((self.phase, self.error_kind, self.progress));
+        self.phase = UpdatePhase::Checking;
+        self.error_kind = None;
+        self.progress = None;
+        true
+    }
+
+    /// Unregister a live manual check. Only the last one to end restores the
+    /// state saved before Checking, and only while the phase is still that
+    /// bare marker (a result or another flow may have advanced it).
+    fn end_manual_check(&mut self) -> bool {
+        self.manual_checkers = self.manual_checkers.saturating_sub(1);
+        if self.manual_checkers == 0 {
+            if self.phase == UpdatePhase::Checking
+                && self.error_kind.is_none()
+                && let Some((phase, error_kind, progress)) = self.manual_previous.take()
+            {
+                self.phase = phase;
+                self.error_kind = error_kind;
+                self.progress = progress;
+                return true;
+            }
+            self.manual_previous = None;
+        }
+        false
+    }
 }
 
 type DownloadToken = (u64, UpdateCandidate, tokio::sync::oneshot::Receiver<()>);
 
-/// Restores the pre-wait phase if a manual check future is dropped while it
-/// waits for the in-flight check lock (e.g. the IPC caller went away).
-struct WaitMark<'a> {
+/// Restores the pre-check phase when a manual check future is dropped while
+/// it is queued or awaiting the backend (e.g. the IPC caller went away or a
+/// panic): the last live manual checker returns the state instead of leaving
+/// a permanent Checking marker.
+struct ManualCheckGuard<'a> {
     service: &'a UpdaterService,
-    previous: Option<(UpdatePhase, Option<UpdateErrorKind>, Option<u8>)>,
-    released: bool,
+    armed: bool,
 }
 
-impl Drop for WaitMark<'_> {
+impl Drop for ManualCheckGuard<'_> {
     fn drop(&mut self) {
-        if self.released {
+        if !self.armed {
             return;
         }
-        let Some((phase, error_kind, progress)) = self.previous else {
-            return;
-        };
-        let restored = {
-            let mut state = self.service.lock_state();
-            if state.phase == UpdatePhase::Checking && state.error_kind.is_none() {
-                state.phase = phase;
-                state.error_kind = error_kind;
-                state.progress = progress;
-                true
-            } else {
-                false
-            }
-        };
+        let restored = self.service.lock_state().end_manual_check();
         if restored {
             self.service.emit();
         }
@@ -505,6 +600,10 @@ impl UpdaterService {
         if busy {
             return Ok(self.snapshot());
         }
+        let mut manual_guard = ManualCheckGuard {
+            service: self,
+            armed: false,
+        };
         // A background check holds this lock while in flight. A manual check
         // waits for it and then runs its own request while holding the same
         // guard (dropping and re-locking would hand the permit around and can
@@ -516,39 +615,23 @@ impl UpdaterService {
                 // A background check holds the lock: show the checking state
                 // (unless an update is already in progress) so later clicks
                 // hit the busy guard instead of queueing more waiters, then
-                // wait and run this manual check while holding the lock.
-                let previous = {
+                // wait and run this manual check while holding the lock. The
+                // guard counts this live checker through both the wait and
+                // the request, so a cancellation only restores the saved
+                // state after the last queued manual check is gone.
+                let marked = {
                     let mut state = self.lock_state();
-                    if matches!(
-                        state.phase,
-                        UpdatePhase::Checking
-                            | UpdatePhase::Downloading
-                            | UpdatePhase::Ready
-                            | UpdatePhase::Installing
-                    ) {
-                        None
-                    } else {
-                        let previous = (state.phase, state.error_kind, state.progress);
-                        state.phase = UpdatePhase::Checking;
-                        state.error_kind = None;
-                        state.progress = None;
-                        Some(previous)
-                    }
+                    let marked = state.mark_manual_checking();
+                    manual_guard.armed = true;
+                    marked
                 };
-                if previous.is_some() {
+                if marked {
                     self.emit();
                 }
-                let mut wait_mark = WaitMark {
-                    service: self,
-                    previous,
-                    released: false,
-                };
-                let guard = self.checking.lock().await;
-                wait_mark.released = true;
-                guard
+                self.checking.lock().await
             }
         };
-        {
+        let mark_started = {
             let mut state = self.lock_state();
             // The in-flight check may have advanced to a download or a ready
             // package while this manual caller waited: never overwrite it.
@@ -559,16 +642,19 @@ impl UpdaterService {
                 drop(state);
                 return Ok(self.snapshot());
             }
-            let mark = manual && state.phase != UpdatePhase::Checking;
-            if mark {
-                state.phase = UpdatePhase::Checking;
-                state.error_kind = None;
-                state.progress = None;
+            if !manual {
+                false
+            } else if manual_guard.armed {
+                // Acquired the lock after waiting: the background result may
+                // have moved off Checking, so start our own checking cycle.
+                state.remark_manual_checking()
+            } else {
+                manual_guard.armed = true;
+                state.mark_manual_checking()
             }
-            drop(state);
-            if mark {
-                self.emit();
-            }
+        };
+        if mark_started {
+            self.emit();
         }
         match self.backend.check(self.timeouts.check).await {
             Ok(Some(candidate)) => {
@@ -1429,6 +1515,25 @@ mod tests {
         assert!(!is_macos_app_bundle(Path::new(
             "/Applications/NotAnApp/Contents/MacOS/x"
         )));
+        // A mounted DMG or read-only volume cannot host the staged swap; a
+        // writable external volume can. App Translocation always runs from a
+        // randomized read-only copy.
+        let mounted = Path::new("/Volumes/Video Fetch/Video Fetch.app/Contents/MacOS/video-fetch");
+        assert!(macos_bundle_supported(mounted, |_| false));
+        assert!(!macos_bundle_supported(mounted, |_| true));
+        assert!(!macos_bundle_supported(bundled, |_| true));
+        let translocated = Path::new(
+            "/private/var/folders/x/T/AppTranslocation/ABC/d/Video Fetch.app/Contents/MacOS/video-fetch",
+        );
+        assert!(!is_macos_app_bundle(translocated));
+        assert!(!macos_bundle_supported(translocated, |_| false));
+        assert!(!update_supported(
+            false,
+            false,
+            true,
+            false,
+            Some(translocated)
+        ));
     }
 
     #[test]
@@ -2341,6 +2446,85 @@ mod tests {
         background.await.unwrap().unwrap();
         assert_eq!(rig.service.snapshot().phase, UpdatePhase::UpToDate);
         assert_eq!(rig.backend.check_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn cancelled_manual_check_during_backend_request_restores_the_previous_phase() {
+        let rig = rig(false, fast_timeouts());
+        let (hold_tx, hold_rx) = tokio::sync::oneshot::channel();
+        *rig.backend.check_hold.lock().unwrap() = Some(hold_rx);
+        let manual = {
+            let service = Arc::clone(&rig.service);
+            tokio::spawn(async move { service.check(true).await })
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rig.backend.check_calls.load(Ordering::SeqCst) == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "manual check never reached the backend"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert_eq!(rig.service.snapshot().phase, UpdatePhase::Checking);
+        manual.abort();
+        assert!(manual.await.is_err(), "manual task was aborted");
+        let restore_deadline = Instant::now() + Duration::from_secs(5);
+        while rig.service.snapshot().phase != UpdatePhase::Idle {
+            assert!(
+                Instant::now() < restore_deadline,
+                "an aborted manual request must restore the previous phase"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        drop(hold_tx);
+        // The check lock and state are reusable after the abort.
+        let checked = rig.service.check(true).await.unwrap();
+        assert_eq!(checked.phase, UpdatePhase::UpToDate);
+        assert_eq!(rig.backend.check_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn manual_checker_counts_restore_only_after_the_last_live_checker() {
+        let mut state = ServiceState {
+            phase: UpdatePhase::Available,
+            candidate: Some(UpdateCandidate {
+                version: "0.4.11".into(),
+                notes: None,
+                handle: Arc::new(()),
+            }),
+            ..ServiceState::default()
+        };
+        // Two manual checks queued behind the same background check.
+        assert!(state.mark_manual_checking());
+        assert_eq!(state.phase, UpdatePhase::Checking);
+        assert_eq!(state.manual_checkers, 1);
+        assert!(!state.mark_manual_checking());
+        assert_eq!(state.manual_checkers, 2);
+        // The first cancels: the second is still waiting, keep Checking.
+        assert!(!state.end_manual_check());
+        assert_eq!(state.phase, UpdatePhase::Checking);
+        // The last cancels: restore the saved phase and candidate.
+        assert!(state.end_manual_check());
+        assert_eq!(state.phase, UpdatePhase::Available);
+        assert!(state.candidate.is_some());
+
+        // A waiter that acquires the lock after the background result moved
+        // the phase re-masks Checking with the new previous state.
+        state.phase = UpdatePhase::UpToDate;
+        assert!(state.mark_manual_checking());
+        state.phase = UpdatePhase::Available;
+        assert!(state.remark_manual_checking());
+        assert_eq!(state.phase, UpdatePhase::Checking);
+        assert!(state.end_manual_check());
+        assert_eq!(state.phase, UpdatePhase::Available);
+
+        // A result that advances the phase before the guard drops is not
+        // overwritten by the restore.
+        state.phase = UpdatePhase::UpToDate;
+        assert!(state.mark_manual_checking());
+        state.phase = UpdatePhase::Downloading;
+        assert!(!state.end_manual_check());
+        assert_eq!(state.phase, UpdatePhase::Downloading);
     }
 
     #[tokio::test]

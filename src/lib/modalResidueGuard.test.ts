@@ -179,14 +179,17 @@ test("App inerts only .app while the modal or installing overlay is up and keeps
     /className="app"\s*inert=\{settingsModal\.open \|\| installing\}\s*aria-hidden=\{settingsModal\.open \|\| installing \|\| undefined\}/,
     ".app must become inert and aria-hidden while the settings modal or the installing overlay is up",
   );
+  // Toaster leaves .app (startup/save toasts stay accessible while the modal
+  // is open); its own layer only goes inert while the installing overlay is
+  // up so sonner's Alt+T hotkey cannot focus toasts behind the dialog.
   assert.match(
     app,
-    /<\/div>\s*<Toaster/,
+    /<\/div>\s*\{?\/\*[\s\S]*?\*\/\}?\s*<div\s+inert=\{installing \|\| undefined\}\s+aria-hidden=\{installing \|\| undefined\}\s*>\s*<Toaster/,
     "Toaster must sit outside .app so startup and save toasts stay accessible while the modal is open",
   );
   assert.match(
     app,
-    /<\/div>\s*<Toaster[\s\S]*?<SettingsModal/,
+    /<\/div>\s*\{?\/\*[\s\S]*?\*\/\}?\s*<div\s+inert=\{installing \|\| undefined\}[\s\S]*?<SettingsModal/,
     "SettingsModal must be a sibling of .app, not inside the inert subtree",
   );
 });

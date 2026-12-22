@@ -12,6 +12,7 @@ import { useUpdateStatus } from "./hooks/useUpdateStatus";
 import { toErrorMessage } from "./lib/asyncAction";
 import { readSidebarPref, writeSidebarPref } from "./lib/sidebarPref";
 import {
+  installableUpdate,
   promptVisible,
   readDismissedVersion,
   restartConfirmMessage,
@@ -42,7 +43,7 @@ function App() {
   const updateStatus = update.status;
   const { install: installUpdate, refresh: refreshUpdate } = update;
   // Latest snapshot for async gate handling: a blocked outcome applies only
-  // while the update is still ready, never against a later phase.
+  // while the update is still installable, never against a later phase.
   const updateStatusRef = useRef(updateStatus);
   updateStatusRef.current = updateStatus;
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(
@@ -78,7 +79,7 @@ function App() {
       const outcome = await installUpdate(false);
       if (
         outcome.kind === "blocked" &&
-        updateStatusRef.current?.phase === "ready"
+        installableUpdate(updateStatusRef.current)
       ) {
         setBlockedInstallJobs(outcome.activeJobs);
       }
@@ -107,6 +108,10 @@ function App() {
   const installing = updateStatus?.phase === "installing";
   const installFailed =
     updateStatus?.phase === "error" && updateStatus.errorKind === "install";
+  // The restart confirmation (ready or failed-install retry) and the ready
+  // prompt card are exclusive layers: the card goes inert under the dialog.
+  const confirmRestartOpen =
+    blockedInstallJobs !== null && installableUpdate(updateStatus);
   // Install failures surface as a toast so a retry from the prompt card is
   // never silently swallowed while the About page is closed.
   useEffect(() => {
@@ -148,13 +153,14 @@ function App() {
       closeSettings();
     }
   }, [installing, settingsModal.open, closeSettings]);
-  // A restart confirmation belongs to the ready state only: leaving ready
-  // (switch off, phase advanced, install started) drops any stale dialog.
+  // A restart confirmation belongs to installable states only (ready, or a
+  // failed install whose package is retryable): leaving them drops any stale
+  // dialog.
   useEffect(() => {
-    if (updateStatus?.phase !== "ready" && blockedInstallJobs !== null) {
+    if (!installableUpdate(updateStatus) && blockedInstallJobs !== null) {
       setBlockedInstallJobs(null);
     }
-  }, [updateStatus?.phase, blockedInstallJobs]);
+  }, [updateStatus, blockedInstallJobs]);
   const handleSettingsSection = useCallback((section: SettingsSection) => {
     setSettingsModal((prev) => (prev.open ? { ...prev, section } : prev));
   }, []);
@@ -353,19 +359,26 @@ function App() {
         </main>
 
       </div>
-      <Toaster
-        position="bottom-right"
-        theme={resolved}
-        toastOptions={{ className: "app-toast" }}
-        offset={promptShown ? { bottom: 152 } : undefined}
-        // Sonner's default stacking sits above every app layer; while the
-        // installing overlay is up, keep toasts behind it.
-        style={installing ? { zIndex: 1000 } : undefined}
-      />
+      {/* While the installing overlay owns focus, toasts leave the tab order
+          and accessibility tree; sonner's Alt+T hotkey can no longer focus them. */}
+      <div
+        inert={installing || undefined}
+        aria-hidden={installing || undefined}
+      >
+        <Toaster
+          position="bottom-right"
+          theme={resolved}
+          toastOptions={{ className: "app-toast" }}
+          offset={promptShown ? { bottom: 152 } : undefined}
+          // Sonner's default stacking sits above every app layer; while the
+          // installing overlay is up, keep toasts behind it.
+          style={installing ? { zIndex: 1000 } : undefined}
+        />
+      </div>
       <UpdatePrompt
         status={updateStatus}
         dismissedVersion={dismissedVersion}
-        suppressed={settingsModal.open}
+        suppressed={settingsModal.open || confirmRestartOpen}
         onLater={dismissPrompt}
         onInstall={requestInstallAction}
       />
@@ -378,7 +391,7 @@ function App() {
         onClose={closeSettings}
       />
       <ConfirmDialog
-        open={blockedInstallJobs !== null && updateStatus?.phase === "ready"}
+        open={confirmRestartOpen}
         title="重启并安装更新？"
         message={restartConfirmMessage(
           updateStatus?.availableVersion ?? "",

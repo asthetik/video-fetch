@@ -4,9 +4,9 @@ use serde::Serialize;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 use tracing::Subscriber;
-use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -39,7 +39,11 @@ pub struct UiLogEvent {
 
 pub struct ActivityLog {
     logs_dir: PathBuf,
-    guard: Mutex<Option<tracing_appender::non_blocking::WorkerGuard>>,
+    /// Shared rotating writer; writes happen synchronously under this lock,
+    /// so flushing before exit never stops later events (the Windows
+    /// installer hook flushes before launch and a failed launch must still
+    /// log its reason before restarting).
+    writer: Option<Arc<Mutex<Rotator>>>,
 }
 
 impl ActivityLog {
@@ -48,7 +52,7 @@ impl ActivityLog {
     pub fn disabled(logs_dir: PathBuf) -> Self {
         Self {
             logs_dir,
-            guard: Mutex::new(None),
+            writer: None,
         }
     }
 
@@ -56,10 +60,15 @@ impl ActivityLog {
         &self.logs_dir
     }
 
-    /// Flush and join the background writer; call once on app exit.
+    /// Flush the log file; safe before exit and again after a failed
+    /// installer launch (the writer stays usable).
     pub fn flush(&self) {
-        // Dropping the guard flushes the queue and joins the worker thread.
-        let _ = self.guard.lock().ok().and_then(|mut g| g.take());
+        if let Some(writer) = &self.writer {
+            let mut writer = writer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _ = writer.flush();
+        }
     }
 }
 
@@ -140,10 +149,10 @@ pub fn install(
 
     match decide_sink(pipeline) {
         LogSink::File(rotator) => {
-            let (non_blocking, guard) = tracing_appender::non_blocking(rotator);
+            let writer = Arc::new(Mutex::new(rotator));
 
             let file_layer = tracing_subscriber::fmt::layer()
-                .with_writer(non_blocking)
+                .with_writer(SharedWriter(Arc::clone(&writer)))
                 .with_ansi(false)
                 .with_target(false)
                 .event_format(SanitizedFormatter);
@@ -172,7 +181,7 @@ pub fn install(
 
             Ok(ActivityLog {
                 logs_dir,
-                guard: Mutex::new(Some(guard)),
+                writer: Some(writer),
             })
         }
         LogSink::Stderr(reason) => {
@@ -421,6 +430,35 @@ impl Write for Rotator {
     }
 }
 
+/// `MakeWriter` adapter for the shared synchronous rotator: each log event
+/// locks and writes to the file directly, so there is no writer thread to
+/// stop and flushing never disables later events.
+struct SharedWriter(Arc<Mutex<Rotator>>);
+
+struct SharedWriterGuard<'a>(MutexGuard<'a, Rotator>);
+
+impl<'a> MakeWriter<'a> for SharedWriter {
+    type Writer = SharedWriterGuard<'a>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        SharedWriterGuard(
+            self.0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
+    }
+}
+
+impl Write for SharedWriterGuard<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
 pub fn cleanup_old_logs(dir: &Path, retention_days: u32, today: NaiveDate) -> AppResult<usize> {
     let cutoff = today - chrono::Duration::days(retention_days as i64);
     let mut removed = 0;
@@ -575,6 +613,28 @@ mod tests {
 
     fn dir() -> tempfile::TempDir {
         tempfile::tempdir().expect("tempdir")
+    }
+
+    #[test]
+    fn flushing_the_log_writer_keeps_it_usable_for_later_events() {
+        use std::io::Write as _;
+        use std::sync::{Arc, Mutex};
+
+        let d = dir();
+        let rotator = Rotator::open(d.path().to_path_buf(), 0).expect("rotator");
+        let writer = Arc::new(Mutex::new(rotator));
+        let shared = SharedWriter(Arc::clone(&writer));
+        let log = ActivityLog {
+            logs_dir: d.path().to_path_buf(),
+            writer: Some(writer),
+        };
+        shared.make_writer().write_all(b"before flush\n").unwrap();
+        log.flush();
+        shared.make_writer().write_all(b"after flush\n").unwrap();
+        assert_eq!(
+            fs::read_to_string(d.path().join(ACTIVE_LOG_NAME)).unwrap(),
+            "before flush\nafter flush\n"
+        );
     }
 
     /// The log directory is the one directory the app creates for itself, and

@@ -213,6 +213,29 @@ jobs:
             find src-tauri/target/release/bundle -type f || true
             exit 1
           fi
+          # Updater artifacts must not mask a missing manual installer: the
+          # macOS cell also emits .app.tar.gz and Linux emits the AppImage
+          # besides the .deb, so require each platform's documented pair.
+          require_asset() {
+            if ! compgen -G "$OUT/$1" >/dev/null; then
+              echo "Missing expected release asset matching $1" >&2
+              exit 1
+            fi
+          }
+          case "$RELEASE_OS" in
+            macOS)
+              require_asset "*.dmg"
+              require_asset "*.app.tar.gz"
+              ;;
+            Windows)
+              require_asset "*.msi"
+              require_asset "*.exe"
+              ;;
+            Linux)
+              require_asset "*.AppImage"
+              require_asset "*.deb"
+              ;;
+          esac
           # Every installer the updater ships must carry its minisign
           # signature: a missing .sig would leave that platform out of
           # latest.json and strand its users on the old version.
