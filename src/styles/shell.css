@@ -101,9 +101,9 @@ html[data-theme="dark"] .sidebar {
 @keyframes rail-in {
   from {
     opacity: 0;
-    /* Starts fully outside the rail: 46px at the 56px rail, 70px at the
-       macOS 80px rail. */
-    transform: translateX(calc(var(--sidebar-rail-w) - 10px));
+    /* Starts with the centered 36px column's left edge on the rail's right
+       edge: 46px at the 56px rail, 58px at the macOS 80px rail. */
+    transform: translateX(calc(var(--sidebar-rail-w) / 2 + 18px));
   }
 }
 
