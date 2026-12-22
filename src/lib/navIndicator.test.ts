@@ -165,12 +165,15 @@ test("sidebar collapse phases the fade, rail swap and 300ms slide", () => {
   for (const key of ["wide-in", "rail-in", "rail-fade-in"]) {
     assert.ok(css.includes(`@keyframes ${key}`), `missing @keyframes ${key}`);
   }
+  const railInFrom =
+    /@keyframes rail-in\s*\{\s*from\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(railInFrom, /opacity:\s*0;/, "rail-in fades in from transparent");
   assert.match(
-    cssBlock(css, "@keyframes rail-in"),
-    // calc() requires whitespace around the binary minus; \s+ keeps the guard
-    // from accepting the invalid calc(var(--sidebar-rail-w)-10px) form.
-    /translateX\(\s*calc\(\s*var\(--sidebar-rail-w\)\s+-\s+10px\s*\)\s*\)/,
-    "rail-in starts the 36px control column outside the rail at both rail widths (46px at 56px, 70px at the macOS 80px rail)",
+    railInFrom,
+    // calc() requires whitespace around +; \s+ keeps the guard from accepting
+    // the invalid calc(var(--sidebar-rail-w) / 2 +18px) form.
+    /translateX\(\s*calc\(\s*var\(--sidebar-rail-w\)\s*\/\s*2\s+\+\s+18px\s*\)\s*\)/,
+    "rail-in starts the centered 36px column with its left edge on the rail's right edge (46px at 56px, 58px at the macOS 80px rail)",
   );
   // Vertical anchors mirror the expanded layout: new-task centre 72, first nav
   // centre 122, footer bottom-pinned with the same 6px foot.

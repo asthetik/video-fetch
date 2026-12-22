@@ -279,8 +279,8 @@ test("macOS collapsed rail holds the traffic lights and centers the rail control
   // and these numbers together if a future macOS changes the button metrics.
   const zoomRight = pos.x + 2 * 24 + 14;
   assert.ok(
-    railWidth >= zoomRight,
-    `the collapsed plate must cover the zoom button (${zoomRight}px)`,
+    railWidth >= zoomRight + 2,
+    `the collapsed plate must clear the zoom button (${zoomRight}px) by at least 2px so the hairline never touches it`,
   );
   assert.match(
     /^html\.is-macos \.titlebar-strip\.collapsed::before \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "",
