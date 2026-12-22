@@ -53,8 +53,8 @@ test("macOS window uses the overlay titlebar and mirrors every shared window fie
   assert.equal(macWin.hiddenTitle, true, "the window title text must not draw over the webview");
   assert.deepEqual(
     macWin.trafficLightPosition,
-    { x: 16, y: 18 },
-    "harness's macOS traffic-light position (centred in the 32px strip)",
+    { x: 10, y: 18 },
+    "the macOS traffic-light position: a 10px left inset centers the 60px trio (14px buttons at a 23px pitch) in the 80px collapsed rail and centers it in the 32px strip",
   );
   assert.equal(macWin.label, baseWin.label, "the capability matches the main label");
   const macOnly = ["titleBarStyle", "hiddenTitle", "trafficLightPosition"];
@@ -272,12 +272,19 @@ test("macOS collapsed rail holds the traffic lights and centers the rail control
   const railWidth = Number(/--sidebar-rail-w:\s*(\d+)px;/.exec(macApp)?.[1]);
   assert.equal(railWidth, 80, "the macOS rail override sets the collapsed width");
   const pos = mac.app.windows[0].trafficLightPosition as { x: number; y: number };
-  // tao keeps the buttons' native pitch: macOS 26+ spaces them about 24px
-  // apart with 14px buttons, so the zoom button reaches x + 2*24 + 14 = 78px
-  // (measured ~77px right edge in macOS 27 screenshots); older macOS (20px
-  // pitch, 12px buttons) reaches 68px. Re-measure and update the rail width
-  // and these numbers together if a future macOS changes the button metrics.
-  const zoomRight = pos.x + 2 * 24 + 14;
+  // tao keeps the buttons' native geometry: on macOS 27 screenshots the three
+  // 14px buttons sit at a 23px center pitch, so the trio spans 2*23 + 14 = 60px
+  // and the zoom button reaches x + 2*23 + 14. Older macOS (20px pitch, 12px
+  // buttons) spans 52px. Re-measure and update the rail width, the inset, and
+  // these numbers together if a future macOS changes the button metrics.
+  const buttonPitch = 23;
+  const buttonSize = 14;
+  const zoomRight = pos.x + 2 * buttonPitch + buttonSize;
+  assert.equal(
+    pos.x,
+    railWidth - zoomRight,
+    "the traffic-light trio sits centered in the collapsed rail with equal left and right insets",
+  );
   assert.ok(
     railWidth >= zoomRight + 2,
     `the collapsed plate must clear the zoom button (${zoomRight}px) by at least 2px so the hairline never touches it`,

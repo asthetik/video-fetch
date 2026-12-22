@@ -145,10 +145,11 @@ html[data-theme="dark"] .sidebar {
    sidebar plate in both states; it keeps that width in fullscreen so entering
    or leaving fullscreen never shifts the collapsed sidebar. */
 html.is-macos .app {
-  /* The overlay strip holds the native traffic lights at (16, 18); on current
-     macOS the trio reaches ~77px, so the 56px rail would leave the zoom button
-     over the main column. Widen only the macOS rail so all three lights stay
-     on the sidebar plate in both states. */
+  /* The overlay strip holds the native traffic lights at (10, 18): on
+     current macOS the 60px trio (14px buttons at a 23px pitch) sits centered
+     in the 80px rail with 10px insets on both sides. The 56px rail would
+     leave the zoom button over the main column, so only the macOS rail is
+     widened and all three lights stay on the sidebar plate in both states. */
   --sidebar-rail-w: 80px;
   padding-top: 32px;
   box-sizing: border-box;
@@ -385,8 +386,9 @@ html.is-macos.is-fullscreen .app > .main {
 }
 
 /* Collapsed sidebar: icon rail, 56px on Windows/Linux and 80px on macOS so
-   the overlay strip's native traffic lights (reaching ~77px) stay on the
-   sidebar plate. Controls keep the 36×36 column centered (10px side padding
+   the overlay strip's native traffic lights (60px trio inset 10px either
+   side) stay on the sidebar plate. Controls keep the 36×36 column centered
+   (10px side padding
    fits 56px exactly; the wider macOS rail centers the same column).
    Vertical anchors mirror the expanded layout: the rail toggle shares the
    sidebar toggle's centre (y 28), New download shares its centre (y 72), the
