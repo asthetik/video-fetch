@@ -15,6 +15,7 @@ from gen_latest_json import (
     MissingSignature,
     SignatureKeyMismatch,
     SignedVersionMismatch,
+    _note_blocks,
     build_manifest,
     extract_notes,
     main,
@@ -325,7 +326,7 @@ class TestExtractNotes(unittest.TestCase):
         )
 
     def test_empty_markers_cannot_interrupt_paragraphs(self) -> None:
-        for marker in ["*", "-", "+", "1.", "2)"]:
+        for marker in ["*", "+", "1.", "2)"]:
             with self.subTest(marker=marker):
                 self.assertEqual(
                     self._notes(f"说明 `a\n{marker}\n  b` c\n"),
@@ -396,6 +397,167 @@ class TestExtractNotes(unittest.TestCase):
                     self._notes(f"说明 `a\n{second}\n"),
                     expected,
                 )
+
+
+    def test_setext_heading_underlines_close_the_paragraph(self) -> None:
+        self.assertEqual(
+            self._notes("说明 `a\n-\n  b` c\n"),
+            "说明 `a\nb` c",
+        )
+        self.assertEqual(
+            self._notes("说明 `a\n===\n说明 `b\n"),
+            "说明 `a\n说明 `b",
+        )
+        self.assertEqual(
+            self._notes("- `a\n  -\n  b` c\n"),
+            "- `a\nb` c",
+        )
+
+    def test_trailing_whitespace_empty_markers_cannot_interrupt_paragraphs(self) -> None:
+        for marker in ["1. ", "1.\t", "1.  ", "*\t"]:
+            with self.subTest(marker=marker):
+                self.assertEqual(
+                    self._notes(f"说明 `a\n{marker}\n  b` c\n"),
+                    f"说明 a {marker.strip()} b c",
+                )
+
+    def test_positive_paragraph_interruptions_split_blocks(self) -> None:
+        self.assertEqual(self._notes("说明 `a\n* b` c\n"), "说明 `a\n* b` c")
+        self.assertEqual(self._notes("说明 `a\n1. b` c\n"), "说明 `a\n1. b` c")
+        self.assertEqual(self._notes("说明 `a\n1) b` c\n"), "说明 `a\n1) b` c")
+        self.assertEqual(
+            self._notes("- 说明 `foo\n  1. bar` 继续。\n"),
+            "- 说明 `foo\n1. bar` 继续。",
+        )
+
+    def test_lazy_continuations_stay_in_the_open_paragraph(self) -> None:
+        self.assertEqual(
+            self._notes("  1. 说明 `foo\n    - bar` 继续。\n"),
+            "1. 说明 foo - bar 继续。",
+        )
+        self.assertEqual(
+            self._notes("-    说明 `foo\n    - bar` 继续。\n"),
+            "-    说明 foo - bar 继续。",
+        )
+        self.assertEqual(self._notes("-    `a\n    -\nb` c\n"), "-    a - b c")
+        self.assertEqual(
+            self._notes("  1. 修复 `foo\n    1. 新增 `bar`\n"),
+            "1. 修复 foo 1. 新增 bar`",
+        )
+
+    def test_blank_lines_keep_outer_list_container_indent(self) -> None:
+        self.assertEqual(
+            self._notes("- 外层\n\n    - 子项 `foo\n    - 子项 `bar`\n"),
+            "- 外层\n- 子项 `foo\n- 子项 bar",
+        )
+        self.assertEqual(
+            self._notes("- 外层\n  ### Added\n    - 子项 `foo\n    - 子项 `bar`\n"),
+            "- 外层\n- 子项 `foo\n- 子项 bar",
+        )
+
+    def test_indented_code_and_list_items_without_paragraphs_split(self) -> None:
+        self.assertEqual(
+            self._notes("    code `foo\n2. 列表 `bar`\n"),
+            "code `foo\n2. 列表 bar",
+        )
+        self.assertEqual(
+            self._notes("-\n  2. 子项 `foo\n  3. 子项 `bar`\n"),
+            "-\n2. 子项 `foo\n3. 子项 bar",
+        )
+        self.assertEqual(
+            self._notes("-" + " " * 5 + "code `foo\n  2. 子项 `bar`\n"),
+            "-     code `foo\n2. 子项 bar",
+        )
+
+    def test_indented_code_lines_are_not_inline_parsed(self) -> None:
+        self.assertEqual(
+            self._notes("-" + " " * 5 + "`a\n" + " " * 6 + "+  b` c\n"),
+            "-     `a\n+  b` c",
+        )
+
+    def test_wide_marker_spacing_and_tabs_make_item_code_or_paragraph(self) -> None:
+        self.assertEqual(
+            self._notes("-" + " " * 5 + "`a\n  b` c\n"),
+            "-     `a\nb` c",
+        )
+        self.assertEqual(
+            self._notes("- \t说明 `foo\n   bar` 继续。\n"),
+            "- \t说明 foo bar 继续。",
+        )
+        self.assertEqual(
+            self._notes("1.\n  text `a\n    - child` b\n"),
+            "1.\ntext a - child b",
+        )
+
+    def test_content_indent_boundaries_and_tab_stops(self) -> None:
+        self.assertEqual(
+            self._notes("- 说明 `foo\n     * bar`\n"),
+            "- 说明 `foo\n* bar`",
+        )
+        self.assertEqual(
+            self._notes("- 说明 `foo\n      * bar`\n"),
+            "- 说明 foo * bar",
+        )
+        self.assertEqual(
+            self._notes("-  说明 `foo\n  2. bar`\n"),
+            "-  说明 `foo\n2. bar`",
+        )
+        self.assertEqual(
+            self._notes("- \t说明 `foo\n   2. bar`\n"),
+            "- \t说明 `foo\n2. bar`",
+        )
+        self.assertEqual(
+            self._notes("1.\n  2. `a\n  3. b` c\n"),
+            "1.\n2. `a\n3. b` c",
+        )
+        self.assertEqual(
+            self._notes("- a\n  \t- b `x\n  \t- c` y\n"),
+            "- a\n- b `x\n- c` y",
+        )
+
+    def test_indented_code_blocks_merge_lines_at_block_level(self) -> None:
+        self.assertEqual(
+            self._notes("    * 说明 `a\n    * 说明 `b\n"),
+            "* 说明 `a\n* 说明 `b",
+        )
+        self.assertEqual(
+            self._notes("\t- 说明 `a\n\t- 说明 `b\n"),
+            "- 说明 `a\n- 说明 `b",
+        )
+        self.assertEqual(
+            _note_blocks("    * 说明 `a\n    * 说明 `b\n"),
+            [(True, ["* 说明 `a", "* 说明 `b"])],
+        )
+        self.assertEqual(
+            _note_blocks("\t- 说明 `a\n\t- 说明 `b\n"),
+            [(True, ["- 说明 `a", "- 说明 `b"])],
+        )
+
+    def test_fenced_code_blocks_form_blocks_and_require_closing_indent(self) -> None:
+        self.assertEqual(
+            _note_blocks("```\n    ```\nx\n```\n"),
+            [(True, ["```", "```", "x", "```"])],
+        )
+        self.assertEqual(
+            _note_blocks("- ```\n  code\n  ```\n"),
+            [(True, ["- ```", "code", "```"])],
+        )
+        self.assertEqual(
+            _note_blocks("- ```\ncode\n```\n"),
+            [(True, ["- ```"]), (False, ["code"]), (True, ["```"])],
+        )
+
+    def test_leading_zero_ordered_marker_has_start_number_one(self) -> None:
+        # CommonMark: a start number may begin with zeros, so 01. counts as 1
+        # and can interrupt a paragraph.
+        self.assertEqual(
+            self._notes("说明 `a\n01. b` c\n"),
+            "说明 `a\n01. b` c",
+        )
+        self.assertEqual(
+            self._notes("- a `foo\n  01. b` c\n"),
+            "- a `foo\n01. b` c",
+        )
 
 
 class TestBuildManifest(unittest.TestCase):

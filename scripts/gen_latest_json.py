@@ -164,18 +164,14 @@ _LINE_ENDING = re.compile(r"\r\n|\r|\n")
 class _ListMarker(NamedTuple):
     indent: int
     ordered: bool
-    start: int | None
+    starts_at_one: bool
     empty: bool
     content_indent: int
+    code_indented: bool
+    content_start: int
 
 
-class _BlockRole(NamedTuple):
-    paragraph: bool
-    marker_indent: int
-    content_indent: int
-
-
-_PARAGRAPH_ROLE = _BlockRole(True, 0, 0)
+_ATX_HEADING = re.compile(r"#{1,6}(?:[ \t]|$)")
 
 
 def _leading_indent(raw: str) -> tuple[int, int]:
@@ -202,7 +198,7 @@ def _parse_list_marker(raw: str) -> _ListMarker | None:
         return None
     if rest[0] in "-*+":
         ordered = False
-        start = None
+        starts_at_one = False
         marker_len = 1
     elif "0" <= rest[0] <= "9":
         digits = 0
@@ -211,7 +207,7 @@ def _parse_list_marker(raw: str) -> _ListMarker | None:
         if digits > 9 or rest[digits : digits + 1] not in (".", ")"):
             return None
         ordered = True
-        start = int(rest[:digits])
+        starts_at_one = int(rest[:digits]) == 1
         marker_len = digits + 1
     else:
         return None
@@ -220,38 +216,49 @@ def _parse_list_marker(raw: str) -> _ListMarker | None:
         return None
     empty = not after.strip(" \t")
     marker_end = indent + marker_len
+    whitespace = 0
     if empty:
         content_indent = marker_end + 1
+        code_indented = False
     else:
         column = marker_end
         for ch in after:
             if ch == " ":
                 column += 1
+                whitespace += 1
             elif ch == "\t":
                 column += 4 - column % 4
+                whitespace += 1
             else:
                 break
         spacing = column - marker_end
-        content_indent = marker_end + (spacing if spacing <= 4 else 1)
-    return _ListMarker(indent, ordered, start, empty, content_indent)
+        code_indented = spacing > 4
+        content_indent = marker_end + (1 if code_indented else spacing)
+    content_start = marker_at + marker_len + whitespace
+    return _ListMarker(
+        indent,
+        ordered,
+        starts_at_one,
+        empty,
+        content_indent,
+        code_indented,
+        content_start,
+    )
 
 
-def _starts_new_block(role: _BlockRole | None, marker: _ListMarker) -> bool:
-    # Paragraph interruption: a list can interrupt a paragraph only with a
-    # non-empty item, and ordered lists must start at 1. List items may be
-    # indented at most 3 spaces relative to their container; deeper-indented
-    # markers are code/continuation. An already-open list accepts empty
-    # sibling items.
-    interrupt = not marker.empty and (not marker.ordered or marker.start == 1)
-    if role is None:
-        return marker.indent <= 3
-    if role.paragraph:
-        return marker.indent <= 3 and interrupt
-    if marker.indent < role.content_indent:
-        return True
-    if marker.indent < role.content_indent + 4:
-        return interrupt
-    return False
+def _fence_opening(line: str) -> tuple[str, int] | None:
+    if not line or line[0] not in "`~":
+        return None
+    char = line[0]
+    run = len(line) - len(line.lstrip(char))
+    if run < 3 or (char == "`" and "`" in line[run:]):
+        return None
+    return char, run
+
+
+def _is_fence_close(line: str, char: str, min_run: int) -> bool:
+    run = len(line) - len(line.lstrip(char))
+    return run >= min_run and line[run:].strip(" \t") == ""
 
 
 def strip_inline_code(text: str) -> str:
@@ -316,16 +323,173 @@ def strip_inline_code(text: str) -> str:
     return "".join(out)
 
 
+def _note_blocks(rest: str) -> list[tuple[bool, list[str]]]:
+    blocks: list[tuple[bool, list[str]]] = []
+    current: list[str] = []
+    containers: list[int] = []
+    leaf: str | None = None
+    code_base = 0
+    fence: tuple[str, int, int] | None = None
+
+    def flush() -> None:
+        nonlocal current, leaf, code_base, fence
+        if current:
+            blocks.append((leaf in ("code", "fence"), current))
+            current = []
+        leaf = None
+        code_base = 0
+        fence = None
+
+    def open_list_item(marker: _ListMarker, text: str, raw: str) -> None:
+        nonlocal leaf, code_base, fence
+        containers.append(marker.content_indent)
+        current.append(text)
+        if marker.empty:
+            leaf = "empty"
+        elif marker.code_indented:
+            leaf = "code"
+            code_base = marker.content_indent
+        else:
+            fence_open = _fence_opening(raw[marker.content_start :])
+            if fence_open is not None:
+                fence = (fence_open[0], fence_open[1], marker.content_indent)
+                leaf = "fence"
+            else:
+                leaf = "paragraph"
+
+    for raw in rest.splitlines():
+        line = raw.strip()
+        indent, _ = _leading_indent(raw)
+
+        if leaf == "fence" and fence is not None:
+            if not line:
+                continue
+            fence_char, fence_run, fence_base = fence
+            fence_matched = 0
+            for content_indent in containers:
+                if indent >= content_indent:
+                    fence_matched += 1
+                else:
+                    break
+            if fence_matched < len(containers):
+                flush()
+                del containers[fence_matched:]
+            else:
+                current.append(line)
+                if indent - fence_base <= 3 and _is_fence_close(
+                    line, fence_char, fence_run
+                ):
+                    flush()
+                continue
+
+        if not line:
+            # Indented code keeps its block across blank lines; every other
+            # leaf closes at a blank line while list containers stay open.
+            if leaf != "code":
+                flush()
+            continue
+
+        matched = 0
+        for content_indent in containers:
+            if indent >= content_indent:
+                matched += 1
+            else:
+                break
+        popped = len(containers) - matched
+        base = containers[matched - 1] if matched else 0
+        rel = indent - base
+        marker = _parse_list_marker(raw)
+        heading = rel <= 3 and bool(_ATX_HEADING.match(line))
+        fence_open = rel <= 3 and _fence_opening(line)
+        setext_underline = (
+            rel <= 3
+            and bool(line)
+            and (line == "-" * len(line) or line == "=" * len(line))
+        )
+
+        if leaf == "code":
+            if indent >= code_base + 4:
+                current.append(line)
+                continue
+            flush()
+
+        if leaf == "paragraph":
+            if heading or fence_open or setext_underline:
+                flush()
+                del containers[matched:]
+                if heading:
+                    if not line.startswith("### "):
+                        blocks.append((False, [line]))
+                elif fence_open:
+                    current.append(line)
+                    fence = (fence_open[0], fence_open[1], base)
+                    leaf = "fence"
+                # A setext underline is formatting, not note text.
+                continue
+            if (
+                marker is not None
+                and rel <= 3
+                and (
+                    popped > 0
+                    or (
+                        not marker.empty
+                        and (not marker.ordered or marker.starts_at_one)
+                    )
+                )
+            ):
+                flush()
+                del containers[matched:]
+                open_list_item(marker, line, raw)
+                continue
+            # Paragraph continuation, including lazy lines that no longer
+            # match an open item container.
+            current.append(line)
+            continue
+
+        # No open paragraph: close unmatched containers, then start the
+        # appropriate block at this container level.
+        if popped:
+            del containers[matched:]
+        if heading:
+            flush()
+            if not line.startswith("### "):
+                blocks.append((False, [line]))
+            continue
+        if fence_open:
+            flush()
+            current.append(line)
+            fence = (fence_open[0], fence_open[1], base)
+            leaf = "fence"
+            continue
+        if marker is not None and rel <= 3:
+            flush()
+            open_list_item(marker, line, raw)
+            continue
+        if rel >= 4:
+            flush()
+            current.append(line)
+            leaf = "code"
+            code_base = base
+            continue
+        if leaf == "empty":
+            current.append(line)
+            leaf = "paragraph"
+        else:
+            current.append(line)
+            leaf = "paragraph"
+    flush()
+    return blocks
+
+
 def extract_notes(version: str, changelog: str) -> str:
     """Pull the plain-text release notes for `version` out of CHANGELOG.md.
 
-    Section markers and `###` grouping lines are dropped. Each list item or
-    paragraph is flattened independently so inline code spans only continue
-    within the same block: list markers follow CommonMark's ASCII marker,
-    indentation and paragraph-interruption rules (a paragraph only yields to
-    a non-empty item, ordered lists only when starting at 1; items keep their
-    own continuation lines). Blank lines collapse and the manifest carries
-    just the text lines; notes render as plain text in the About page.
+    Section markers and `###` grouping lines are dropped. Lines are grouped
+    into CommonMark leaf blocks (paragraphs, list items and indented/fenced
+    code) using the container indentation stack, ASCII list-marker syntax,
+    paragraph-interruption and lazy-continuation rules, so inline code spans
+    only continue inside one block. Blank lines collapse and the manifest
+    carries just the text lines; notes render as plain text in the About page.
     """
     ver = normalize_version(version)
     heading = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n", changelog, re.M)
@@ -335,29 +499,12 @@ def extract_notes(version: str, changelog: str) -> str:
     next_heading = re.search(r"^## \[", rest, re.M)
     if next_heading:
         rest = rest[:next_heading.start()]
-    blocks: list[list[str]] = []
-    current: list[str] = []
-    role: _BlockRole | None = None
-    for raw in rest.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("### "):
-            if current:
-                blocks.append(current)
-                current = []
-            role = None
-            continue
-        marker = _parse_list_marker(raw)
-        if marker is not None and _starts_new_block(role, marker):
-            if current:
-                blocks.append(current)
-                current = []
-            role = _BlockRole(False, marker.indent, marker.content_indent)
-        elif not current:
-            role = _PARAGRAPH_ROLE
-        current.append(line)
-    if current:
-        blocks.append(current)
-    return "\n".join(strip_inline_code("\n".join(block)) for block in blocks)
+    blocks = _note_blocks(rest)
+    rendered = []
+    for is_code, lines in blocks:
+        joined = "\n".join(lines)
+        rendered.append(joined if is_code else strip_inline_code(joined))
+    return "\n".join(rendered)
 
 
 def build_manifest(
