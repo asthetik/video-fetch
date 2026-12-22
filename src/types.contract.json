@@ -69,6 +69,7 @@
     "auto_update_enabled": false
   },
   "UpdateStatus": {
+    "revision": 7,
     "phase": "available",
     "errorKind": null,
     "currentVersion": "0.4.10",
@@ -79,6 +80,21 @@
     "supported": true,
     "activeJobs": 1
   },
+  "UpdatePhase": [
+    "idle",
+    "checking",
+    "up_to_date",
+    "available",
+    "downloading",
+    "ready",
+    "error",
+    "installing"
+  ],
+  "UpdateErrorKind": ["check", "download", "install"],
+  "InstallOutcome": [
+    { "kind": "started" },
+    { "kind": "blocked", "activeJobs": 3 }
+  ],
   "DownloadConflict": {
     "downloading": true,
     "exists": false,

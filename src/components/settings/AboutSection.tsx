@@ -112,7 +112,10 @@ export function AboutSection({
   const status = update.status;
   const copy = describeUpdate(status);
   const settings = draft.state.status === "ready" ? draft.state.data : null;
-  const autoUpdateOn = settings?.auto_update_enabled ?? false;
+  // An unsupported install cannot run auto-update: show the switch off so it
+  // never reads "on but disabled" when shared settings come from another format.
+  const autoUpdateOn =
+    (settings?.auto_update_enabled ?? false) && status?.supported === true;
   const version = status?.availableVersion ?? null;
 
   const runAction = useCallback(
@@ -243,7 +246,7 @@ export function AboutSection({
             {copy.hint ? <p className="settings-hint warn">{copy.hint}</p> : null}
             {status && !status.supported ? (
               <p className="settings-hint">
-                当前安装方式不支持应用内自动更新，请前往 GitHub Releases 下载新版本。
+                当前安装方式不支持应用内自动更新，请前往 GitHub Releases 下载新版本，或使用系统包管理器更新。
               </p>
             ) : null}
             {status && version && showUpdateNotes(status) ? (

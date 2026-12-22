@@ -42,12 +42,38 @@ test("the update hook subscribes once through the listener bag and drops stale r
   assert.match(hook, /\.then\(\(unlisten\) => bag\.track\(unlisten\)\)/);
   assert.match(hook, /bag\.dispose\(\)/);
   assert.match(hook, /void refresh\(\)/, "mount fetches the initial snapshot");
-  // Ticket guard: a late IPC response may not overwrite a newer event.
-  assert.match(hook, /const ticket = \+\+ticketRef\.current/);
-  assert.match(hook, /if \(ticket === ticketRef\.current\) \{\s*setStatus\(next\);/);
-  assert.match(hook, /ticketRef\.current \+= 1;\s*setStatus\(event\.payload\)/);
+  // Revision guard: an older snapshot may not overwrite a newer one.
+  assert.match(hook, /const lastRevisionRef = useRef\(-1\);/);
+  assert.match(
+    hook,
+    /const applyStatus = useCallback\(\(next: UpdateStatus\) => \{\s*if \(next\.revision < lastRevisionRef\.current\) \{\s*return;\s*\}\s*lastRevisionRef\.current = next\.revision;\s*setStatus\(next\);/,
+  );
   assert.match(hook, /toast\.error\("检查更新失败", \{ description: toErrorMessage\(err\) \}\)/);
   assert.match(hook, /toast\.error\("下载更新失败", \{ description: toErrorMessage\(err\) \}\)/);
+  // Every path that applies a snapshot goes through applyStatus: refresh,
+  // the event listener, and command responses (runAndApply).
+  const refreshStart = hook.indexOf("const refresh = useCallback");
+  const effectStart = hook.indexOf("useEffect(() => {");
+  const runStart = hook.indexOf("const runAndApply = useCallback");
+  const checkStart = hook.indexOf("const check = useCallback");
+  assert.ok(
+    refreshStart > 0 &&
+      effectStart > refreshStart &&
+      runStart > effectStart &&
+      checkStart > runStart,
+  );
+  assert.match(hook.slice(refreshStart, effectStart), /applyStatus\(next\);/);
+  assert.match(
+    hook.slice(effectStart, runStart),
+    /if \(cancelled\) return;\s*applyStatus\(event\.payload\);/,
+  );
+  assert.match(
+    hook.slice(runStart, checkStart),
+    /const next = await call\(\);\s*applyStatus\(next\);/,
+    "command responses must apply through the revision guard",
+  );
+  // Event guard and unmount cleanup are pinned as well.
+  assert.match(hook, /return \(\) => \{\s*cancelled = true;\s*bag\.dispose\(\);\s*\};/);
 });
 
 test("About wires each update action to the controller and gates the switch on support", () => {
@@ -73,6 +99,11 @@ test("About wires each update action to the controller and gates the switch on s
     /draft\.patch\(\{ auto_update_enabled: !settings\.auto_update_enabled \}\)/,
   );
   assert.match(about, /disabled=\{!settings \|\| !status\?\.supported\}/);
+  assert.match(
+    about,
+    /const autoUpdateOn =\s*\(settings\?\.auto_update_enabled \?\? false\) && status\?\.supported === true;/,
+    "an unsupported install must never render the switch as on",
+  );
   assert.match(about, /showUpdateNotes\(status\)/);
   assert.match(about, /className="settings-hint warn">\{copy\.hint\}/);
 });
@@ -87,7 +118,7 @@ test("SettingsModal passes the draft and update controller into About", () => {
 
 test("App gates install on the backend outcome and confirms blocked restarts", () => {
   assert.match(app, /const outcome = await installUpdate\(false\);/);
-  assert.match(app, /if \(outcome\.kind === "blocked"\) \{\s*setBlockedInstallJobs\(outcome\.activeJobs\);/);
+  assert.match(app, /setBlockedInstallJobs\(outcome\.activeJobs\);/);
   assert.match(app, /await installUpdate\(true\)/);
   assert.match(app, /<ConfirmDialog[\s\S]{0,600}?title="重启并安装更新？"/);
   assert.match(app, /message=\{restartConfirmMessage\(/);
@@ -113,12 +144,27 @@ test("App gates install on the backend outcome and confirms blocked restarts", (
   assert.match(app, /<UpdatePrompt[\s\S]{0,200}?dismissedVersion=\{dismissedVersion\}/);
   assert.match(app, /<UpdateInstallingOverlay visible=\{installing\} \/>/);
   assert.match(app, /updateBadge=\{sidebarBadge\(updateStatus\)\}/);
-  // Installing owns focus: modal closes, app goes inert, alert dialog mounts.
+  // Installing owns focus: modal closes via closeSettings (bumping the
+  // settings mirror version), app goes inert, alert dialog mounts.
   assert.match(
     app,
-    /if \(!installing\) \{\s*return;\s*\}\s*setSettingsModal\(\(prev\) => \(prev\.open \? \{ \.\.\.prev, open: false \} : prev\)\);/,
+    /if \(installing && settingsModal\.open\) \{\s*closeSettings\(\);/,
   );
   assert.match(app, /inert=\{settingsModal\.open \|\| installing\}/);
+  // The restart confirmation is single-flight, ready-scoped and self-clearing.
+  assert.match(app, /if \(installRequestRef\.current\) \{\s*return;/);
+  assert.match(
+    app,
+    /outcome\.kind === "blocked" &&\s*updateStatusRef\.current\?\.phase === "ready"/,
+  );
+  assert.match(
+    app,
+    /if \(updateStatus\?\.phase !== "ready" && blockedInstallJobs !== null\) \{\s*setBlockedInstallJobs\(null\);/,
+  );
+  assert.match(
+    app,
+    /open=\{blockedInstallJobs !== null && updateStatus\?\.phase === "ready"\}/,
+  );
   // Install failures are never silent when the About page is closed.
   assert.match(
     app,
@@ -127,6 +173,10 @@ test("App gates install on the backend outcome and confirms blocked restarts", (
   assert.match(app, /if \(installFailed\) \{\s*toast\.error\("安装更新失败"/);
   // Toasts lift above the prompt card while it is visible.
   assert.match(app, /offset=\{promptShown \? \{ bottom: 152 \} : undefined\}/);
+  // Toasts drop below the installing overlay while it is up, and the prompt
+  // card leaves the accessibility tree while the settings modal is open.
+  assert.match(app, /style=\{installing \? \{ zIndex: 1000 \} : undefined\}/);
+  assert.match(app, /suppressed=\{settingsModal\.open\}/);
 });
 
 test("Sidebar renders the badge only on the 关于 row and keeps the row the single control", () => {
@@ -148,11 +198,18 @@ test("prompt card and installing overlay render their pinned copy and actions", 
   assert.match(prompt, /onClick=\{\(\) => onLater\(version\)\}/);
   assert.match(prompt, /onClick=\{onInstall\}/);
   assert.match(prompt, /promptJobsWarning\(status\.activeJobs\)/);
+  assert.match(prompt, /inert=\{suppressed \|\| undefined\}/);
+  assert.match(prompt, /aria-hidden=\{suppressed \|\| undefined\}/);
   assert.match(overlay, /正在重启并安装更新…/);
   assert.match(overlay, /应用即将关闭，完成后会自动重新打开。/);
   assert.match(overlay, /role="alertdialog"/);
   assert.match(overlay, /aria-modal="true"/);
   assert.match(overlay, /cardRef\.current\?\.focus\(\)/);
+  // On failure the overlay unmounts and hands focus to the opener or 关于.
+  assert.match(overlay, /previous\.isConnected/);
+  assert.match(overlay, /querySelector<HTMLElement>\('\[data-nav="about"\]'\)/);
+  // No tabbable controls exist in the overlay: Tab must stay on the dialog.
+  assert.match(overlay, /onKeyDown=\{\(event\) => \{[\s\S]{0,180}?event\.key === "Tab"[\s\S]{0,120}?event\.preventDefault\(\);[\s\S]{0,80}?event\.currentTarget\.focus\(\);/);
 });
 
 test("badge and overlay CSS keep their anchors, materials and stacking order", () => {

@@ -123,14 +123,14 @@ Get-FileHash .\Video-Fetch-v0.4.3-Windows-x64.msi -Algorithm SHA256
 
 ### 技术栈
 
-- 桌面框架 Tauri 2：后端 Rust（edition 2024，最低 1.90），前端 React 19 + TypeScript + Vite
+- 桌面框架 Tauri 2：后端 Rust（edition 2024，最低 1.92），前端 React 19 + TypeScript + Vite
 - 下载内核 yt-dlp + ffmpeg，以及供 yt-dlp 解析 YouTube 使用的 Deno JavaScript 运行时，作为 sidecar 子进程随安装包分发（sidecar：随应用打包的外部程序）
 - 本地存储 SQLite（下载历史与队列）与日志文件
 
 ### 本地环境
 
 - Node.js 24
-- Rust 1.90 或更新
+- Rust 1.92 或更新
 - Python 3.14（版本钉在 `.python-version`，用于拉取 sidecar）
 - Linux 还需要 Tauri 的系统依赖（Ubuntu / Debian）：libwebkit2gtk-4.1-dev、libappindicator3-dev、librsvg2-dev、patchelf、xdg-utils
 
@@ -149,11 +149,14 @@ npm run tauri dev
 | 命令 | 作用 |
 |------|------|
 | `npm run tauri dev` | 启动桌面应用（开发模式） |
+| `npm run tauri -- build --no-sign` | 本地打包安装包（跳过更新包签名） |
 | `npm run build` | 类型检查并构建前端 |
 | `npm run test` | 前端单元测试 |
 | `cargo test --manifest-path src-tauri/Cargo.toml` | 后端测试 |
 | `cargo fmt --manifest-path src-tauri/Cargo.toml --all` | 格式化后端代码 |
 | `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` | 后端静态检查 |
+
+本地打包需加 `--no-sign`：发版启用更新产物签名后，直接 `tauri build` 会要求提供 `TAURI_SIGNING_PRIVATE_KEY`（及密码）来签出更新包；发版由 CI 注入仓库 secrets 完成签名。
 
 ### 集成 / 压力测试（需要先拉 sidecar）
 

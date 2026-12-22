@@ -40,11 +40,22 @@ const ALLOWED_TS_EXTRAS: Record<string, Set<string>> = new Map([
 const STRING_ENUMS: Record<string, string[]> = {
   JobStatus: ["pending", "running", "done", "failed", "paused"],
   AuthStatus: ["logged_out", "logged_in", "possibly_expired"],
+  UpdatePhase: [
+    "idle",
+    "checking",
+    "up_to_date",
+    "available",
+    "downloading",
+    "ready",
+    "error",
+    "installing",
+  ],
+  UpdateErrorKind: ["check", "download", "install"],
 };
 
 for (const [struct, sample] of Object.entries(FIXTURE)) {
-  if (struct === "UrlKind") {
-    continue; // tagged union, checked separately below
+  if (struct === "UrlKind" || struct === "InstallOutcome") {
+    continue; // tagged unions, checked separately below
   }
   if (struct in STRING_ENUMS) {
     test(`types.ts ${struct} mirrors the string enum value set`, () => {
@@ -103,4 +114,17 @@ test("UrlKind variants mirror the tagged enum one-for-one", () => {
     (v) => v.kind,
   );
   assert.deepEqual(kinds, fixtureKinds);
+});
+
+test("InstallOutcome mirrors the tagged fixture", () => {
+  const fixture = FIXTURE["InstallOutcome"] as Record<string, unknown>[];
+  assert.deepEqual(
+    fixture.map((entry) => entry.kind),
+    ["started", "blocked"],
+    "only the two tagged outcomes exist",
+  );
+  assert.deepEqual(Object.keys(fixture[0]), ["kind"]);
+  assert.deepEqual(Object.keys(fixture[1]), ["kind", "activeJobs"]);
+  assert.match(TYPES, /\{ kind: "started" \}/);
+  assert.match(TYPES, /\{ kind: "blocked"; activeJobs: number \}/);
 });

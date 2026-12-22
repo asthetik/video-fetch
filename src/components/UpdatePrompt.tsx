@@ -5,6 +5,8 @@ import type { UpdateStatus } from "../types";
 interface UpdatePromptProps {
   status: UpdateStatus | null;
   dismissedVersion: string | null;
+  /** A modal owns the interaction layer (its mask already covers the card). */
+  suppressed?: boolean;
   onLater: (version: string) => void;
   onInstall: () => void;
 }
@@ -16,6 +18,7 @@ interface UpdatePromptProps {
 export function UpdatePrompt({
   status,
   dismissedVersion,
+  suppressed = false,
   onLater,
   onInstall,
 }: UpdatePromptProps) {
@@ -25,7 +28,13 @@ export function UpdatePrompt({
   const version = status.availableVersion ?? "";
   const jobsWarning = promptJobsWarning(status.activeJobs);
   return (
-    <div className="update-prompt" role="status" aria-live="polite">
+    <div
+      className="update-prompt"
+      role="status"
+      aria-live="polite"
+      inert={suppressed || undefined}
+      aria-hidden={suppressed || undefined}
+    >
       <div className="up-head">
         <Download
           className="up-icon"

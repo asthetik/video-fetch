@@ -10,12 +10,15 @@ import unittest
 from pathlib import Path
 
 from gen_latest_json import (
+    MissingAsset,
     MissingSignature,
     SignatureKeyMismatch,
+    SignedVersionMismatch,
     build_manifest,
     extract_notes,
     main,
     minisign_key_id,
+    minisign_signed_version,
     platform_assets,
 )
 
@@ -69,13 +72,18 @@ def fake_pubkey(key_id: bytes = KEY_ID) -> str:
     return base64.b64encode(text.encode()).decode()
 
 
-def fake_signature(key_id: bytes = KEY_ID, filename: str = "asset") -> str:
+def fake_signature(
+    key_id: bytes = KEY_ID,
+    filename: str = "asset",
+    version: str | None = VERSION,
+) -> str:
     box = base64.b64encode(b"Ed" + key_id + b"\x02" * 64).decode()
     global_sig = base64.b64encode(b"\x03" * 64).decode()
+    bound = f"\tversion:{version}" if version is not None else ""
     text = (
         "untrusted comment: signature from tauri secret key\n"
         f"{box}\n"
-        f"trusted comment: timestamp:1\tfile:{filename}\tversion:{VERSION}\n"
+        f"trusted comment: timestamp:1\tfile:{filename}{bound}\n"
         f"{global_sig}\n"
     )
     return base64.b64encode(text.encode()).decode()
@@ -85,11 +93,23 @@ PUBKEY = fake_pubkey()
 
 
 def seed_assets(directory: Path, version: str = VERSION, key_id: bytes = KEY_ID) -> None:
-    """Write one dummy signature per required platform asset."""
+    """Write one dummy installer and signature per required platform asset."""
     for _, filename in platform_assets(version):
+        (directory / filename).write_bytes(b"installer")
         (directory / f"{filename}.sig").write_text(
             fake_signature(key_id, filename), encoding="utf-8"
         )
+
+
+def raw_signature(box: bytes, global_sig: bytes = b"\x03" * 64) -> str:
+    """Encode a minisign signature document with an explicit box and global sig."""
+    text = (
+        "untrusted comment: signature from tauri secret key\n"
+        f"{base64.b64encode(box).decode()}\n"
+        "trusted comment: timestamp:1\tfile:asset\tversion:0.4.11\n"
+        f"{base64.b64encode(global_sig).decode()}\n"
+    )
+    return base64.b64encode(text.encode()).decode()
 
 
 class TestMinisignDocuments(unittest.TestCase):
@@ -97,11 +117,28 @@ class TestMinisignDocuments(unittest.TestCase):
         self.assertEqual(minisign_key_id(REAL_PUBKEY), KEY_ID)
         self.assertEqual(minisign_key_id(REAL_SIGNATURE), KEY_ID)
         self.assertEqual(minisign_key_id(PUBKEY), KEY_ID)
+        # The CLI's app-version binding lands in the trusted comment.
+        self.assertEqual(minisign_signed_version(REAL_SIGNATURE), "0.4.11")
+        self.assertIsNone(minisign_signed_version(fake_signature(version=None)))
 
     def test_malformed_documents_raise_value_error(self) -> None:
         for document in ["", "not-base64!!", base64.b64encode(b"only one line").decode()]:
             with self.assertRaises(ValueError):
                 minisign_key_id(document)
+
+    def test_truncated_or_mislabeled_boxes_raise_value_error(self) -> None:
+        self.assertEqual(
+            minisign_key_id(raw_signature(b"Ed" + KEY_ID + b"\x02" * 64)), KEY_ID
+        )
+        self.assertEqual(
+            minisign_key_id(raw_signature(b"ED" + KEY_ID + b"\x02" * 64)), KEY_ID
+        )
+        with self.assertRaises(ValueError):
+            minisign_key_id(raw_signature(b"Ed" + KEY_ID + b"\x02" * 8))
+        with self.assertRaises(ValueError):
+            minisign_key_id(raw_signature(b"XX" + KEY_ID + b"\x02" * 64))
+        with self.assertRaises(ValueError):
+            minisign_key_id(raw_signature(b"Ed" + KEY_ID + b"\x02" * 64, b"\x03" * 32))
 
 
 class TestPlatformAssets(unittest.TestCase):
@@ -220,6 +257,91 @@ class TestBuildManifest(unittest.TestCase):
                 )
             self.assertIn("windows-x86_64-msi", str(raised.exception))
 
+    def test_missing_installer_asset_fails_the_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            assets_dir = Path(tmp)
+            seed_assets(assets_dir)
+            (assets_dir / "Video-Fetch-v0.4.11-Windows-arm64.exe").unlink()
+            with self.assertRaises(MissingAsset) as raised:
+                build_manifest(
+                    VERSION, "", "2026-12-22T00:00:00Z", BASE_URL, assets_dir, PUBKEY
+                )
+            message = str(raised.exception)
+            self.assertIn("windows-aarch64-nsis", message)
+            self.assertIn("Video-Fetch-v0.4.11-Windows-arm64.exe", message)
+
+    def test_truncated_signature_fails_the_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            assets_dir = Path(tmp)
+            seed_assets(assets_dir)
+            truncated = raw_signature(b"Ed" + KEY_ID + b"\x02" * 8)
+            (assets_dir / "Video-Fetch-v0.4.11-macOS.app.tar.gz.sig").write_text(
+                truncated, encoding="utf-8"
+            )
+            with self.assertRaises(SignatureKeyMismatch) as raised:
+                build_manifest(
+                    VERSION, "", "2026-12-22T00:00:00Z", BASE_URL, assets_dir, PUBKEY
+                )
+            message = str(raised.exception)
+            self.assertIn("darwin-aarch64", message)
+            self.assertIn("is 18 bytes", message)
+
+    def test_signature_with_unknown_algorithm_fails_the_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            assets_dir = Path(tmp)
+            seed_assets(assets_dir)
+            mislabeled = raw_signature(b"XX" + KEY_ID + b"\x02" * 64)
+            (assets_dir / "Video-Fetch-v0.4.11-Linux-arm64.AppImage.sig").write_text(
+                mislabeled, encoding="utf-8"
+            )
+            with self.assertRaises(SignatureKeyMismatch) as raised:
+                build_manifest(
+                    VERSION, "", "2026-12-22T00:00:00Z", BASE_URL, assets_dir, PUBKEY
+                )
+            message = str(raised.exception)
+            self.assertIn("linux-aarch64-appimage", message)
+            self.assertIn("unknown algorithm", message)
+
+    def test_truncated_global_signature_fails_the_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            assets_dir = Path(tmp)
+            seed_assets(assets_dir)
+            short_global = raw_signature(b"Ed" + KEY_ID + b"\x02" * 64, b"\x03" * 32)
+            (assets_dir / "Video-Fetch-v0.4.11-Windows-x64.msi.sig").write_text(
+                short_global, encoding="utf-8"
+            )
+            with self.assertRaises(SignatureKeyMismatch) as raised:
+                build_manifest(
+                    VERSION, "", "2026-12-22T00:00:00Z", BASE_URL, assets_dir, PUBKEY
+                )
+            message = str(raised.exception)
+            self.assertIn("windows-x86_64-msi", message)
+            self.assertIn("expected 64", message)
+
+    def test_truncated_pubkey_fails_the_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            assets_dir = Path(tmp)
+            seed_assets(assets_dir)
+            short_pubkey = base64.b64encode(
+                b"Ed" + KEY_ID + b"\x01" * 16
+            ).decode()
+            pubkey_doc = base64.b64encode(
+                (
+                    "untrusted comment: minisign public key: 390734E25BA11E24\n"
+                    f"{short_pubkey}\n"
+                ).encode()
+            ).decode()
+            with self.assertRaises(SignatureKeyMismatch) as raised:
+                build_manifest(
+                    VERSION,
+                    "",
+                    "2026-12-22T00:00:00Z",
+                    BASE_URL,
+                    assets_dir,
+                    pubkey_doc,
+                )
+            self.assertIn("invalid updater pubkey", str(raised.exception))
+
     def test_signature_from_another_key_fails_the_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             assets_dir = Path(tmp)
@@ -240,6 +362,36 @@ class TestBuildManifest(unittest.TestCase):
                 "not-a-minisign-signature", encoding="utf-8"
             )
             with self.assertRaises(SignatureKeyMismatch) as raised:
+                build_manifest(
+                    VERSION, "", "2026-12-22T00:00:00Z", BASE_URL, assets_dir, PUBKEY
+                )
+            self.assertIn("linux-x86_64-appimage", str(raised.exception))
+
+    def test_signature_bound_to_another_version_fails_the_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            assets_dir = Path(tmp)
+            seed_assets(assets_dir)
+            (assets_dir / "Video-Fetch-v0.4.11-Windows-x64.msi.sig").write_text(
+                fake_signature(KEY_ID, "Video-Fetch-v0.4.11-Windows-x64.msi", "0.4.10"),
+                encoding="utf-8",
+            )
+            with self.assertRaises(SignedVersionMismatch) as raised:
+                build_manifest(
+                    VERSION, "", "2026-12-22T00:00:00Z", BASE_URL, assets_dir, PUBKEY
+                )
+            message = str(raised.exception)
+            self.assertIn("windows-x86_64-msi", message)
+            self.assertIn("0.4.10", message)
+
+    def test_signature_without_version_binding_fails_the_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            assets_dir = Path(tmp)
+            seed_assets(assets_dir)
+            (assets_dir / "Video-Fetch-v0.4.11-Linux-x86_64.AppImage.sig").write_text(
+                fake_signature(KEY_ID, "Video-Fetch-v0.4.11-Linux-x86_64.AppImage", None),
+                encoding="utf-8",
+            )
+            with self.assertRaises(SignedVersionMismatch) as raised:
                 build_manifest(
                     VERSION, "", "2026-12-22T00:00:00Z", BASE_URL, assets_dir, PUBKEY
                 )
@@ -315,6 +467,68 @@ class TestCli(unittest.TestCase):
             )
             self.assertEqual(code, 1)
             self.assertFalse((assets_dir / "latest-fail.json").exists())
+
+    def test_cli_fails_when_an_installer_asset_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assets_dir = root / "artifacts"
+            assets_dir.mkdir()
+            seed_assets(assets_dir)
+            (assets_dir / "Video-Fetch-v0.4.11-macOS.app.tar.gz").unlink()
+            changelog = root / "CHANGELOG.md"
+            changelog.write_text(CHANGELOG, encoding="utf-8")
+            conf = self._write_conf(root)
+            out = assets_dir / "latest.json"
+            code = main(
+                [
+                    "--version",
+                    VERSION,
+                    "--assets-dir",
+                    str(assets_dir),
+                    "--base-url",
+                    BASE_URL,
+                    "--changelog",
+                    str(changelog),
+                    "--tauri-conf",
+                    str(conf),
+                    "--out",
+                    str(out),
+                ]
+            )
+            self.assertEqual(code, 1)
+            self.assertFalse(out.exists())
+
+    def test_cli_fails_when_changelog_lacks_the_release_section(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assets_dir = root / "artifacts"
+            assets_dir.mkdir()
+            seed_assets(assets_dir)
+            changelog = root / "CHANGELOG.md"
+            changelog.write_text(
+                "# Changelog\n\n## [0.4.10] - 2026-12-14\n\n- old\n",
+                encoding="utf-8",
+            )
+            conf = self._write_conf(root)
+            out = assets_dir / "latest.json"
+            code = main(
+                [
+                    "--version",
+                    VERSION,
+                    "--assets-dir",
+                    str(assets_dir),
+                    "--base-url",
+                    BASE_URL,
+                    "--changelog",
+                    str(changelog),
+                    "--tauri-conf",
+                    str(conf),
+                    "--out",
+                    str(out),
+                ]
+            )
+            self.assertEqual(code, 1)
+            self.assertFalse(out.exists())
 
     def test_cli_rejects_signatures_from_another_key(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

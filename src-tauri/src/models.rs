@@ -478,6 +478,7 @@ mod wire_contract_tests {
         assert_matches_fixture(
             "UpdateStatus",
             &crate::updater::UpdateStatus {
+                revision: 7,
                 phase: crate::updater::UpdatePhase::Available,
                 error_kind: None,
                 current_version: "0.4.10".into(),
