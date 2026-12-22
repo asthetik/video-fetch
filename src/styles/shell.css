@@ -101,7 +101,9 @@ html[data-theme="dark"] .sidebar {
 @keyframes rail-in {
   from {
     opacity: 0;
-    transform: translateX(46px);
+    /* Starts fully outside the rail: 46px at the 56px rail, 70px at the
+       macOS 80px rail. */
+    transform: translateX(calc(var(--sidebar-rail-w) - 10px));
   }
 }
 
@@ -140,7 +142,8 @@ html[data-theme="dark"] .sidebar {
    hides the traffic lights, so html.is-macos.is-fullscreen removes the top
    offset, hides the strip and drops the main hairline. The macOS collapsed
    rail widens to 80px (--sidebar-rail-w below) so the lights stay inside the
-   sidebar plate in both states. */
+   sidebar plate in both states; it keeps that width in fullscreen so entering
+   or leaving fullscreen never shifts the collapsed sidebar. */
 html.is-macos .app {
   /* The overlay strip holds the native traffic lights at (16, 18); on current
      macOS the trio reaches ~77px, so the 56px rail would leave the zoom button
