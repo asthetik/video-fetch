@@ -158,6 +158,7 @@ def load_pubkey(tauri_conf: Path) -> str:
 
 _ASCII_PUNCTUATION = frozenset(r"""!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~""")
 _LINE_ENDING = re.compile(r"\r\n|\r|\n")
+_LIST_ITEM = re.compile(r"(?:[-*+]|\d+[.)])\s")
 
 
 def strip_inline_code(text: str) -> str:
@@ -248,7 +249,7 @@ def extract_notes(version: str, changelog: str) -> str:
                 blocks.append(current)
                 current = []
             continue
-        if line.startswith("- "):
+        if _LIST_ITEM.match(line):
             if current:
                 blocks.append(current)
             current = [line]

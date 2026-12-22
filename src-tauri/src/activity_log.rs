@@ -275,6 +275,22 @@ where
     }
 }
 
+/// Complete a direct-written log line (timestamp and prefix included) with
+/// the same whole-line sanitization and 2000-character cap as the fmt layer.
+fn direct_log_line(raw: &str) -> String {
+    format!("{}\n", sanitize_log_line(raw))
+}
+
+fn panic_log_line(location: &str, info: &str) -> String {
+    direct_log_line(&format!(
+        "{} ERROR app: panic v{} [{}] {}",
+        chrono::Local::now().to_rfc3339(),
+        env!("CARGO_PKG_VERSION"),
+        location,
+        info
+    ))
+}
+
 /// Best-effort panic record: appended straight to the active file before the
 /// previous hook (default stderr print) runs. Writing directly instead of
 /// through the tracing subscriber works even before the subscriber is
@@ -289,15 +305,9 @@ fn install_panic_hook(logs_dir: &Path) {
         // a user-pasted log; the payload alone rarely identifies the site.
         let location = info
             .location()
-            .map(|l| sanitize_log_line(&l.to_string()))
+            .map(|l| l.to_string())
             .unwrap_or_else(|| "未知位置".into());
-        let line = format!(
-            "{} ERROR app: panic v{} [{}] {}\n",
-            chrono::Local::now().to_rfc3339(),
-            env!("CARGO_PKG_VERSION"),
-            location,
-            sanitize_log_line(&info.to_string())
-        );
+        let line = panic_log_line(&location, &info.to_string());
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&active) {
             let _ = file.write_all(line.as_bytes());
         }
@@ -327,7 +337,7 @@ fn append_restriction_warning(file: &File, path: &Path, error: &std::io::Error) 
         chrono::Local::now().to_rfc3339(),
         path.display()
     );
-    let line = format!("{}\n", sanitize_log_line(&raw));
+    let line = direct_log_line(&raw);
     // Best-effort like the rotation-failure and panic writers: Windows
     // release builds have no console, and eprintln could panic while the
     // Rotator lock is held.
@@ -415,11 +425,10 @@ impl Rotator {
             return;
         }
         self.rotation_failure_notified = true;
-        let line = format!(
-            "{} WARN log: 日志滚动失败，回退追加模式: {}\n",
-            chrono::Local::now().to_rfc3339(),
-            sanitize_log_line(error)
-        );
+        let line = direct_log_line(&format!(
+            "{} WARN log: 日志滚动失败，回退追加模式: {error}",
+            chrono::Local::now().to_rfc3339()
+        ));
         if let Some(file) = self.file.as_mut() {
             let _ = file.write_all(line.as_bytes());
         }
@@ -698,19 +707,51 @@ mod tests {
             .append(true)
             .open(&path)
             .unwrap();
-        let long_path = PathBuf::from(format!("/tmp/{}", "a".repeat(3000)));
-        let long_error = std::io::Error::other("b".repeat(3000));
+        let long_path = PathBuf::from(format!(
+            "/tmp/{}https://example.com/token\n{}",
+            "日".repeat(80),
+            "a".repeat(2500)
+        ));
+        let long_error = std::io::Error::other(format!("line1\nline2 {}", "b".repeat(3000)));
         append_restriction_warning(&file, &long_path, &long_error);
         let content = fs::read_to_string(&path).unwrap();
-        let line = content.lines().next().unwrap();
-        let cap = MAX_LOG_MESSAGE_CHARS + "…（截断）".chars().count();
-        assert!(
-            line.chars().count() <= cap,
-            "warning line exceeded the single-line cap {cap}: {}",
-            line.chars().count()
+        assert_eq!(
+            content.lines().count(),
+            1,
+            "warning must stay one line: {content}"
         );
-        assert!(line.contains(" WARN log: could not restrict"));
+        let line = content.strip_suffix('\n').expect("newline terminated");
+        let cap = MAX_LOG_MESSAGE_CHARS + "…（截断）".chars().count();
+        assert_eq!(line.chars().count(), cap);
+        let (stamp, rest) = line.split_once(" WARN log: ").expect("prefix present");
+        chrono::DateTime::parse_from_rfc3339(stamp).expect("timestamp parses");
+        assert!(rest.starts_with("could not restrict"));
+        assert!(!line.contains("https://"));
+        assert!(line.contains("<url>"));
         assert!(line.ends_with("…（截断）"));
+    }
+
+    #[test]
+    fn direct_panic_line_is_whole_line_capped_and_redacted() {
+        let line = panic_log_line(
+            "src/activity_log.rs:999:9",
+            &format!("panicked at https://x/secret\n{}", "x".repeat(3000)),
+        );
+        assert_eq!(
+            line.matches('\n').count(),
+            1,
+            "only the terminating newline"
+        );
+        let body = line.strip_suffix('\n').unwrap();
+        let cap = MAX_LOG_MESSAGE_CHARS + "…（截断）".chars().count();
+        assert_eq!(body.chars().count(), cap);
+        let (stamp, rest) = body
+            .split_once(" ERROR app: panic v")
+            .expect("prefix present");
+        chrono::DateTime::parse_from_rfc3339(stamp).expect("timestamp parses");
+        assert!(!body.contains("https://"));
+        assert!(rest.contains("<url>"));
+        assert!(body.ends_with("…（截断）"));
     }
 
     #[test]

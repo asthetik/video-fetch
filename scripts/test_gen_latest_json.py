@@ -284,6 +284,19 @@ class TestExtractNotes(unittest.TestCase):
             "- 修复 `settings.json 缺失时报错。\n- 新增 bar 命令。",
         )
 
+    def test_spans_never_pair_across_other_list_markers(self) -> None:
+        for first_marker, second_marker in [("* ", "* "), ("+ ", "+ "), ("1. ", "2. ")]:
+            changelog = (
+                "# Changelog\n\n## [0.4.11]\n\n"
+                f"{first_marker}修复 `settings.json 缺失时报错。\n"
+                f"{second_marker}新增 `bar` 命令。\n"
+            )
+            self.assertEqual(
+                extract_notes("0.4.11", changelog),
+                f"{first_marker}修复 `settings.json 缺失时报错。\n"
+                f"{second_marker}新增 bar 命令。",
+            )
+
 
 class TestBuildManifest(unittest.TestCase):
     def test_builds_all_platforms_from_signatures(self) -> None:
