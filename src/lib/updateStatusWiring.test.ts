@@ -81,7 +81,6 @@ test("About wires each update action to the controller and gates the switch on s
   assert.match(about, /const copy = describeUpdate\(status\)/);
   assert.match(about, /await update\.check\(\)/);
   assert.match(about, /await update\.download\(\)/);
-  assert.match(about, /onRequestInstall\(opener\)/);
   assert.match(
     about,
     /onClick=\{\(event\) => void runAction\("install", event\.currentTarget\)\}/,
@@ -92,11 +91,21 @@ test("About wires each update action to the controller and gates the switch on s
     /onClick=\{\(event\) => void runAction\("retry", event\.currentTarget\)\}/,
     "the retry button must pass itself so an install retry can restore focus",
   );
+  // The install branch itself must forward the opener, not only the retry
+  // branch: the whole-file match could be satisfied by retry alone.
+  const actionStart = about.indexOf("const runAction = useCallback(");
+  const retryStart = about.indexOf('if (action === "retry")', actionStart);
+  assert.ok(actionStart > 0 && retryStart > actionStart);
+  const installBlock = about.slice(actionStart, retryStart);
+  assert.match(
+    installBlock,
+    /if \(action === "install"\) \{\s*onRequestInstall\(opener\);\s*return;/,
+    "the install branch must forward its opener to onRequestInstall",
+  );
   // Retry dispatches on the recorded failure kind; the download fallback is
   // pinned inside the retry branch itself, not just anywhere in the file.
-  const retryStart = about.indexOf('if (action === "retry")');
   const checkBranch = about.indexOf('if (action === "check")', retryStart);
-  assert.ok(retryStart > 0 && checkBranch > retryStart);
+  assert.ok(checkBranch > retryStart);
   const retryBlock = about.slice(retryStart, checkBranch);
   assert.match(retryBlock, /status\.errorKind === "install"\) \{\s*onRequestInstall\(opener\);/);
   assert.match(retryBlock, /status\.errorKind === "check"\) \{\s*await update\.check\(\);/);
@@ -180,6 +189,17 @@ test("App gates install on the backend outcome and confirms blocked restarts", (
     requestActionBlock,
     /installOpenerRef\.current =\s*opener \?\?\s*\(document\.activeElement instanceof HTMLElement &&\s*document\.activeElement !== document\.body\s*\? document\.activeElement\s*: null\);/,
     "the confirm dialog opener must be captured before the prompt turns inert (trigger passed explicitly, activeElement fallback)",
+  );
+  const captureAt = requestActionBlock.search(/installOpenerRef\.current =/);
+  const requestAt = requestActionBlock.indexOf("void requestInstall();");
+  assert.ok(
+    captureAt >= 0 && requestAt > captureAt,
+    "the opener must be captured before requestInstall() runs",
+  );
+  assert.doesNotMatch(
+    requestActionBlock.slice(0, captureAt),
+    /\bawait\b/,
+    "no await may precede the opener capture",
   );
   const confirmStart = app.indexOf("<ConfirmDialog");
   const confirmBlock = app.slice(confirmStart, app.indexOf("/>", confirmStart));

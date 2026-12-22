@@ -320,15 +320,14 @@ fn parse_file_name(name: &str) -> Option<(NaiveDate, u32)> {
 }
 
 fn append_restriction_warning(file: &File, path: &Path, error: &std::io::Error) {
-    let message = format!(
-        "could not restrict {} to owner-only: {error}; it may be readable by other local users",
+    // Sanitize the complete line (timestamp and prefix included) so it keeps
+    // the same 2000-character contract as the fmt layer's output.
+    let raw = format!(
+        "{} WARN log: could not restrict {} to owner-only: {error}; it may be readable by other local users",
+        chrono::Local::now().to_rfc3339(),
         path.display()
     );
-    let line = format!(
-        "{} WARN log: {}\n",
-        chrono::Local::now().to_rfc3339(),
-        sanitize_log_line(&message)
-    );
+    let line = format!("{}\n", sanitize_log_line(&raw));
     // Best-effort like the rotation-failure and panic writers: Windows
     // release builds have no console, and eprintln could panic while the
     // Rotator lock is held.
@@ -704,12 +703,14 @@ mod tests {
         append_restriction_warning(&file, &long_path, &long_error);
         let content = fs::read_to_string(&path).unwrap();
         let line = content.lines().next().unwrap();
+        let cap = MAX_LOG_MESSAGE_CHARS + "…（截断）".chars().count();
         assert!(
-            line.chars().count() < 2100,
-            "warning line exceeded the single-line cap: {}",
+            line.chars().count() <= cap,
+            "warning line exceeded the single-line cap {cap}: {}",
             line.chars().count()
         );
-        assert!(line.contains("…（截断）"));
+        assert!(line.contains(" WARN log: could not restrict"));
+        assert!(line.ends_with("…（截断）"));
     }
 
     #[test]
