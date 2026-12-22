@@ -1520,15 +1520,18 @@ mod tests {
         let second = rig.service.snapshot().revision;
         assert!(second > first, "snapshot revisions must increase");
 
-        let emitted = rig.host.emitted.lock().unwrap();
-        assert!(!emitted.is_empty());
-        let mut revisions: Vec<u64> = emitted.iter().map(|status| status.revision).collect();
-        drop(emitted);
-        revisions.sort_unstable();
-        revisions.dedup();
+        let (emitted_count, unique_revisions) = {
+            let emitted = rig.host.emitted.lock().unwrap();
+            let mut revisions: Vec<u64> = emitted.iter().map(|status| status.revision).collect();
+            let count = revisions.len();
+            revisions.sort_unstable();
+            revisions.dedup();
+            (count, revisions)
+        };
+        assert!(emitted_count > 0);
         assert_eq!(
-            revisions.len(),
-            rig.host.emitted.lock().unwrap().len(),
+            unique_revisions.len(),
+            emitted_count,
             "every emitted snapshot carries its own revision"
         );
 
