@@ -96,10 +96,15 @@ test("the old travelling top-bar indicator is gone", () => {
   assert.equal(app.includes("app-header"), false, "App.tsx still renders the removed top bar");
 });
 
-test("sidebar width is 180px expanded and 56px collapsed, with no narrow-width override", () => {
+test("sidebar width is 180px expanded and 56px collapsed (80px on macOS), with no narrow-width override", () => {
   const app = cssBlock(css, ".app");
   assert.match(app, /--sidebar-w:\s*180px;/);
   assert.match(app, /--sidebar-rail-w:\s*56px;/);
+  assert.match(
+    cssBlock(css, "html.is-macos .app"),
+    /--sidebar-rail-w:\s*80px;/,
+    "macOS widens the collapsed rail to hold the native traffic lights",
+  );
   assert.match(cssBlock(css, ".sidebar"), /width:\s*var\(--sidebar-w\);/);
   assert.match(
     cssBlock(css, ".sidebar.collapsed"),

@@ -267,6 +267,49 @@ test("overlay layout: a 32px real title strip holds the lights and Tauri drag re
   );
 });
 
+test("macOS collapsed rail holds the traffic lights and centers the rail controls", () => {
+  const macApp = /^html\.is-macos \.app \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
+  const railWidth = Number(/--sidebar-rail-w:\s*(\d+)px;/.exec(macApp)?.[1]);
+  assert.equal(railWidth, 80, "the macOS rail override sets the collapsed width");
+  const pos = mac.app.windows[0].trafficLightPosition as { x: number; y: number };
+  // tao keeps the buttons' native pitch: macOS 26+ spaces them about 24px
+  // apart with 14px buttons, so the zoom button reaches x + 2*24 + 14 = 78px.
+  const zoomRight = pos.x + 2 * 24 + 14;
+  assert.ok(
+    railWidth >= zoomRight,
+    `the collapsed plate must cover the zoom button (${zoomRight}px)`,
+  );
+  assert.match(
+    /^html\.is-macos \.titlebar-strip\.collapsed::before \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "",
+    /width:\s*var\(--sidebar-rail-w\);/,
+    "the titlebar plate tracks the widened macOS rail",
+  );
+  const rail = /^\.sidebar-inner\.rail \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
+  assert.match(
+    rail,
+    /align-items:\s*center;/,
+    "rail controls stay centered in the wider macOS rail",
+  );
+  const railLogo = /^\.sidebar-inner\.rail \.logo-row \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
+  assert.match(
+    railLogo,
+    /align-self:\s*stretch;/,
+    "the brand row keeps spanning the full rail so the drag band still covers the widened sidebar",
+  );
+  for (const [selector, pattern] of [
+    [".new-task-row", /^\.sidebar-inner\.rail \.new-task-row \{([^}]*)\}/m],
+    [".nav", /^\.sidebar-inner\.rail \.nav \{([^}]*)\}/m],
+    [".foot-area", /^\.sidebar-inner\.rail \.foot-area \{([^}]*)\}/m],
+  ] as const) {
+    const block = pattern.exec(shellCss)?.[1] ?? "";
+    assert.match(
+      block,
+      /width:\s*36px;/,
+      `${selector} stays the 36px control column centered in the wider rail`,
+    );
+  }
+});
+
 test("native fullscreen drops the macOS title strip, its offsets and the main hairline", () => {
   const app =
     /^html\.is-macos\.is-fullscreen \.app \{([^}]*)\}/m.exec(shellCss)?.[1] ?? "";
