@@ -399,6 +399,211 @@ class TestExtractNotes(unittest.TestCase):
                 )
 
 
+    def test_fenced_code_closing_and_following_content(self) -> None:
+        self.assertEqual(
+            _note_blocks("```\ncode\n```\n说明 `x` 完成\n"),
+            [
+                (True, ["```", "code", "```"]),
+                (False, ["说明 `x` 完成"]),
+            ],
+        )
+        self.assertEqual(
+            self._notes("```\ncode\n```\n说明 `x` 完成\n"),
+            "```\ncode\n```\n说明 x 完成",
+        )
+        self.assertEqual(
+            _note_blocks("```\ncode\n   ```\nx\n"),
+            [(True, ["```", "code", "```"]), (False, ["x"])],
+        )
+        self.assertEqual(
+            _note_blocks("```\na\n\nb\n```\n"),
+            [(True, ["```", "a", "b", "```"])],
+        )
+        self.assertEqual(
+            _note_blocks("````\n```\nx\n````\n"),
+            [(True, ["````", "```", "x", "````"])],
+        )
+
+    def test_fenced_code_opening_rules(self) -> None:
+        self.assertEqual(
+            _note_blocks("~~~\n`a`\n~~~\n"),
+            [(True, ["~~~", "`a`", "~~~"])],
+        )
+        self.assertEqual(
+            self._notes("~~~\n`a`\n~~~\n"),
+            "~~~\n`a`\n~~~",
+        )
+        self.assertEqual(
+            _note_blocks("~~~ `a`\ncode\n~~~\n"),
+            [(True, ["~~~ `a`", "code", "~~~"])],
+        )
+        # A backtick fence's info string cannot contain backticks.
+        self.assertEqual(
+            _note_blocks("```a`b\n`x`\n"),
+            [(False, ["```a`b", "`x`"])],
+        )
+        # Two backticks are not a fence.
+        self.assertEqual(
+            _note_blocks("``\n`a`\n``\n"),
+            [(False, ["``", "`a`", "``"])],
+        )
+        # Five spaces after a marker make the item code, so ``` is literal.
+        self.assertEqual(
+            _note_blocks("-" + " " * 5 + "```\n      code\n      ```\n"),
+            [(True, ["-     ```", "code", "```"])],
+        )
+        self.assertEqual(
+            _note_blocks("-" + " " * 5 + "```\n  `x`\n  ```\n"),
+            [(True, ["-     ```"]), (False, ["`x`"]), (True, ["```"])],
+        )
+
+    def test_nested_container_depth_and_paragraph_fence(self) -> None:
+        self.assertEqual(
+            self._notes("- a\n    - b `x\n      1. c` y\n"),
+            "- a\n- b `x\n1. c` y",
+        )
+        self.assertEqual(
+            _note_blocks("- a\n  - b\n    ```\n    y\n    ```\n"),
+            [
+                (False, ["- a"]),
+                (False, ["- b"]),
+                (True, ["```", "y", "```"]),
+            ],
+        )
+        # Opening a fence from a nested paragraph pops deeper containers.
+        self.assertEqual(
+            _note_blocks("- a\n    - b `x\n   ```\n   c\n   ```\n"),
+            [
+                (False, ["- a"]),
+                (False, ["- b `x"]),
+                (True, ["```", "c", "```"]),
+            ],
+        )
+
+    def test_indented_code_thresholds_bases_and_blank_lines(self) -> None:
+        self.assertEqual(self._notes("    code `a\n   b` c` d\n"), "code `a\nb c d")
+        self.assertEqual(
+            self._notes("-" + " " * 5 + "`a\n    b` c` d\n"),
+            "-     `a\nb c d",
+        )
+        self.assertEqual(
+            _note_blocks("    a\n\n    b\n"),
+            [(True, ["a", "b"])],
+        )
+        self.assertEqual(
+            _note_blocks("- a\n\n      `x\n     b` c` d\n"),
+            [
+                (False, ["- a"]),
+                (True, ["`x"]),
+                (False, ["b` c` d"]),
+            ],
+        )
+
+    def test_empty_item_state_and_zero_start_ordered_markers(self) -> None:
+        self.assertEqual(self._notes("-\n      `x`\n"), "-\n`x`")
+        self.assertEqual(
+            _note_blocks("1.\n   2. x\n"),
+            [(False, ["1."]), (False, ["2. x"])],
+        )
+        self.assertEqual(self._notes("说明 `a\n0. b` c\n"), "说明 a 0. b c")
+        self.assertEqual(self._notes("说明 `a\n0) b` c\n"), "说明 a 0) b c")
+
+    def test_dedented_setext_like_lines_stay_lazy_paragraph_text(self) -> None:
+        self.assertEqual(
+            self._notes("- foo\nbar\n===\n"),
+            "- foo\nbar\n===",
+        )
+        self.assertEqual(
+            self._notes("- foo\n  - b\n===\n    code `x`\n"),
+            "- foo\n- b\n===\ncode x",
+        )
+        self.assertEqual(self._notes("- a\n--\n"), "- a\n--")
+        self.assertEqual(self._notes("- a\n=\n"), "- a\n=")
+        self.assertEqual(self._notes("- a\n==\n"), "- a\n==")
+        self.assertEqual(self._notes("- a\n-\n"), "- a\n-")
+        self.assertEqual(
+            self._notes("- a\n-\n    b `x`\n"),
+            "- a\n-\nb x",
+        )
+
+    def test_nested_list_markers_on_the_marker_line(self) -> None:
+        self.assertEqual(
+            self._notes("- - a\n\n      b `x`\n"),
+            "- - a\nb x",
+        )
+        self.assertEqual(
+            self._notes("- 1. a\n\n      b `x`\n"),
+            "- 1. a\nb x",
+        )
+        self.assertEqual(
+            self._notes("1. - a\n        b `x`\n"),
+            "1. - a\nb x",
+        )
+
+    def test_atx_headings_inside_marker_lines(self) -> None:
+        self.assertEqual(
+            self._notes("- # 标题 `a\n  b` c\n"),
+            "- # 标题 `a\nb` c",
+        )
+        self.assertEqual(self._notes("- # h\n  ===\n"), "- # h\n===")
+        self.assertEqual(self._notes("- ### Added\n- x `a`\n"), "- x a")
+
+    def test_unicode_whitespace_is_not_block_syntax(self) -> None:
+        self.assertEqual(
+            self._notes("\u3000```\ncode\n\u3000```\n"),
+            "code",
+        )
+        self.assertEqual(
+            self._notes("说明 `a\n\u3000---\n"),
+            "说明 `a\n---",
+        )
+        self.assertEqual(
+            self._notes("\u3000# 标题 `a\n说明 `b` c\n"),
+            "# 标题 a 说明 b` c",
+        )
+
+    def test_thematic_breaks_end_blocks_and_are_dropped(self) -> None:
+        self.assertEqual(self._notes("a\n\n---\n"), "a")
+        self.assertEqual(self._notes("a\n***\n"), "a")
+        self.assertEqual(
+            self._notes("a\n- - -\n    code `x`\n"),
+            "a\ncode `x`",
+        )
+        self.assertEqual(self._notes("- a\n---\n"), "- a")
+
+    def test_heading_markers_and_group_heading_dropping(self) -> None:
+        self.assertEqual(self._notes("### Added\n- x `a`\n"), "- x a")
+        self.assertEqual(self._notes("###\tAdded\n- x `a`\n"), "- x a")
+        self.assertEqual(self._notes("###\n- x `a`\n"), "- x a")
+        self.assertEqual(
+            self._notes("说明 `a\n    ### Added\n  b` c\n"),
+            "说明 a ### Added b c",
+        )
+        self.assertEqual(self._notes("# 标题\n- x `a`\n"), "# 标题\n- x a")
+        self.assertEqual(
+            self._notes("说明 `a\n# 标题\n  b` c\n"),
+            "说明 `a\n# 标题\nb` c",
+        )
+        self.assertEqual(
+            self._notes("说明 `a\n### Added\n  b` c\n"),
+            "说明 `a\nb` c",
+        )
+
+    def test_blank_line_closes_an_empty_list_item(self) -> None:
+        self.assertEqual(
+            self._notes("-\n\n  paragraph\n    1. child\n"),
+            "-\nparagraph\n1. child",
+        )
+        self.assertEqual(self._notes("-\n\n  - bar\n"), "-\n- bar")
+        self.assertEqual(
+            self._notes("-\n\n    code `x`\n"),
+            "-\ncode `x`",
+        )
+        self.assertEqual(
+            self._notes("-\n  -\n\n      code `x`\n"),
+            "-\n-\ncode `x`",
+        )
+
     def test_setext_heading_underlines_close_the_paragraph(self) -> None:
         self.assertEqual(
             self._notes("说明 `a\n-\n  b` c\n"),

@@ -172,6 +172,10 @@ class _ListMarker(NamedTuple):
 
 
 _ATX_HEADING = re.compile(r"#{1,6}(?:[ \t]|$)")
+_GROUP_HEADING = re.compile(r"^###(?:[ \t]|$)")
+_THEMATIC_BREAK = re.compile(
+    r"^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$"
+)
 
 
 def _leading_indent(raw: str) -> tuple[int, int]:
@@ -342,27 +346,54 @@ def _note_blocks(rest: str) -> list[tuple[bool, list[str]]]:
 
     def open_list_item(marker: _ListMarker, text: str, raw: str) -> None:
         nonlocal leaf, code_base, fence
-        containers.append(marker.content_indent)
-        current.append(text)
-        if marker.empty:
-            leaf = "empty"
-        elif marker.code_indented:
-            leaf = "code"
-            code_base = marker.content_indent
-        else:
-            fence_open = _fence_opening(raw[marker.content_start :])
+        content_offset = marker.content_start
+        content_col = marker.content_indent
+        current_marker = marker
+        while True:
+            containers.append(content_col)
+            if current_marker.empty:
+                current.append(text)
+                leaf = "empty"
+                return
+            if current_marker.code_indented:
+                current.append(text)
+                leaf = "code"
+                code_base = content_col
+                return
+            content_raw = raw[content_offset:]
+            nested = _parse_list_marker(content_raw)
+            if nested is not None and nested.indent == 0:
+                content_col += nested.content_indent
+                content_offset += nested.content_start
+                current_marker = nested
+                continue
+            content = content_raw.rstrip(" \t")
+            if _ATX_HEADING.match(content):
+                if _GROUP_HEADING.match(content):
+                    leaf = "container"
+                    return
+                blocks.append((False, [text]))
+                leaf = "container"
+                return
+            fence_open = _fence_opening(content)
             if fence_open is not None:
-                fence = (fence_open[0], fence_open[1], marker.content_indent)
+                current.append(text)
+                fence = (fence_open[0], fence_open[1], content_col)
                 leaf = "fence"
-            else:
-                leaf = "paragraph"
+                return
+            current.append(text)
+            leaf = "paragraph"
+            return
 
     for raw in rest.splitlines():
         line = raw.strip()
-        indent, _ = _leading_indent(raw)
+        indent, marker_at = _leading_indent(raw)
+        content = raw[marker_at:].rstrip(" \t")
+        if not line and content:
+            line = content
 
         if leaf == "fence" and fence is not None:
-            if not line:
+            if not content:
                 continue
             fence_char, fence_run, fence_base = fence
             fence_matched = 0
@@ -377,16 +408,20 @@ def _note_blocks(rest: str) -> list[tuple[bool, list[str]]]:
             else:
                 current.append(line)
                 if indent - fence_base <= 3 and _is_fence_close(
-                    line, fence_char, fence_run
+                    content, fence_char, fence_run
                 ):
                     flush()
                 continue
 
-        if not line:
-            # Indented code keeps its block across blank lines; every other
-            # leaf closes at a blank line while list containers stay open.
-            if leaf != "code":
-                flush()
+        if not content:
+            # Indented code keeps its block across blank lines. A blank line
+            # after an empty list marker closes that item; otherwise list
+            # containers stay open for subsequent indented content.
+            if leaf == "code":
+                continue
+            if leaf == "empty" and containers:
+                containers.pop()
+            flush()
             continue
 
         matched = 0
@@ -399,13 +434,15 @@ def _note_blocks(rest: str) -> list[tuple[bool, list[str]]]:
         base = containers[matched - 1] if matched else 0
         rel = indent - base
         marker = _parse_list_marker(raw)
-        heading = rel <= 3 and bool(_ATX_HEADING.match(line))
-        fence_open = rel <= 3 and _fence_opening(line)
+        heading = rel <= 3 and bool(_ATX_HEADING.match(content))
+        fence_open = rel <= 3 and _fence_opening(content)
         setext_underline = (
-            rel <= 3
-            and bool(line)
-            and (line == "-" * len(line) or line == "=" * len(line))
+            popped == 0
+            and rel <= 3
+            and bool(content)
+            and (content == "-" * len(content) or content == "=" * len(content))
         )
+        thematic_break = rel <= 3 and bool(_THEMATIC_BREAK.match(content))
 
         if leaf == "code":
             if indent >= code_base + 4:
@@ -414,17 +451,17 @@ def _note_blocks(rest: str) -> list[tuple[bool, list[str]]]:
             flush()
 
         if leaf == "paragraph":
-            if heading or fence_open or setext_underline:
+            if heading or fence_open or setext_underline or thematic_break:
                 flush()
                 del containers[matched:]
                 if heading:
-                    if not line.startswith("### "):
+                    if not _GROUP_HEADING.match(content):
                         blocks.append((False, [line]))
                 elif fence_open:
                     current.append(line)
                     fence = (fence_open[0], fence_open[1], base)
                     leaf = "fence"
-                # A setext underline is formatting, not note text.
+                # Setext underlines and thematic breaks are not note text.
                 continue
             if (
                 marker is not None
@@ -452,8 +489,11 @@ def _note_blocks(rest: str) -> list[tuple[bool, list[str]]]:
             del containers[matched:]
         if heading:
             flush()
-            if not line.startswith("### "):
+            if not _GROUP_HEADING.match(content):
                 blocks.append((False, [line]))
+            continue
+        if thematic_break:
+            flush()
             continue
         if fence_open:
             flush()
