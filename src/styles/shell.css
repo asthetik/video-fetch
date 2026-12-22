@@ -385,6 +385,27 @@ html.is-macos.is-fullscreen .app > .main {
   padding-top: 8px;
 }
 
+/* Update state badge on the 关于 row: a readable pill while expanded
+   (新版本 / 42% / 重启更新) sharing the queue chip's blue pair. The rail
+   rules below shrink the same element to a corner dot. */
+.nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  margin-left: auto;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  color: var(--blue-ink);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
+}
+
 /* Collapsed sidebar: icon rail, 56px on Windows/Linux and 80px on macOS so
    the overlay strip's native traffic lights (60px trio inset 10px either
    side) stay on the sidebar plate. Controls keep the 36×36 column centered
@@ -480,6 +501,29 @@ html.is-macos.is-fullscreen .app > .main {
 .sidebar-inner.rail .nav-item > svg {
   width: 18px;
   height: 18px;
+}
+
+/* Rail: the text pill becomes a 6px dot on the icon button's top-right
+   corner (the badge's title attribute carries the full state). The selector
+   outranks the rail rule that hides every nav-item span. */
+.sidebar-inner.rail .nav-item {
+  position: relative;
+}
+
+.sidebar-inner.rail .nav-item > .nav-badge {
+  display: block;
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 6px;
+  height: 6px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  font-size: 0;
+  line-height: 0;
+  border-radius: 50%;
+  background: var(--blue);
 }
 
 .sidebar-inner.rail .foot-area {

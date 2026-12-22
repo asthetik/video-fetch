@@ -45,6 +45,8 @@ Video Fetch（影取）是一款轻量的桌面视频下载器，支持哔哩哔
    - Linux arm64：`Video-Fetch-v*-Linux-arm64.AppImage` / `.deb`
 3. 安装后打开即可
 
+安装后可在「设置 → 关于」开启「自动更新」（默认关闭）：检测到新版本后在后台下载，下载完成提示重启安装；Windows（MSI / exe）、macOS 与 Linux（仅 AppImage）支持应用内更新，Linux `.deb` 请通过系统包管理器或重新下载安装包更新。
+
 安装包**没有做官方签名**，首次打开时各系统会有提示，按下面操作即可：
 
 ### macOS

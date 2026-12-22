@@ -22,6 +22,7 @@ mod resolve_cache;
 mod settings;
 mod sidecar;
 mod space;
+mod updater;
 mod wbi;
 mod youtube_list;
 mod ytdlp;
@@ -29,12 +30,13 @@ mod ytdlp;
 use commands::{
     bilibili_enqueue_batch, bilibili_favorite_videos, bilibili_favorites_folders,
     bilibili_watchlater, build_app_state, cancel_all_jobs, cancel_job, check_download_conflict,
-    clear_auth, clear_finished_jobs, clear_logs, delete_job, detect_url, enqueue_download,
-    get_auth_status, get_cookie_notice, get_db_notice, get_engine_versions, get_save_dir_notice,
-    get_settings, import_cookies_path, list_jobs, list_log_files, log_ui_events, next_resolve_id,
-    open_path, pause_all_jobs, pause_job, pick_cookies_file, pick_save_dir, preview_name,
-    read_log_tail, resolve_url, restore_deleted_job, resume_all_jobs, resume_job, retry_job,
-    save_settings, set_window_theme, space_info, space_list_videos, start_bilibili_login,
+    check_update, clear_auth, clear_finished_jobs, clear_logs, delete_job, detect_url,
+    enqueue_download, get_auth_status, get_cookie_notice, get_db_notice, get_engine_versions,
+    get_save_dir_notice, get_settings, get_update_status, import_cookies_path, install_update,
+    list_jobs, list_log_files, log_ui_events, next_resolve_id, open_path, pause_all_jobs,
+    pause_job, pick_cookies_file, pick_save_dir, preview_name, read_log_tail, resolve_url,
+    restore_deleted_job, resume_all_jobs, resume_job, retry_job, save_settings, set_window_theme,
+    space_info, space_list_videos, start_bilibili_login, start_update_download,
     youtube_enqueue_batch, youtube_list_videos,
 };
 use tauri::Manager;
@@ -81,6 +83,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let state =
                 build_app_state(app.handle()).inspect_err(|e| {
@@ -90,7 +93,9 @@ pub fn run() {
                         crate::activity_log::clean_log_message(&e.to_string())
                     );
                 })?;
+            let updater = state.updater.clone();
             app.manage(state);
+            updater.spawn_scheduler();
 
             // The main window starts hidden and the frontend reveals it once
             // the stored theme is applied (no cold-start titlebar flash). If
@@ -145,6 +150,10 @@ pub fn run() {
             get_db_notice,
             get_engine_versions,
             save_settings,
+            get_update_status,
+            check_update,
+            start_update_download,
+            install_update,
             get_auth_status,
             import_cookies_path,
             clear_auth,

@@ -65,7 +65,19 @@
     "save_dir": "/downloads",
     "concurrency": 2,
     "filename_template": "%(title)s [%(id)s].%(ext)s",
-    "skip_existing": true
+    "skip_existing": true,
+    "auto_update_enabled": false
+  },
+  "UpdateStatus": {
+    "phase": "available",
+    "errorKind": null,
+    "currentVersion": "0.4.10",
+    "availableVersion": "0.4.11",
+    "notes": "修复若干问题",
+    "progress": null,
+    "autoUpdateEnabled": false,
+    "supported": true,
+    "activeJobs": 1
   },
   "DownloadConflict": {
     "downloading": true,

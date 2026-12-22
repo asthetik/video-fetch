@@ -173,11 +173,11 @@ test("the settings modal portals to document.body and gates itself on its open s
   );
 });
 
-test("App inerts only .app while the modal is open and keeps Toaster outside it", () => {
+test("App inerts only .app while the modal or installing overlay is up and keeps Toaster outside it", () => {
   assert.match(
     app,
-    /className="app"\s*inert=\{settingsModal\.open\}\s*aria-hidden=\{settingsModal\.open \|\| undefined\}/,
-    ".app must become inert and aria-hidden only while the settings modal is open",
+    /className="app"\s*inert=\{settingsModal\.open \|\| installing\}\s*aria-hidden=\{settingsModal\.open \|\| installing \|\| undefined\}/,
+    ".app must become inert and aria-hidden while the settings modal or the installing overlay is up",
   );
   assert.match(
     app,

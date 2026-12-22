@@ -518,4 +518,27 @@ mod tests {
         next.concurrency = 999;
         assert_eq!(sanitize_settings(&old, next).unwrap().concurrency, 16);
     }
+
+    #[test]
+    fn legacy_settings_without_auto_update_field_loads_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            settings_path(dir.path()),
+            r#"{"save_dir":"","concurrency":2,"filename_template":"%(title)s.%(ext)s","skip_existing":true}"#,
+        )
+        .unwrap();
+        assert!(!load_settings(dir.path()).unwrap().auto_update_enabled);
+    }
+
+    #[test]
+    fn auto_update_flag_round_trips_and_sanitize_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = AppSettings::default();
+        let mut next = old.clone();
+        next.auto_update_enabled = true;
+        let saved = sanitize_settings(&old, next).unwrap();
+        assert!(saved.auto_update_enabled);
+        save_settings(dir.path(), &saved).unwrap();
+        assert!(load_settings(dir.path()).unwrap().auto_update_enabled);
+    }
 }

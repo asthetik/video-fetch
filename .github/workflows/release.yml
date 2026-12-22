@@ -121,6 +121,10 @@ jobs:
       - name: Build Tauri app
         env:
           CI: true
+          # minisign key for bundle.createUpdaterArtifacts; both are only
+          # exposed to this step so the rest of the job stays credential-free.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx tauri build
 
       - name: Assert the Linux binary keeps the glibc floor
@@ -151,12 +155,24 @@ jobs:
               --version "$VERSION" --ext "$ext")
             cp "$src" "$OUT/$dest"
             echo "Prepared $dest from $(basename "$src")"
+            # Updater signatures sit next to the bundler's own installer; copy
+            # them under the renamed asset so latest.json can pair them.
+            if [[ -f "$src.sig" ]]; then
+              cp "$src.sig" "$OUT/$dest.sig"
+            fi
           }
 
           found=0
           for f in src-tauri/target/release/bundle/dmg/*.dmg; do
             [[ -f "$f" ]] || continue
             rename_one "$f" dmg
+            found=1
+          done
+          # Updater carrier for macOS: the .app.tar.gz produced by
+          # bundle.createUpdaterArtifacts (the dmg stays the manual download).
+          for f in src-tauri/target/release/bundle/macos/*.app.tar.gz; do
+            [[ -f "$f" ]] || continue
+            rename_one "$f" "app.tar.gz"
             found=1
           done
           for f in src-tauri/target/release/bundle/msi/*.msi; do
@@ -197,6 +213,16 @@ jobs:
             find src-tauri/target/release/bundle -type f || true
             exit 1
           fi
+          # Every installer the updater ships must carry its minisign
+          # signature: a missing .sig would leave that platform out of
+          # latest.json and strand its users on the old version.
+          for f in "$OUT"/*.exe "$OUT"/*.msi "$OUT"/*.AppImage "$OUT"/*.app.tar.gz; do
+            [[ -f "$f" ]] || continue
+            if [[ ! -f "$f.sig" ]]; then
+              echo "Missing updater signature for $(basename "$f")" >&2
+              exit 1
+            fi
+          done
           ls -la "$OUT"
 
       - name: Upload installers
@@ -208,7 +234,9 @@ jobs:
 
   release:
     needs: build
-    # Publish whatever succeeded when at least one matrix cell uploaded artifacts.
+    # Still starts when a matrix cell failed so the log shows which platform's
+    # signatures are missing: Generate latest.json refuses to publish a
+    # partial manifest, so a failed cell fails the whole release.
     if: ${{ always() && !cancelled() && contains(fromJSON('["success", "failure"]'), needs.build.result) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -216,6 +244,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
@@ -227,6 +257,24 @@ jobs:
           set -euo pipefail
           ls -la artifacts
           test -n "$(find artifacts -type f | head -1)"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: ".python-version"
+
+      - name: Generate latest.json
+        env:
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python scripts/gen_latest_json.py \
+            --version "${TAG#v}" \
+            --assets-dir artifacts \
+            --base-url "https://github.com/$REPO/releases/download/$TAG" \
+            --changelog CHANGELOG.md \
+            --tauri-conf src-tauri/tauri.conf.json \
+            --out artifacts/latest.json
 
       - name: Generate SHA256SUMS
         run: |

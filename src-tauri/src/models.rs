@@ -248,6 +248,10 @@ pub struct AppSettings {
     pub concurrency: u32,
     pub filename_template: String,
     pub skip_existing: bool,
+    /// Opt-in background download of new releases (设置 → 关于「自动更新」).
+    /// Missing in settings.json written before this field existed = disabled.
+    #[serde(default)]
+    pub auto_update_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -257,6 +261,7 @@ impl Default for AppSettings {
             concurrency: 3,
             filename_template: "%(title)s.%(ext)s".into(),
             skip_existing: true,
+            auto_update_enabled: false,
         }
     }
 }
@@ -467,6 +472,21 @@ mod wire_contract_tests {
                 concurrency: 2,
                 filename_template: "%(title)s [%(id)s].%(ext)s".into(),
                 skip_existing: true,
+                auto_update_enabled: false,
+            },
+        );
+        assert_matches_fixture(
+            "UpdateStatus",
+            &crate::updater::UpdateStatus {
+                phase: crate::updater::UpdatePhase::Available,
+                error_kind: None,
+                current_version: "0.4.10".into(),
+                available_version: Some("0.4.11".into()),
+                notes: Some("修复若干问题".into()),
+                progress: None,
+                auto_update_enabled: false,
+                supported: true,
+                active_jobs: 1,
             },
         );
         assert_matches_fixture(

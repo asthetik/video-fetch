@@ -236,9 +236,11 @@ test("AboutSection only fetches about data once 关于 is visited and cancels on
   assert.match(about, /if \(active && !requestedRef\.current\) \{/);
   assert.match(about, /if \(!started\) \{\s*return;\s*\}/);
   assert.match(about, /let cancelled = false;/);
-  assert.match(about, /if \(!cancelled\) setVersion\(v\);/);
+  assert.match(about, /api\s*\.getEngineVersions\(\)/);
   assert.match(about, /if \(!cancelled\) setEngineVersions\(v\);/);
-  assert.match(about, /\.catch\(\(\) => \{\s*if \(!cancelled\) setVersion\(PKG_VERSION\);/);
+  // The version line now comes from the update status snapshot; About no
+  // longer issues its own getVersion request.
+  assert.doesNotMatch(about, /getVersion/);
 });
 
 test("changing section resets the options scroll position", () => {

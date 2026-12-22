@@ -65,6 +65,8 @@ pub struct AppState {
     /// DownloadManager::settings_handle); save_settings applies every change
     /// through the manager so the two surfaces cannot diverge.
     pub settings: std::sync::Arc<std::sync::Mutex<AppSettings>>,
+    /// In-app update state machine; one instance for the process lifetime.
+    pub updater: std::sync::Arc<crate::updater::UpdaterService>,
     /// Startup notice for the UI: set when this session's downloads were
     /// redirected because the configured save dir was unusable.
     pub save_dir_notice: Option<String>,
@@ -2174,6 +2176,11 @@ pub fn save_settings(
     if old.skip_existing != settings.skip_existing {
         changed.push("skip_existing");
     }
+    if old.auto_update_enabled != settings.auto_update_enabled {
+        changed.push("auto_update_enabled");
+    }
+    let auto_update_enabled = settings.auto_update_enabled;
+    let auto_update_changed = old.auto_update_enabled != auto_update_enabled;
     settings_store::save_settings(&state.app_dir, &settings)
         .inspect_err(|e| warn_cmd("settings: 保存失败", e))?;
     // B22: one shared copy — update_settings writes the same storage
@@ -2187,6 +2194,16 @@ pub fn save_settings(
     // The save folder may have moved: drop the cached openable roots so the
     // next open_path recomputes them from the new settings plus the history.
     state.openable_roots_cache.invalidate();
+    // The switch is the sole trigger for background download state changes:
+    // on with an update already known starts downloading immediately; off
+    // discards whatever was downloaded or in flight (更新状态机 §2.4).
+    if auto_update_changed {
+        if auto_update_enabled {
+            let _ = state.updater.start_download();
+        } else {
+            state.updater.apply_auto_disabled();
+        }
+    }
     // A no-op save logs nothing: "nothing happened" fails the record criteria.
     if !changed.is_empty() {
         tracing::info!(target: "core", "settings: 保存 {}", changed.join("、"));
@@ -2959,11 +2976,24 @@ pub fn build_app_state(app: &AppHandle) -> AppResult<AppState> {
     // B22: one shared settings storage between AppState and the download
     // pipeline; see AppState::settings.
     let settings_handle = downloads.settings_handle();
+    let updater = Arc::new(crate::updater::UpdaterService::new(
+        app.package_info().version.to_string(),
+        crate::updater::update_supported(
+            cfg!(debug_assertions),
+            cfg!(target_os = "linux"),
+            std::env::var_os("APPIMAGE").is_some(),
+        ),
+        Arc::clone(&settings_handle),
+        Arc::new(crate::updater::TauriHost::new(app.clone())),
+        Arc::new(crate::updater::PluginBackend::new(app.clone())),
+        crate::updater::UpdateTimeouts::default(),
+    ));
     Ok(AppState {
         app_dir,
         auth,
         downloads,
         settings: settings_handle,
+        updater,
         save_dir_notice: save_dir_plan.notice,
         cookie_notice,
         db_notice,
@@ -2998,6 +3028,53 @@ pub fn get_engine_versions() -> EngineVersions {
         ffmpeg: env!("SIDECAR_FFMPEG_VERSION").to_string(),
         deno: env!("SIDECAR_DENO_VERSION").to_string(),
     }
+}
+
+/// Current update state snapshot; the UI renders it and subscribes to
+/// `update://status` for changes.
+#[tauri::command]
+pub fn get_update_status(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> AppResult<crate::updater::UpdateStatus> {
+    ensure_main_window_label(window.label())?;
+    Ok(state.updater.snapshot())
+}
+
+/// Manual "检查更新": failures become `Error{check}` in the state and are
+/// also returned as an error so the caller can surface a toast.
+#[tauri::command]
+pub async fn check_update(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> AppResult<crate::updater::UpdateStatus> {
+    ensure_main_window_label(window.label())?;
+    let updater = Arc::clone(&state.updater);
+    updater.check(true).await
+}
+
+/// Start the background download for the known update (no-op when already
+/// downloading); progress arrives through `update://status` events.
+#[tauri::command]
+pub fn start_update_download(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> AppResult<crate::updater::UpdateStatus> {
+    ensure_main_window_label(window.label())?;
+    state.updater.start_download()
+}
+
+/// Install the downloaded update and restart. With `force = false` and
+/// active download jobs the result is `Blocked`; the UI asks for
+/// confirmation and retries with `force = true`.
+#[tauri::command]
+pub fn install_update(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    force: bool,
+) -> AppResult<crate::updater::InstallOutcome> {
+    ensure_main_window_label(window.label())?;
+    state.updater.request_install(force)
 }
 
 #[cfg(test)]
@@ -3587,8 +3664,8 @@ mod tests {
         let src = include_str!("commands.rs");
         assert_eq!(
             src.matches(&needle).count(),
-            14,
-            "exactly fourteen commands must guard on the caller's window label"
+            18,
+            "exactly eighteen commands must guard on the caller's window label"
         );
     }
 
@@ -3917,11 +3994,13 @@ mod openable_roots_delete_tests {
         )
         .unwrap();
         let settings_handle = downloads.settings_handle();
+        let updater = crate::updater::UpdaterService::inert_test(Arc::clone(&settings_handle));
         let state = AppState {
             app_dir: root.path().to_path_buf(),
             auth: AuthManager::new(root.path().join("cache")),
             downloads,
             settings: settings_handle,
+            updater,
             save_dir_notice: None,
             cookie_notice: None,
             db_notice: None,
@@ -5086,6 +5165,7 @@ mod restart_cookie_tests {
         )
         .unwrap();
         let settings_handle = downloads.settings_handle();
+        let updater = crate::updater::UpdaterService::inert_test(Arc::clone(&settings_handle));
         let state = AppState {
             openable_roots_cache: Default::default(),
             recent_deleted_jobs: RecentDeletedJobs::new(),
@@ -5096,6 +5176,7 @@ mod restart_cookie_tests {
             auth: AuthManager::new(cache_dir),
             downloads,
             settings: settings_handle,
+            updater,
             ytdlp: YtDlpConfig {
                 yt_dlp_path: root.path().join("yt-dlp"),
                 ffmpeg_path: None,

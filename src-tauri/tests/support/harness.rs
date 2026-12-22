@@ -50,6 +50,7 @@ impl Harness {
             concurrency,
             filename_template: "%(title)s [%(id)s].%(ext)s".into(),
             skip_existing: false,
+            ..AppSettings::default()
         };
         let manager = build_manager(&db_path, &settings, &work_root, &yt_dlp, &ffmpeg);
         Harness {

@@ -1,0 +1,190 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+// Source-level guards for the update wiring: the repo has no component test
+// harness, so the IPC argument shape, event subscription, install-gate flow
+// and the badge/prompt surfaces are pinned in source here. Behavioural rules
+// live in updateUi.test.ts; the Rust state machine is covered by cargo tests.
+
+const read = (rel: string) =>
+  readFileSync(join(import.meta.dirname, "..", rel), "utf8");
+
+const tauri = read("lib/tauri.ts");
+const hook = read("hooks/useUpdateStatus.ts");
+const app = read("App.tsx");
+const about = read("components/settings/AboutSection.tsx");
+const modal = read("components/settings/SettingsModal.tsx");
+const sidebar = read("components/Sidebar.tsx");
+const prompt = read("components/UpdatePrompt.tsx");
+const overlay = read("components/UpdateInstallingOverlay.tsx");
+const shell = read("styles/shell.css");
+const components = read("styles/components.css");
+
+test("IPC wrappers call the four update commands with the expected argument names", () => {
+  assert.match(tauri, /getUpdateStatus: \(\) => invoke<UpdateStatus>\("get_update_status"\)/);
+  assert.match(tauri, /checkUpdate: \(\) => invoke<UpdateStatus>\("check_update"\)/);
+  assert.match(
+    tauri,
+    /startUpdateDownload: \(\) => invoke<UpdateStatus>\("start_update_download"\)/,
+  );
+  // The Rust command takes `force: bool`; Tauri forwards the object key as-is.
+  assert.match(
+    tauri,
+    /installUpdate: \(force: boolean\) =>\s*invoke<InstallOutcome>\("install_update", \{ force \}\)/,
+  );
+});
+
+test("the update hook subscribes once through the listener bag and drops stale responses", () => {
+  assert.match(hook, /listen<UpdateStatus>\(UPDATE_STATUS_EVENT,/);
+  assert.match(hook, /const bag = createListenerBag\(\)/);
+  assert.match(hook, /\.then\(\(unlisten\) => bag\.track\(unlisten\)\)/);
+  assert.match(hook, /bag\.dispose\(\)/);
+  assert.match(hook, /void refresh\(\)/, "mount fetches the initial snapshot");
+  // Ticket guard: a late IPC response may not overwrite a newer event.
+  assert.match(hook, /const ticket = \+\+ticketRef\.current/);
+  assert.match(hook, /if \(ticket === ticketRef\.current\) \{\s*setStatus\(next\);/);
+  assert.match(hook, /ticketRef\.current \+= 1;\s*setStatus\(event\.payload\)/);
+  assert.match(hook, /toast\.error\("检查更新失败", \{ description: toErrorMessage\(err\) \}\)/);
+  assert.match(hook, /toast\.error\("下载更新失败", \{ description: toErrorMessage\(err\) \}\)/);
+});
+
+test("About wires each update action to the controller and gates the switch on support", () => {
+  assert.match(about, /const copy = describeUpdate\(status\)/);
+  assert.match(about, /await update\.check\(\)/);
+  assert.match(about, /await update\.download\(\)/);
+  assert.match(about, /onRequestInstall\(\)/);
+  // Retry dispatches on the recorded failure kind; the download fallback is
+  // pinned inside the retry branch itself, not just anywhere in the file.
+  const retryStart = about.indexOf('if (action === "retry")');
+  const checkBranch = about.indexOf('if (action === "check")', retryStart);
+  assert.ok(retryStart > 0 && checkBranch > retryStart);
+  const retryBlock = about.slice(retryStart, checkBranch);
+  assert.match(retryBlock, /status\.errorKind === "install"\) \{\s*onRequestInstall\(\);/);
+  assert.match(retryBlock, /status\.errorKind === "check"\) \{\s*await update\.check\(\);/);
+  assert.match(
+    retryBlock,
+    /await update\.download\(\);/,
+    "a download failure retry must call update.download",
+  );
+  assert.match(
+    about,
+    /draft\.patch\(\{ auto_update_enabled: !settings\.auto_update_enabled \}\)/,
+  );
+  assert.match(about, /disabled=\{!settings \|\| !status\?\.supported\}/);
+  assert.match(about, /showUpdateNotes\(status\)/);
+  assert.match(about, /className="settings-hint warn">\{copy\.hint\}/);
+});
+
+test("SettingsModal passes the draft and update controller into About", () => {
+  const aboutBlock = modal.slice(modal.indexOf("<AboutSection"));
+  assert.match(aboutBlock, /active=\{section === "about"\}/);
+  assert.match(aboutBlock, /draft=\{draft\}/);
+  assert.match(aboutBlock, /update=\{update\}/);
+  assert.match(aboutBlock, /onRequestInstall=\{onRequestInstall\}/);
+});
+
+test("App gates install on the backend outcome and confirms blocked restarts", () => {
+  assert.match(app, /const outcome = await installUpdate\(false\);/);
+  assert.match(app, /if \(outcome\.kind === "blocked"\) \{\s*setBlockedInstallJobs\(outcome\.activeJobs\);/);
+  assert.match(app, /await installUpdate\(true\)/);
+  assert.match(app, /<ConfirmDialog[\s\S]{0,600}?title="重启并安装更新？"/);
+  assert.match(app, /message=\{restartConfirmMessage\(/);
+  assert.match(app, /confirmLabel="仍要重启并安装"/);
+  assert.match(app, /cancelLabel="取消"/);
+  // Prompt dismissal persists per version.
+  assert.match(app, /writeDismissedVersion\(version\);\s*setDismissedVersion\(version\)/);
+  assert.match(app, /const \[dismissedVersion, setDismissedVersion\] = useState<string \| null>\(\s*readDismissedVersion,\s*\)/);
+  // While the prompt is shown, poll the snapshot so activeJobs stays current;
+  // the guard must return early when the prompt is hidden and clean up.
+  const pollStart = app.indexOf("if (!promptShown)");
+  assert.notEqual(pollStart, -1, "prompt polling guard missing");
+  const pollEnd = app.indexOf("}, [promptShown, refreshUpdate]);", pollStart);
+  assert.notEqual(pollEnd, -1);
+  const pollBlock = app.slice(pollStart, pollEnd);
+  assert.match(pollBlock, /return;\s*\}\s*\/\//, "polling returns early when hidden");
+  assert.match(pollBlock, /window\.setInterval\(\(\) => void refreshUpdate\(\), 5000\)/);
+  assert.match(
+    pollBlock,
+    /return \(\) => window\.clearInterval\(timer\);/,
+    "polling interval must be cleared on hide/unmount",
+  );
+  assert.match(app, /<UpdatePrompt[\s\S]{0,200}?dismissedVersion=\{dismissedVersion\}/);
+  assert.match(app, /<UpdateInstallingOverlay visible=\{installing\} \/>/);
+  assert.match(app, /updateBadge=\{sidebarBadge\(updateStatus\)\}/);
+  // Installing owns focus: modal closes, app goes inert, alert dialog mounts.
+  assert.match(
+    app,
+    /if \(!installing\) \{\s*return;\s*\}\s*setSettingsModal\(\(prev\) => \(prev\.open \? \{ \.\.\.prev, open: false \} : prev\)\);/,
+  );
+  assert.match(app, /inert=\{settingsModal\.open \|\| installing\}/);
+  // Install failures are never silent when the About page is closed.
+  assert.match(
+    app,
+    /const installFailed =\s*updateStatus\?\.phase === "error" && updateStatus\.errorKind === "install"/,
+  );
+  assert.match(app, /if \(installFailed\) \{\s*toast\.error\("安装更新失败"/);
+  // Toasts lift above the prompt card while it is visible.
+  assert.match(app, /offset=\{promptShown \? \{ bottom: 152 \} : undefined\}/);
+});
+
+test("Sidebar renders the badge only on the 关于 row and keeps the row the single control", () => {
+  assert.match(sidebar, /const badge = entry\.id === "about" \? updateBadge : null/);
+  assert.match(sidebar, /<span className="nav-badge" title=\{badge\.title\}>\s*\{badge\.text\}\s*<\/span>/);
+  assert.match(sidebar, /updateBadge: UpdateBadge \| null/);
+  // Screen readers only get the accessible name, so the badge state must be
+  // folded into it (the nested span title is not reliably announced).
+  assert.match(
+    sidebar,
+    /aria-label=\{badge \? `\$\{entry\.label\}，\$\{badge\.title\}` : entry\.label\}/,
+  );
+});
+
+test("prompt card and installing overlay render their pinned copy and actions", () => {
+  assert.match(prompt, /if \(!status \|\| !promptVisible\(status, dismissedVersion\)\) \{\s*return null;/);
+  assert.match(prompt, /新版本 v\{version\} 已下载/);
+  assert.match(prompt, /重启应用以完成更新。/);
+  assert.match(prompt, /onClick=\{\(\) => onLater\(version\)\}/);
+  assert.match(prompt, /onClick=\{onInstall\}/);
+  assert.match(prompt, /promptJobsWarning\(status\.activeJobs\)/);
+  assert.match(overlay, /正在重启并安装更新…/);
+  assert.match(overlay, /应用即将关闭，完成后会自动重新打开。/);
+  assert.match(overlay, /role="alertdialog"/);
+  assert.match(overlay, /aria-modal="true"/);
+  assert.match(overlay, /cardRef\.current\?\.focus\(\)/);
+});
+
+test("badge and overlay CSS keep their anchors, materials and stacking order", () => {
+  const badge = shell.slice(
+    shell.indexOf(".nav-badge {"),
+    shell.indexOf("}", shell.indexOf(".nav-badge {")) + 1,
+  );
+  assert.match(badge, /background: var\(--blue-soft\);/);
+  assert.match(badge, /color: var\(--blue-ink\);/);
+  assert.match(badge, /margin-left: auto;/);
+  // The rail dot rule must outrank the rail rule hiding nav-item spans.
+  assert.match(shell, /\.sidebar-inner\.rail \.nav-item > \.nav-badge \{/);
+  const railDot = shell.slice(
+    shell.indexOf(".sidebar-inner.rail .nav-item > .nav-badge {"),
+    shell.indexOf("}", shell.indexOf(".sidebar-inner.rail .nav-item > .nav-badge {")) + 1,
+  );
+  assert.match(railDot, /display: block;/);
+  assert.match(railDot, /width: 6px;/);
+  assert.match(railDot, /height: 6px;/);
+  assert.match(railDot, /background: var\(--blue\);/);
+  // Prompt floats over content but under the settings modal (1000) and toasts;
+  // the installing overlay covers the settings modal too.
+  const promptZ = components.match(/\.update-prompt \{[^}]*z-index: (\d+);/);
+  assert.ok(promptZ && Number(promptZ[1]) < 1000, "prompt stays below the settings modal");
+  const overlayZ = components.match(/\.update-installing \{[^}]*z-index: (\d+);/);
+  assert.ok(overlayZ && Number(overlayZ[1]) > 1000, "installing overlay sits above the settings modal");
+  assert.match(components, /\.update-installing \{[^}]*background: var\(--mask\);/);
+  assert.match(components, /\.update-installing-card \{[^}]*background: var\(--modal-bg\);/);
+  assert.match(components, /\.update-spin \{\s*animation: icon-spin/);
+  // The disabled switch (deb installs, debug builds) must look disabled.
+  const disabledSwitch = components.match(/\.switch:disabled \{[^}]*\}/);
+  assert.ok(disabledSwitch, ".switch:disabled rule missing");
+  assert.match(disabledSwitch[0], /opacity: 0\.5;/);
+  assert.match(disabledSwitch[0], /cursor: not-allowed;/);
+});

@@ -93,29 +93,31 @@ test("About keeps the unboxed identity header and original copy", () => {
   assert.match(about, /className=\{`m-section about-section\$\{active \? " active" : ""\}`\}/);
 });
 
-test("About renders two h3 groups of compact rows, with no card surface", () => {
+test("About renders two h3 groups of compact rows, with no card surface in the ghost groups", () => {
   assert.match(about, /<h3 className="about-cap">应用<\/h3>/);
   assert.match(about, /<h3 className="about-cap">引擎与许可<\/h3>/);
   const appAt = about.indexOf('<h3 className="about-cap">应用</h3>');
   const engineAt = about.indexOf('<h3 className="about-cap">引擎与许可</h3>');
   assert.ok(appAt > 0 && engineAt > appAt, "应用 group comes before 引擎与许可");
   const appGroup = about.slice(appAt, engineAt);
-  const rowOrder = ["版本", "作者", "源码", "许可证"].map((label) =>
+  const rowOrder = ["作者", "源码", "许可证"].map((label) =>
     appGroup.indexOf(`label="${label}"`),
   );
   assert.ok(
     rowOrder.every((pos, i) => pos >= 0 && (i === 0 || pos > rowOrder[i - 1])),
-    "link rows stay ordered 版本 / 作者 / 源码 / 许可证 inside 应用",
+    "link rows stay ordered 作者 / 源码 / 许可证 inside 应用",
   );
   assert.equal(
     (about.match(/<span className="about-chip">内置<\/span>/g) ?? []).length,
     3,
     "exactly the three engine rows carry the 内置 chip",
   );
+  const ghostAt = about.indexOf('<div className="about-ghost">');
+  assert.ok(ghostAt > 0, "the ghost row groups exist");
   assert.equal(
-    about.includes("mcard"),
+    about.slice(ghostAt).includes("mcard"),
     false,
-    "the compact About section is unboxed: no card surface",
+    "the ghost row groups stay unboxed: the update card lives above them",
   );
   for (const legacy of [
     "about-hero",
@@ -132,21 +134,32 @@ test("About renders two h3 groups of compact rows, with no card surface", () => 
   }
 });
 
-test("version is shown once, in the 版本 link row", () => {
-  assert.equal(
-    (about.match(/\{versionLabel\}/g) ?? []).length,
-    1,
-    "the version label renders exactly once (the 版本 row)",
+test("the update card owns the version line and the auto-update switch", () => {
+  assert.match(about, /<div className="mcard update-card">/);
+  assert.match(
+    about,
+    /<div className="set-name">版本<\/div>\s*<div className="set-desc">\{copy\.desc\}<\/div>/,
+  );
+  assert.match(about, /<div className="set-name">自动更新<\/div>/);
+  assert.match(about, /describeUpdate\(status\)/);
+  assert.match(about, /role="switch"[\s\S]{0,400}?aria-checked=\{autoUpdateOn\}/);
+  assert.match(
+    about,
+    /draft\.patch\(\{ auto_update_enabled: !settings\.auto_update_enabled \}\)/,
+    "the switch patches the shared settings draft, which triggers the backend download state change on save",
   );
   assert.match(
     about,
-    /label="版本"\s*value=\{versionLabel\}\s*title="打开发行说明"\s*url=\{releaseUrl\(version\)\}/,
+    /releaseUrl\(version\)/,
+    "查看更新说明 opens the release page of the known update",
   );
-  // No pill or second version display remains in the header.
+  // The old header version row is gone; the card's status line is the only
+  // version display.
+  assert.equal(about.includes("versionLabel"), false);
   assert.doesNotMatch(about, /ver-pill|about-ver/);
 });
 
-test("all five external actions are real buttons wired through openExternal", () => {
+test("all external actions are real buttons wired through openExternal", () => {
   assert.match(about, /function AboutLink\(\{ label, value, title, url \}: AboutLinkProps\)/);
   assert.match(about, /<button\s+type="button"\s+className="about-row about-link"/);
   assert.match(about, /data-action="open-external"/);
@@ -237,6 +250,24 @@ test("about CSS keeps the compact row metrics, states and 16px text column", () 
   const note = cssBlock(".about-note");
   assert.equal(lastValue(note, "padding"), "0 16px");
   assert.equal(lastValue(note, "color"), "var(--ink-2)");
+});
+
+test("update card CSS uses the settings card materials and tokens", () => {
+  assert.equal(
+    lastValue(cssBlock(".mcard .set-row.update-block"), "flex-direction"),
+    "column",
+  );
+  assert.equal(
+    lastValue(cssBlock(".mcard .set-row.update-block"), "align-items"),
+    "stretch",
+  );
+  assert.equal(lastValue(cssBlock(".update-top"), "justify-content"), "space-between");
+  const notes = cssBlock(".update-notes");
+  assert.equal(lastValue(notes, "background"), "var(--neutral-60)");
+  assert.equal(lastValue(notes, "border-radius"), "var(--r-md)");
+  assert.equal(lastValue(cssBlock(".update-notes-text"), "white-space"), "pre-line");
+  assert.equal(lastValue(cssBlock(".update-notes-link"), "color"), "var(--blue-ink)");
+  assert.equal(lastValue(cssBlock(".set-row.update-block .progress"), "margin-top"), "0");
 });
 
 test("settings cards use the deepseek-light hairline material, not a filled slab", () => {

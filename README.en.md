@@ -45,6 +45,8 @@ Video Fetch (影取) is a lightweight desktop video downloader supporting Bilibi
    - Linux arm64: `Video-Fetch-v*-Linux-arm64.AppImage` / `.deb`
 3. Install and open the app
 
+Once installed, you can enable "自动更新" (auto-update) under 设置 → 关于 (off by default): new versions download in the background and prompt you to restart and install. In-app updates support Windows (MSI and exe), macOS, and Linux AppImage; Linux `.deb` installs update through the system package manager or a fresh download.
+
 The installers are **not code-signed**, so your system will show a warning the first time you open the app. Follow the steps below.
 
 ### macOS
