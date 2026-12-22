@@ -12,6 +12,9 @@ interface ConfirmDialogProps {
   /** When true, confirm button uses btn-danger */
   danger?: boolean;
   busy?: boolean;
+  /** Trigger to restore focus to on close; capture it before opening can
+   *  make the trigger inert (inert blur drops focus to body). */
+  opener?: HTMLElement | null;
   onCancel: () => void;
   onConfirm: () => void;
 }
@@ -24,13 +27,14 @@ export function ConfirmDialog({
   cancelLabel = "关闭",
   danger = false,
   busy = false,
+  opener,
   onCancel,
   onConfirm,
 }: ConfirmDialogProps) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   // Escape stays consumed while busy so a nested dialog underneath stays open.
-  useModalFocus(open, panelRef, undefined, () => {
+  useModalFocus(open, panelRef, opener, () => {
     if (!busy) onCancel();
   });
 

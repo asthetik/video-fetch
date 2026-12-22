@@ -19,6 +19,7 @@ const modal = read("components/settings/SettingsModal.tsx");
 const sidebar = read("components/Sidebar.tsx");
 const prompt = read("components/UpdatePrompt.tsx");
 const overlay = read("components/UpdateInstallingOverlay.tsx");
+const confirm = read("components/ConfirmDialog.tsx");
 const shell = read("styles/shell.css");
 const components = read("styles/components.css");
 
@@ -151,6 +152,17 @@ test("App gates install on the backend outcome and confirms blocked restarts", (
     /if \(installing && settingsModal\.open\) \{\s*closeSettings\(\);/,
   );
   assert.match(app, /inert=\{settingsModal\.open \|\| installing\}/);
+  assert.match(app, /opener=\{installOpenerRef\.current\}/);
+  assert.match(
+    app,
+    /installOpenerRef\.current =\s*document\.activeElement instanceof HTMLElement &&\s*document\.activeElement !== document\.body\s*\? document\.activeElement\s*: null;/,
+    "the confirm dialog opener must be captured before the prompt turns inert",
+  );
+  assert.match(
+    confirm,
+    /useModalFocus\(open, panelRef, opener, \(\) => \{/,
+    "ConfirmDialog must restore focus to the caller-supplied opener",
+  );
   // The restart confirmation is single-flight, installable-scoped and self-clearing.
   assert.match(app, /if \(installRequestRef\.current\) \{\s*return;/);
   assert.match(
@@ -210,7 +222,13 @@ test("prompt card and installing overlay render their pinned copy and actions", 
   assert.match(overlay, /应用即将关闭，完成后会自动重新打开。/);
   assert.match(overlay, /role="alertdialog"/);
   assert.match(overlay, /aria-modal="true"/);
-  assert.match(overlay, /cardRef\.current\?\.focus\(\)/);
+  // The initial focus must precede the Tab trap's own focus call, or the
+  // trap's identical expression would mask a missing initial focus.
+  assert.match(
+    overlay,
+    /cardRef\.current\?\.focus\(\);\s*const keepFocus/,
+    "the overlay must focus its dialog before installing the Tab trap",
+  );
   // On failure the overlay unmounts and hands focus to a focusable opener or 关于.
   assert.match(overlay, /restorableFocusTarget\(previous, document,/);
   assert.match(overlay, /querySelector<HTMLElement>\('\[data-nav="about"\]'\)/);

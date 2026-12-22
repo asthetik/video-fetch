@@ -89,7 +89,16 @@ function App() {
       installRequestRef.current = false;
     }
   }, [installUpdate]);
+  const installOpenerRef = useRef<HTMLElement | null>(null);
   const requestInstallAction = useCallback(() => {
+    // Capture the trigger before a blocked outcome opens the confirm dialog
+    // in the same commit that makes the prompt card inert (which blurs focus
+    // to body), so cancelling can restore focus to the trigger.
+    installOpenerRef.current =
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement !== document.body
+        ? document.activeElement
+        : null;
     void requestInstall();
   }, [requestInstall]);
   const confirmRestartInstall = useCallback(async () => {
@@ -392,6 +401,7 @@ function App() {
       />
       <ConfirmDialog
         open={confirmRestartOpen}
+        opener={installOpenerRef.current}
         title="重启并安装更新？"
         message={restartConfirmMessage(
           updateStatus?.availableVersion ?? "",

@@ -275,9 +275,12 @@ where
     }
 }
 
-/// Best-effort panic record: the non-blocking writer's buffer dies with the
-/// process, so panics are appended straight to the active file before the
-/// previous hook (default stderr print) runs.
+/// Best-effort panic record: appended straight to the active file before the
+/// previous hook (default stderr print) runs. Writing directly instead of
+/// through the tracing subscriber works even before the subscriber is
+/// installed or when logging degraded to stderr, and avoids relocking the
+/// shared Rotator mutex, which this thread may already hold (a panic inside a
+/// log write) or which may be poisoned.
 fn install_panic_hook(logs_dir: &Path) {
     let active = logs_dir.join(ACTIVE_LOG_NAME);
     let previous = std::panic::take_hook();
@@ -316,15 +319,36 @@ fn parse_file_name(name: &str) -> Option<(NaiveDate, u32)> {
     Some((date, seq))
 }
 
-fn open_append(path: &Path) -> AppResult<File> {
+fn append_restriction_warning(file: &File, path: &Path, error: &std::io::Error) {
+    let line = format!(
+        "{} WARN log: could not restrict {} to owner-only: {}; it may be readable by other local users\n",
+        chrono::Local::now().to_rfc3339(),
+        sanitize_log_line(&path.display().to_string()),
+        sanitize_log_line(&error.to_string())
+    );
+    let mut handle = file;
+    let _ = handle.write_all(line.as_bytes());
+}
+
+fn open_append_with(
+    path: &Path,
+    restrict: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> AppResult<File> {
     let file = OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
         .map_err(|e| AppError::Message(format!("打开日志文件失败: {e}")))?;
-    crate::fsutil::restrict_private_file_perms(path)
-        .unwrap_or_else(|e| crate::fsutil::warn_unrestricted(path, &e));
+    if let Err(error) = restrict(path) {
+        // Runs while SharedWriter holds the Rotator lock: tracing here would
+        // re-enter the same mutex and deadlock. Append directly instead.
+        append_restriction_warning(&file, path, &error);
+    }
     Ok(file)
+}
+
+fn open_append(path: &Path) -> AppResult<File> {
+    open_append_with(path, crate::fsutil::restrict_private_file_perms)
 }
 
 /// Size-only rotating log writer:
@@ -613,6 +637,42 @@ mod tests {
 
     fn dir() -> tempfile::TempDir {
         tempfile::tempdir().expect("tempdir")
+    }
+
+    #[test]
+    fn open_append_writes_the_restriction_warning_without_tracing() {
+        let d = dir();
+        let path = d.path().join(ACTIVE_LOG_NAME);
+        open_append_with(&path, |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "chmod denied",
+            ))
+        })
+        .unwrap();
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(content.contains("WARN log: could not restrict"));
+        assert!(content.contains("chmod denied"));
+        assert!(content.ends_with('\n'));
+    }
+
+    #[test]
+    fn restriction_warning_is_written_directly_to_the_log_file() {
+        let d = dir();
+        let path = d.path().join(ACTIVE_LOG_NAME);
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        append_restriction_warning(
+            &file,
+            Path::new("/tmp/x y"),
+            &std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+        );
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(content.contains("WARN log: could not restrict /tmp/x y to owner-only: denied"));
+        assert!(content.ends_with('\n'));
     }
 
     #[test]

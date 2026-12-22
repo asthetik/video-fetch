@@ -20,6 +20,7 @@ from gen_latest_json import (
     minisign_key_id,
     minisign_signed_version,
     platform_assets,
+    strip_inline_code,
 )
 
 VERSION = "0.4.11"
@@ -193,6 +194,23 @@ class TestPlatformAssets(unittest.TestCase):
             asset_filename("macOS", "arm64", "v0.4.11", "app.tar.gz"),
             "Video-Fetch-v0.4.11-macOS.app.tar.gz",
         )
+
+
+class TestStripInlineCode(unittest.TestCase):
+    def test_equal_length_runs_pair_and_unmatched_runs_stay_literal(self) -> None:
+        self.assertEqual(strip_inline_code("使用 `settings.json` 配置"), "使用 settings.json 配置")
+        # Double-backtick spans may contain single backticks.
+        self.assertEqual(strip_inline_code("修复 ``echo `date` `` 问题"), "修复 echo `date`  问题")
+        self.assertEqual(strip_inline_code("``a`b``"), "a`b")
+        # One surrounding space is trimmed when content starts and ends with one.
+        self.assertEqual(strip_inline_code("`` `code` ``"), "`code`")
+        # A lone run with no equal-length partner stays as written.
+        self.assertEqual(strip_inline_code("孤立 ` 未配对"), "孤立 ` 未配对")
+        self.assertEqual(
+            strip_inline_code("引号 ` 未配对，另一个 `x` 配对"),
+            "引号 未配对，另一个x` 配对",
+        )
+        self.assertEqual(strip_inline_code("未配对 `` 双引"), "未配对 `` 双引")
 
 
 class TestExtractNotes(unittest.TestCase):
