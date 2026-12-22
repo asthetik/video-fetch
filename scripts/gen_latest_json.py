@@ -155,12 +155,63 @@ def load_pubkey(tauri_conf: Path) -> str:
     return pubkey
 
 
+def strip_inline_code(line: str) -> str:
+    """Replace Markdown code spans with their text, CommonMark style.
+
+    A span opens with a run of backticks and closes with the next run of the
+    same length. Unmatched runs stay literal. Per CommonMark, a span whose
+    content starts and ends with a space (and is not all spaces) loses one
+    surrounding space.
+    """
+    out: list[str] = []
+    i = 0
+    length = len(line)
+    while i < length:
+        if line[i] != "`":
+            out.append(line[i])
+            i += 1
+            continue
+        run_end = i
+        while run_end < length and line[run_end] == "`":
+            run_end += 1
+        run_len = run_end - i
+        search = run_end
+        close_start = -1
+        while search < length:
+            if line[search] != "`":
+                search += 1
+                continue
+            close_end = search
+            while close_end < length and line[close_end] == "`":
+                close_end += 1
+            if close_end - search == run_len:
+                close_start = search
+                break
+            search = close_end
+        if close_start == -1:
+            out.append(line[i:run_end])
+            i = run_end
+            continue
+        content = line[run_end:close_start]
+        if (
+            len(content) >= 2
+            and content.startswith(" ")
+            and content.endswith(" ")
+            and content.strip(" ") != ""
+        ):
+            content = content[1:-1]
+        out.append(content)
+        i = close_start + run_len
+    return "".join(out)
+
+
 def extract_notes(version: str, changelog: str) -> str:
     """Pull the plain-text release notes for `version` out of CHANGELOG.md.
 
-    Section markers and `###` grouping lines are dropped, inline code
-    backticks are stripped (notes render as plain text in the About page),
-    and blank lines collapse so the manifest carries just the bullet lines.
+    Section markers and `###` grouping lines are dropped; inline code spans
+    are flattened to plain text (notes render as plain text in the About
+    page), and blank lines collapse so the manifest carries just the bullet
+    lines.
     """
     ver = normalize_version(version)
     heading = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n", changelog, re.M)
@@ -175,7 +226,7 @@ def extract_notes(version: str, changelog: str) -> str:
         line = raw.strip()
         if not line or line.startswith("### "):
             continue
-        lines.append(re.sub(r"`([^`\n]+)`", r"\1", line))
+        lines.append(strip_inline_code(line))
     return "\n".join(lines)
 
 

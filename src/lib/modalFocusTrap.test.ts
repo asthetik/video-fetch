@@ -199,7 +199,7 @@ test("Escape handlers only fire on the top modal, regardless of where focus sits
   );
   assert.match(
     confirm,
-    /useModalFocus\(open, panelRef, undefined, \(\) => \{\s*if \(!busy\) onCancel\(\);\s*\}\);/,
+    /useModalFocus\(open, panelRef, opener, \(\) => \{\s*if \(!busy\) onCancel\(\);\s*\}\);/,
     "a busy ConfirmDialog must still consume Escape without cancelling, so a nested dialog underneath stays open",
   );
   assert.doesNotMatch(
