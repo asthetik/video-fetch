@@ -20,6 +20,7 @@ import re
 from bisect import bisect_left
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 from release_asset_name import asset_filename, normalize_version
 
@@ -158,7 +159,99 @@ def load_pubkey(tauri_conf: Path) -> str:
 
 _ASCII_PUNCTUATION = frozenset(r"""!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~""")
 _LINE_ENDING = re.compile(r"\r\n|\r|\n")
-_LIST_ITEM = re.compile(r"(?:[-*+]|\d+[.)])\s")
+
+
+class _ListMarker(NamedTuple):
+    indent: int
+    ordered: bool
+    start: int | None
+    empty: bool
+    content_indent: int
+
+
+class _BlockRole(NamedTuple):
+    paragraph: bool
+    marker_indent: int
+    content_indent: int
+
+
+_PARAGRAPH_ROLE = _BlockRole(True, 0, 0)
+
+
+def _leading_indent(raw: str) -> tuple[int, int]:
+    columns = 0
+    index = 0
+    while index < len(raw):
+        ch = raw[index]
+        if ch == " ":
+            columns += 1
+        elif ch == "\t":
+            columns += 4 - columns % 4
+        else:
+            break
+        index += 1
+    return columns, index
+
+
+def _parse_list_marker(raw: str) -> _ListMarker | None:
+    """Parse a CommonMark list marker: ASCII bullets or 1–9 ASCII digits with
+    `.`/`)`, followed by a space/tab or line end, under the leading indent."""
+    indent, marker_at = _leading_indent(raw)
+    rest = raw[marker_at:]
+    if not rest:
+        return None
+    if rest[0] in "-*+":
+        ordered = False
+        start = None
+        marker_len = 1
+    elif "0" <= rest[0] <= "9":
+        digits = 0
+        while digits < len(rest) and "0" <= rest[digits] <= "9":
+            digits += 1
+        if digits > 9 or rest[digits : digits + 1] not in (".", ")"):
+            return None
+        ordered = True
+        start = int(rest[:digits])
+        marker_len = digits + 1
+    else:
+        return None
+    after = rest[marker_len:]
+    if after and after[0] not in " \t":
+        return None
+    empty = not after.strip(" \t")
+    marker_end = indent + marker_len
+    if empty:
+        content_indent = marker_end + 1
+    else:
+        column = marker_end
+        for ch in after:
+            if ch == " ":
+                column += 1
+            elif ch == "\t":
+                column += 4 - column % 4
+            else:
+                break
+        spacing = column - marker_end
+        content_indent = marker_end + (spacing if spacing <= 4 else 1)
+    return _ListMarker(indent, ordered, start, empty, content_indent)
+
+
+def _starts_new_block(role: _BlockRole | None, marker: _ListMarker) -> bool:
+    # Paragraph interruption: a list can interrupt a paragraph only with a
+    # non-empty item, and ordered lists must start at 1. List items may be
+    # indented at most 3 spaces relative to their container; deeper-indented
+    # markers are code/continuation. An already-open list accepts empty
+    # sibling items.
+    interrupt = not marker.empty and (not marker.ordered or marker.start == 1)
+    if role is None:
+        return marker.indent <= 3
+    if role.paragraph:
+        return marker.indent <= 3 and interrupt
+    if marker.indent < role.content_indent:
+        return True
+    if marker.indent < role.content_indent + 4:
+        return interrupt
+    return False
 
 
 def strip_inline_code(text: str) -> str:
@@ -226,11 +319,13 @@ def strip_inline_code(text: str) -> str:
 def extract_notes(version: str, changelog: str) -> str:
     """Pull the plain-text release notes for `version` out of CHANGELOG.md.
 
-    Section markers and `###` grouping lines are dropped; each list item or
-    paragraph is flattened independently (inline code spans may continue on
-    the item's continuation lines, never across items) because notes render
-    as plain text in the About page. Blank lines collapse and the manifest
-    carries just the bullet lines.
+    Section markers and `###` grouping lines are dropped. Each list item or
+    paragraph is flattened independently so inline code spans only continue
+    within the same block: list markers follow CommonMark's ASCII marker,
+    indentation and paragraph-interruption rules (a paragraph only yields to
+    a non-empty item, ordered lists only when starting at 1; items keep their
+    own continuation lines). Blank lines collapse and the manifest carries
+    just the text lines; notes render as plain text in the About page.
     """
     ver = normalize_version(version)
     heading = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n", changelog, re.M)
@@ -242,19 +337,24 @@ def extract_notes(version: str, changelog: str) -> str:
         rest = rest[:next_heading.start()]
     blocks: list[list[str]] = []
     current: list[str] = []
+    role: _BlockRole | None = None
     for raw in rest.splitlines():
         line = raw.strip()
         if not line or line.startswith("### "):
             if current:
                 blocks.append(current)
                 current = []
+            role = None
             continue
-        if _LIST_ITEM.match(line):
+        marker = _parse_list_marker(raw)
+        if marker is not None and _starts_new_block(role, marker):
             if current:
                 blocks.append(current)
-            current = [line]
-        else:
-            current.append(line)
+                current = []
+            role = _BlockRole(False, marker.indent, marker.content_indent)
+        elif not current:
+            role = _PARAGRAPH_ROLE
+        current.append(line)
     if current:
         blocks.append(current)
     return "\n".join(strip_inline_code("\n".join(block)) for block in blocks)
