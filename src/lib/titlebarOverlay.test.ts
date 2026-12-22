@@ -273,7 +273,10 @@ test("macOS collapsed rail holds the traffic lights and centers the rail control
   assert.equal(railWidth, 80, "the macOS rail override sets the collapsed width");
   const pos = mac.app.windows[0].trafficLightPosition as { x: number; y: number };
   // tao keeps the buttons' native pitch: macOS 26+ spaces them about 24px
-  // apart with 14px buttons, so the zoom button reaches x + 2*24 + 14 = 78px.
+  // apart with 14px buttons, so the zoom button reaches x + 2*24 + 14 = 78px
+  // (measured ~77px right edge in macOS 27 screenshots); older macOS (20px
+  // pitch, 12px buttons) reaches 68px. Re-measure and update the rail width
+  // and these numbers together if a future macOS changes the button metrics.
   const zoomRight = pos.x + 2 * 24 + 14;
   assert.ok(
     railWidth >= zoomRight,
