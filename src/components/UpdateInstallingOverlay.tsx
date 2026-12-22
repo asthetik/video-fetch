@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Loader2 } from "lucide-react";
+import { restorableFocusTarget } from "../lib/updateUi";
 
 interface UpdateInstallingOverlayProps {
   visible: boolean;
@@ -11,9 +12,11 @@ export function UpdateInstallingOverlay({
 }: UpdateInstallingOverlayProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   // Move focus onto the alert dialog so keyboard users cannot tab back into
-  // the (inert) app and screen readers announce the pending restart. On a
-  // failed install the overlay unmounts: hand focus back to the opener, or
-  // to the sidebar 关于 entry when the modal that opened it is gone.
+  // the (inert) app and screen readers announce the pending restart. A
+  // document-level Tab trap keeps focus on the dialog even after a click off
+  // the card. On a failed install the overlay unmounts: hand focus back to
+  // the opener when it is still focusable, or to the sidebar 关于 entry when
+  // the prompt or dialog that opened it unmounted.
   useEffect(() => {
     if (!visible) {
       return;
@@ -23,12 +26,20 @@ export function UpdateInstallingOverlay({
         ? document.activeElement
         : null;
     cardRef.current?.focus();
+    const keepFocus = (event: KeyboardEvent) => {
+      // No tabbable controls live in the overlay: keep Tab on the dialog so
+      // focus cannot escape to toasts or browser chrome mid-install.
+      if (event.key === "Tab") {
+        event.preventDefault();
+        cardRef.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", keepFocus, true);
     return () => {
-      const target =
-        previous && previous.isConnected
-          ? previous
-          : document.querySelector<HTMLElement>('[data-nav="about"]');
-      target?.focus();
+      document.removeEventListener("keydown", keepFocus, true);
+      restorableFocusTarget(previous, document, () =>
+        document.querySelector<HTMLElement>('[data-nav="about"]'),
+      )?.focus();
     };
   }, [visible]);
   if (!visible) {
@@ -43,14 +54,6 @@ export function UpdateInstallingOverlay({
         aria-label="正在重启并安装更新"
         tabIndex={-1}
         ref={cardRef}
-        onKeyDown={(event) => {
-          // No tabbable controls live in the overlay: keep Tab on the dialog
-          // so focus cannot escape to toasts or browser chrome mid-install.
-          if (event.key === "Tab") {
-            event.preventDefault();
-            event.currentTarget.focus();
-          }
-        }}
       >
         <Loader2
           className="update-spin update-installing-icon"

@@ -52,7 +52,7 @@ CHANGELOG = """# Changelog
 ### Added
 
 - 新增「自动更新」开关：检测到新版本后自动在后台下载。
-- 更新说明会显示在关于页。
+- 更新说明会显示在 `关于页`。
 
 ### Fixed
 
@@ -201,7 +201,7 @@ class TestExtractNotes(unittest.TestCase):
         self.assertEqual(
             notes,
             "- 新增「自动更新」开关：检测到新版本后自动在后台下载。\n"
-            "- 更新说明会显示在关于页。\n"
+            "- 更新说明会显示在 关于页。\n"
             "- 修复一处竞态。",
         )
         self.assertNotIn("旧条目", notes)

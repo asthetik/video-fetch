@@ -58,7 +58,6 @@ md-5 = "0.11.0"
 percent-encoding = "2.3.2"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["fmt", "env-filter", "time", "local-time"] }
-tracing-appender = "0.2.5"
 tauri-plugin-updater = "2.14.1"
 
 [dev-dependencies]

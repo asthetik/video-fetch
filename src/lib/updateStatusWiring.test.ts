@@ -151,20 +151,21 @@ test("App gates install on the backend outcome and confirms blocked restarts", (
     /if \(installing && settingsModal\.open\) \{\s*closeSettings\(\);/,
   );
   assert.match(app, /inert=\{settingsModal\.open \|\| installing\}/);
-  // The restart confirmation is single-flight, ready-scoped and self-clearing.
+  // The restart confirmation is single-flight, installable-scoped and self-clearing.
   assert.match(app, /if \(installRequestRef\.current\) \{\s*return;/);
   assert.match(
     app,
-    /outcome\.kind === "blocked" &&\s*updateStatusRef\.current\?\.phase === "ready"/,
+    /outcome\.kind === "blocked" &&\s*installableUpdate\(updateStatusRef\.current\)/,
   );
   assert.match(
     app,
-    /if \(updateStatus\?\.phase !== "ready" && blockedInstallJobs !== null\) \{\s*setBlockedInstallJobs\(null\);/,
+    /if \(!installableUpdate\(updateStatus\) && blockedInstallJobs !== null\) \{\s*setBlockedInstallJobs\(null\);/,
   );
   assert.match(
     app,
-    /open=\{blockedInstallJobs !== null && updateStatus\?\.phase === "ready"\}/,
+    /const confirmRestartOpen =\s*blockedInstallJobs !== null && installableUpdate\(updateStatus\);/,
   );
+  assert.match(app, /open=\{confirmRestartOpen\}/);
   // Install failures are never silent when the About page is closed.
   assert.match(
     app,
@@ -173,10 +174,15 @@ test("App gates install on the backend outcome and confirms blocked restarts", (
   assert.match(app, /if \(installFailed\) \{\s*toast\.error\("安装更新失败"/);
   // Toasts lift above the prompt card while it is visible.
   assert.match(app, /offset=\{promptShown \? \{ bottom: 152 \} : undefined\}/);
-  // Toasts drop below the installing overlay while it is up, and the prompt
-  // card leaves the accessibility tree while the settings modal is open.
+  // Toasts drop below the installing overlay while it is up, leave the tab
+  // order and accessibility tree (so sonner's Alt+T cannot focus them), and
+  // the prompt card leaves the accessibility tree while the settings modal is open.
   assert.match(app, /style=\{installing \? \{ zIndex: 1000 \} : undefined\}/);
-  assert.match(app, /suppressed=\{settingsModal\.open\}/);
+  assert.match(
+    app,
+    /<div\s+inert=\{installing \|\| undefined\}\s+aria-hidden=\{installing \|\| undefined\}\s*>\s*<Toaster/,
+  );
+  assert.match(app, /suppressed=\{settingsModal\.open \|\| confirmRestartOpen\}/);
 });
 
 test("Sidebar renders the badge only on the 关于 row and keeps the row the single control", () => {
@@ -205,11 +211,17 @@ test("prompt card and installing overlay render their pinned copy and actions", 
   assert.match(overlay, /role="alertdialog"/);
   assert.match(overlay, /aria-modal="true"/);
   assert.match(overlay, /cardRef\.current\?\.focus\(\)/);
-  // On failure the overlay unmounts and hands focus to the opener or 关于.
-  assert.match(overlay, /previous\.isConnected/);
+  // On failure the overlay unmounts and hands focus to a focusable opener or 关于.
+  assert.match(overlay, /restorableFocusTarget\(previous, document,/);
   assert.match(overlay, /querySelector<HTMLElement>\('\[data-nav="about"\]'\)/);
-  // No tabbable controls exist in the overlay: Tab must stay on the dialog.
-  assert.match(overlay, /onKeyDown=\{\(event\) => \{[\s\S]{0,180}?event\.key === "Tab"[\s\S]{0,120}?event\.preventDefault\(\);[\s\S]{0,80}?event\.currentTarget\.focus\(\);/);
+  // No tabbable controls exist in the overlay: a document-level Tab trap
+  // keeps focus on the dialog even after a click off the card.
+  assert.match(overlay, /document\.addEventListener\("keydown", keepFocus, true\)/);
+  assert.match(
+    overlay,
+    /if \(event\.key === "Tab"\) \{\s*event\.preventDefault\(\);\s*cardRef\.current\?\.focus\(\);/,
+  );
+  assert.match(overlay, /document\.removeEventListener\("keydown", keepFocus, true\)/);
 });
 
 test("badge and overlay CSS keep their anchors, materials and stacking order", () => {
