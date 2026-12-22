@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { useModalFocus } from "../../lib/useModalFocus";
+import type { UpdateController } from "../../hooks/useUpdateStatus";
 import { AboutSection } from "./AboutSection";
 import { DownloadSection } from "./DownloadSection";
 import { LoginSection } from "./LoginSection";
@@ -20,6 +21,8 @@ import type { SettingsModalState, SettingsSection } from "./types";
 interface SettingsModalProps {
   state: SettingsModalState;
   opener?: HTMLElement | null;
+  update: UpdateController;
+  onRequestInstall: () => void;
   onSectionChange: (section: SettingsSection) => void;
   onClose: () => void;
 }
@@ -59,6 +62,8 @@ const SECTIONS: {
 export function SettingsModal({
   state,
   opener,
+  update,
+  onRequestInstall,
   onSectionChange,
   onClose,
 }: SettingsModalProps) {
@@ -71,6 +76,8 @@ export function SettingsModal({
     <SettingsModalBody
       section={state.section}
       opener={opener}
+      update={update}
+      onRequestInstall={onRequestInstall}
       onSectionChange={onSectionChange}
       onClose={onClose}
     />
@@ -80,6 +87,8 @@ export function SettingsModal({
 interface SettingsModalBodyProps {
   section: SettingsSection;
   opener?: HTMLElement | null;
+  update: UpdateController;
+  onRequestInstall: () => void;
   onSectionChange: (section: SettingsSection) => void;
   onClose: () => void;
 }
@@ -87,6 +96,8 @@ interface SettingsModalBodyProps {
 function SettingsModalBody({
   section,
   opener,
+  update,
+  onRequestInstall,
   onSectionChange,
   onClose,
 }: SettingsModalBodyProps) {
@@ -164,7 +175,12 @@ function SettingsModalBody({
           <DownloadSection active={section === "download"} draft={draft} />
           <NamingSection active={section === "naming"} draft={draft} />
           <LoginSection active={section === "login"} />
-          <AboutSection active={section === "about"} />
+          <AboutSection
+            active={section === "about"}
+            draft={draft}
+            update={update}
+            onRequestInstall={onRequestInstall}
+          />
         </div>
       </div>
     </div>,

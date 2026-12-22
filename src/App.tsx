@@ -2,10 +2,22 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { MotionConfig } from "motion/react";
 import { toast, Toaster } from "sonner";
 import { PageTransition, type AppPage } from "./components/PageTransition";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 import { DownloadQueue } from "./components/DownloadQueue";
 import { Sidebar } from "./components/Sidebar";
+import { UpdateInstallingOverlay } from "./components/UpdateInstallingOverlay";
+import { UpdatePrompt } from "./components/UpdatePrompt";
 import { useTheme } from "./hooks/useTheme";
+import { useUpdateStatus } from "./hooks/useUpdateStatus";
+import { toErrorMessage } from "./lib/asyncAction";
 import { readSidebarPref, writeSidebarPref } from "./lib/sidebarPref";
+import {
+  promptVisible,
+  readDismissedVersion,
+  restartConfirmMessage,
+  sidebarBadge,
+  writeDismissedVersion,
+} from "./lib/updateUi";
 import { api } from "./lib/tauri";
 import {
   SOURCE_IDS,
@@ -26,11 +38,78 @@ import "./styles.css";
 
 function App() {
   const { resolved } = useTheme();
+  const update = useUpdateStatus();
+  const updateStatus = update.status;
+  const { install: installUpdate, refresh: refreshUpdate } = update;
+  const [dismissedVersion, setDismissedVersion] = useState<string | null>(
+    readDismissedVersion,
+  );
+  const promptShown = promptVisible(updateStatus, dismissedVersion);
+  useEffect(() => {
+    if (!promptShown) {
+      return;
+    }
+    // Re-read the snapshot while the prompt is up so the "downloads in
+    // progress" warning follows job state changes while the modal is closed.
+    const timer = window.setInterval(() => void refreshUpdate(), 5000);
+    return () => window.clearInterval(timer);
+  }, [promptShown, refreshUpdate]);
+  const dismissPrompt = useCallback((version: string) => {
+    writeDismissedVersion(version);
+    setDismissedVersion(version);
+  }, []);
+  // Set when the backend reported active downloads; drives the restart
+  // confirmation dialog. Null when there is nothing to confirm.
+  const [blockedInstallJobs, setBlockedInstallJobs] = useState<number | null>(
+    null,
+  );
+  const requestInstall = useCallback(async () => {
+    try {
+      const outcome = await installUpdate(false);
+      if (outcome.kind === "blocked") {
+        setBlockedInstallJobs(outcome.activeJobs);
+      }
+    } catch (err) {
+      toast.error("安装更新失败", { description: toErrorMessage(err) });
+    }
+  }, [installUpdate]);
+  const requestInstallAction = useCallback(() => {
+    void requestInstall();
+  }, [requestInstall]);
+  const confirmRestartInstall = useCallback(async () => {
+    setBlockedInstallJobs(null);
+    try {
+      await installUpdate(true);
+    } catch (err) {
+      toast.error("安装更新失败", { description: toErrorMessage(err) });
+    }
+  }, [installUpdate]);
   const [page, setPage] = useState<AppPage>("bilibili");
   const [settingsModal, setSettingsModal] = useState<SettingsModalState>({
     open: false,
     section: "look",
   });
+  const installing = updateStatus?.phase === "installing";
+  const installFailed =
+    updateStatus?.phase === "error" && updateStatus.errorKind === "install";
+  // Installing closes the settings modal: the overlay owns focus, and the
+  // modal's focus trap must not stay active behind it.
+  useEffect(() => {
+    if (!installing) {
+      return;
+    }
+    setSettingsModal((prev) => (prev.open ? { ...prev, open: false } : prev));
+  }, [installing]);
+  // Install failures surface as a toast so a retry from the prompt card is
+  // never silently swallowed while the About page is closed.
+  useEffect(() => {
+    if (installFailed) {
+      toast.error("安装更新失败", {
+        id: "update-install-failed",
+        description: "请关闭占用安装目录的程序，或检查写入权限后重试",
+      });
+    }
+  }, [installFailed]);
   const settingsOpenerRef = useRef<HTMLElement | null>(null);
   const openSettings = useCallback(
     (section: SettingsSection, opener?: HTMLElement) => {
@@ -189,8 +268,8 @@ function App() {
     <MotionConfig reducedMotion="user">
       <div
         className="app"
-        inert={settingsModal.open}
-        aria-hidden={settingsModal.open || undefined}
+        inert={settingsModal.open || installing}
+        aria-hidden={settingsModal.open || installing || undefined}
       >
         <div
           className={sidebarCollapsed ? "titlebar-strip collapsed" : "titlebar-strip"}
@@ -200,6 +279,7 @@ function App() {
         <Sidebar
           page={page}
           collapsed={sidebarCollapsed}
+          updateBadge={sidebarBadge(updateStatus)}
           onToggleCollapsed={handleToggleSidebar}
           onNavigate={setPage}
           onOpenSettings={openSettings}
@@ -255,13 +335,35 @@ function App() {
         position="bottom-right"
         theme={resolved}
         toastOptions={{ className: "app-toast" }}
+        offset={promptShown ? { bottom: 152 } : undefined}
+      />
+      <UpdatePrompt
+        status={updateStatus}
+        dismissedVersion={dismissedVersion}
+        onLater={dismissPrompt}
+        onInstall={requestInstallAction}
       />
       <SettingsModal
         state={settingsModal}
         opener={settingsOpenerRef.current}
+        update={update}
+        onRequestInstall={requestInstallAction}
         onSectionChange={handleSettingsSection}
         onClose={closeSettings}
       />
+      <ConfirmDialog
+        open={blockedInstallJobs !== null}
+        title="重启并安装更新？"
+        message={restartConfirmMessage(
+          updateStatus?.availableVersion ?? "",
+          blockedInstallJobs ?? 0,
+        )}
+        confirmLabel="仍要重启并安装"
+        cancelLabel="取消"
+        onCancel={() => setBlockedInstallJobs(null)}
+        onConfirm={() => void confirmRestartInstall()}
+      />
+      <UpdateInstallingOverlay visible={installing} />
     </MotionConfig>
   );
 }

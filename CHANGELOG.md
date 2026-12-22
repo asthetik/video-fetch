@@ -2,6 +2,17 @@
 
 本项目的版本说明集中记录于此，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.11] - 未发布
+
+### Added
+
+- 应用内自动更新：设置 → 关于 新增「版本与更新」卡片与「自动更新」开关（默认关闭，独立保存于 `settings.json`）。开启后检测到新版本即在后台下载，下载完成提示「重启并安装」；重启安装前若仍有进行中的下载任务会先弹确认。侧栏「关于」显示更新状态徽标（展开为「新版本 / N% / 重启更新」文字徽标，收起为图标角圆点），右下角弹出安装提示卡；关于页行内展示进度、更新说明与失败重试。更新包经 minisign 验签；Windows（MSI / NSIS exe）、macOS（Apple 芯片）与 Linux AppImage 支持应用内更新，Linux `.deb` 仅提示手动下载。
+- 发版流水线启用 `bundle.createUpdaterArtifacts` 并生成 `latest.json`：新增 `scripts/gen_latest_json.py`，按各平台 `.sig` 生成更新清单；缺任一平台签名时发布失败（不再产出缺平台的部分发布）。构建需在仓库配置 `TAURI_SIGNING_PRIVATE_KEY` 与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets。
+
+### Changed
+
+- 关于页的版本行并入「版本与更新」卡片；「应用」分组保留作者 / 源码 / 许可证。`AppSettings` 新增 `auto_update_enabled` 字段（旧 `settings.json` 缺省为关闭）。
+
 ## [0.4.10] - 2026-12-14
 
 ### Fixed

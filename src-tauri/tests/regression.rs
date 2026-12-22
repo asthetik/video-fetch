@@ -637,6 +637,7 @@ async fn youtube_job_downloads_with_deno_and_without_bilibili_cookies() {
         concurrency: 1,
         filename_template: "yt_clip.%(ext)s".into(),
         skip_existing: false,
+        ..AppSettings::default()
     };
     let cfg = YtDlpConfig {
         yt_dlp_path: wrapper,

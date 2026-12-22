@@ -112,7 +112,41 @@ export interface AppSettings {
   concurrency: number;
   filename_template: string;
   skip_existing: boolean;
+  /** Opt-in background download of new releases (设置 → 关于「自动更新」). */
+  auto_update_enabled: boolean;
 }
+
+export type UpdatePhase =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "error"
+  | "installing";
+
+export type UpdateErrorKind = "check" | "download" | "install";
+
+/** Backend `UpdateStatus` snapshot (`updater::UpdateStatus`, camelCase). */
+export interface UpdateStatus {
+  phase: UpdatePhase;
+  errorKind: UpdateErrorKind | null;
+  currentVersion: string;
+  availableVersion: string | null;
+  notes: string | null;
+  /** 0-100 while downloading with a known total; null otherwise. */
+  progress: number | null;
+  autoUpdateEnabled: boolean;
+  /** False on debug builds and Linux installs that are not an AppImage. */
+  supported: boolean;
+  activeJobs: number;
+}
+
+/** Backend `InstallOutcome` (tagged union on `kind`). */
+export type InstallOutcome =
+  | { kind: "started" }
+  | { kind: "blocked"; activeJobs: number };
 
 export interface CancelAllResult {
   cancelled: number;

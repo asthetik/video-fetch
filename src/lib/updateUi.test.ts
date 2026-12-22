@@ -1,0 +1,239 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  UPDATE_DISMISSED_KEY,
+  UPDATE_STATUS_EVENT,
+  describeUpdate,
+  promptJobsWarning,
+  promptVisible,
+  readDismissedVersion,
+  restartConfirmMessage,
+  showUpdateNotes,
+  sidebarBadge,
+  writeDismissedVersion,
+} from "./updateUi.ts";
+import type { UpdateStatus } from "../types.ts";
+
+function status(overrides: Partial<UpdateStatus>): UpdateStatus {
+  return {
+    phase: "idle",
+    errorKind: null,
+    currentVersion: "0.4.10",
+    availableVersion: null,
+    notes: null,
+    progress: null,
+    autoUpdateEnabled: false,
+    supported: true,
+    activeJobs: 0,
+    ...overrides,
+  };
+}
+
+const NEW = {
+  availableVersion: "0.4.11",
+  notes: "更新说明",
+} as const;
+
+test("event name and dismissal key are pinned to the backend and storage contract", () => {
+  assert.equal(UPDATE_STATUS_EVENT, "update://status");
+  assert.equal(UPDATE_DISMISSED_KEY, "videofetch.update.dismissedVersion");
+});
+
+test("sidebar badge maps every update phase to its pill text and title", () => {
+  assert.equal(sidebarBadge(null), null);
+  for (const phase of ["idle", "checking", "up_to_date", "installing"] as const) {
+    assert.equal(sidebarBadge(status({ phase })), null, `${phase} shows no badge`);
+  }
+  assert.deepEqual(sidebarBadge(status({ phase: "available", ...NEW })), {
+    text: "新版本",
+    title: "发现新版本 v0.4.11，点击打开关于页",
+  });
+  assert.deepEqual(
+    sidebarBadge(status({ phase: "downloading", progress: 42, ...NEW })),
+    {
+      text: "42%",
+      title: "正在下载更新 v0.4.11（42%），点击打开关于页",
+    },
+  );
+  assert.deepEqual(
+    sidebarBadge(status({ phase: "downloading", progress: null, ...NEW })),
+    {
+      text: "更新中",
+      title: "正在下载更新 v0.4.11（更新中），点击打开关于页",
+    },
+  );
+  assert.deepEqual(sidebarBadge(status({ phase: "ready", ...NEW })), {
+    text: "重启更新",
+    title: "新版本 v0.4.11 已下载，点击打开关于页安装",
+  });
+  assert.equal(
+    sidebarBadge(status({ phase: "error", errorKind: "download", ...NEW }))
+      ?.text,
+    "新版本",
+  );
+  assert.equal(
+    sidebarBadge(status({ phase: "error", errorKind: "install", ...NEW }))?.text,
+    "安装失败",
+  );
+  assert.equal(
+    sidebarBadge(status({ phase: "error", errorKind: "check" })),
+    null,
+    "a failed check with no known version shows no badge",
+  );
+});
+
+test("prompt visibility requires a ready version that was not dismissed", () => {
+  const ready = status({ phase: "ready", ...NEW });
+  assert.equal(promptVisible(ready, null), true);
+  assert.equal(promptVisible(ready, "0.4.11"), false);
+  assert.equal(promptVisible(ready, "0.4.9"), true, "another dismissed version does not hide it");
+  assert.equal(promptVisible(status({ phase: "available", ...NEW }), null), false);
+  assert.equal(promptVisible(status({ phase: "ready" }), null), false);
+  assert.equal(promptVisible(null, null), false);
+});
+
+test("dismissed version persists in localStorage and tolerates unavailable storage", () => {
+  const store = new Map<string, string>();
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, String(value));
+      },
+    },
+  });
+  try {
+    assert.equal(readDismissedVersion(), null);
+    writeDismissedVersion("0.4.11");
+    assert.equal(store.get(UPDATE_DISMISSED_KEY), "0.4.11");
+    assert.equal(readDismissedVersion(), "0.4.11");
+  } finally {
+    if (original) {
+      Object.defineProperty(globalThis, "localStorage", original);
+    } else {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
+  }
+  assert.equal(readDismissedVersion(), null, "missing storage degrades to null");
+  writeDismissedVersion("0.4.11");
+});
+
+test("describeUpdate covers every phase with its status line, hint and action", () => {
+  assert.deepEqual(describeUpdate(null), {
+    desc: "正在读取更新状态…",
+    hint: null,
+    action: null,
+  });
+  assert.deepEqual(describeUpdate(status({ phase: "idle" })), {
+    desc: "当前版本 v0.4.10",
+    hint: null,
+    action: "check",
+  });
+  assert.equal(
+    describeUpdate(status({ phase: "idle", supported: false })).action,
+    null,
+    "unsupported installs offer no check action",
+  );
+  assert.equal(describeUpdate(status({ phase: "checking" })).action, null);
+  assert.deepEqual(describeUpdate(status({ phase: "up_to_date" })), {
+    desc: "当前版本 v0.4.10，已是最新版本",
+    hint: null,
+    action: "check",
+  });
+  assert.deepEqual(describeUpdate(status({ phase: "available", ...NEW })), {
+    desc: "发现新版本 v0.4.11（当前 v0.4.10）",
+    hint: null,
+    action: "download",
+  });
+  assert.deepEqual(
+    describeUpdate(status({ phase: "downloading", progress: 42, ...NEW })),
+    {
+      desc: "正在下载更新 v0.4.11 · 42%",
+      hint: null,
+      action: null,
+    },
+  );
+  assert.equal(
+    describeUpdate(status({ phase: "downloading", progress: null, ...NEW })).desc,
+    "正在下载更新 v0.4.11",
+  );
+  assert.deepEqual(describeUpdate(status({ phase: "ready", ...NEW })), {
+    desc: "v0.4.11 已下载，重启后生效",
+    hint: null,
+    action: "install",
+  });
+  assert.deepEqual(
+    describeUpdate(status({ phase: "error", errorKind: "download", ...NEW })),
+    {
+      desc: "下载更新失败",
+      hint: "请检查网络连接后重试",
+      action: "retry",
+    },
+  );
+  assert.equal(
+    describeUpdate(
+      status({
+        phase: "error",
+        errorKind: "download",
+        autoUpdateEnabled: true,
+        ...NEW,
+      }),
+    ).hint,
+    "请检查网络连接后重试；自动更新会在下一轮检查时重试",
+  );
+  assert.deepEqual(
+    describeUpdate(status({ phase: "error", errorKind: "check" })),
+    {
+      desc: "检查更新失败",
+      hint: "请检查网络连接后重试",
+      action: "retry",
+    },
+  );
+  assert.deepEqual(
+    describeUpdate(status({ phase: "error", errorKind: "install", ...NEW })),
+    {
+      desc: "安装更新失败",
+      hint: "请关闭占用安装目录的程序，或检查写入权限后重试",
+      action: "retry",
+    },
+  );
+  assert.deepEqual(describeUpdate(status({ phase: "installing" })), {
+    desc: "正在安装更新…",
+    hint: null,
+    action: null,
+  });
+});
+
+test("release notes render only while an update version is known", () => {
+  assert.equal(showUpdateNotes(null), false);
+  assert.equal(showUpdateNotes(status({ phase: "up_to_date" })), false);
+  for (const phase of ["available", "downloading", "ready", "error"] as const) {
+    assert.equal(
+      showUpdateNotes(status({ phase, ...NEW })),
+      true,
+      `${phase} with a known version shows notes`,
+    );
+    assert.equal(
+      showUpdateNotes(status({ phase })),
+      false,
+      `${phase} without a known version hides notes`,
+    );
+  }
+  assert.equal(showUpdateNotes(status({ phase: "installing", ...NEW })), false);
+});
+
+test("prompt warning and restart confirmation copy handle singular and plural", () => {
+  assert.equal(promptJobsWarning(0), null);
+  assert.equal(promptJobsWarning(1), "有 1 个下载任务进行中，重启后会暂停。");
+  assert.equal(promptJobsWarning(3), "有 3 个下载任务进行中，重启后会暂停。");
+  assert.equal(
+    restartConfirmMessage("0.4.11", 1),
+    "更新到 v0.4.11 需要重启应用。还有 1 个下载任务进行中，重启会中断它；下次启动后任务会显示为已暂停，可手动继续。",
+  );
+  assert.equal(
+    restartConfirmMessage("0.4.11", 2),
+    "更新到 v0.4.11 需要重启应用。还有 2 个下载任务进行中，重启会中断它们；下次启动后任务会显示为已暂停，可手动继续。",
+  );
+});

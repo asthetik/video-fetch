@@ -1,8 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { getVersion } from "@tauri-apps/api/app";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ExternalLink } from "lucide-react";
-import packageJson from "../../../package.json";
+import { Download, ExternalLink, Loader2, RefreshCw } from "lucide-react";
 import { logUi } from "../../lib/activityLog";
 import { toErrorMessage } from "../../lib/asyncAction";
 import {
@@ -13,11 +11,15 @@ import {
   THIRD_PARTY_URL,
 } from "../../lib/links";
 import { api } from "../../lib/tauri";
+import {
+  describeUpdate,
+  showUpdateNotes,
+  type UpdateAction,
+} from "../../lib/updateUi";
+import type { UpdateController } from "../../hooks/useUpdateStatus";
 import type { EngineVersions } from "../../types";
 import { BrandMark } from "../BrandMark";
-
-/** Same source as release bumps (`package.json`); Tauri runtime may refine via getVersion(). */
-const PKG_VERSION = packageJson.version;
+import type { SettingsDraftController } from "./useSettingsDraft";
 
 async function openExternal(url: string) {
   try {
@@ -62,15 +64,23 @@ function AboutLink({ label, value, title, url }: AboutLinkProps) {
 
 interface AboutSectionProps {
   active: boolean;
+  draft: SettingsDraftController;
+  update: UpdateController;
+  /** Opens the restart confirmation (if needed) and starts installing. */
+  onRequestInstall: () => void;
 }
 
-export function AboutSection({ active }: AboutSectionProps) {
-  const [version, setVersion] = useState(PKG_VERSION);
+export function AboutSection({
+  active,
+  draft,
+  update,
+  onRequestInstall,
+}: AboutSectionProps) {
   const [engineVersions, setEngineVersions] = useState<EngineVersions>();
   const [started, setStarted] = useState(false);
   const requestedRef = useRef(false);
 
-  // Another section may be the one the modal opened on: do not hit getVersion /
+  // Another section may be the one the modal opened on: do not hit
   // getEngineVersions until About is actually visited.
   useEffect(() => {
     if (active && !requestedRef.current) {
@@ -84,13 +94,6 @@ export function AboutSection({ active }: AboutSectionProps) {
       return;
     }
     let cancelled = false;
-    void getVersion()
-      .then((v) => {
-        if (!cancelled) setVersion(v);
-      })
-      .catch(() => {
-        if (!cancelled) setVersion(PKG_VERSION);
-      });
     api
       .getEngineVersions()
       .then((v) => {
@@ -106,7 +109,106 @@ export function AboutSection({ active }: AboutSectionProps) {
     };
   }, [started]);
 
-  const versionLabel = `v${version}`;
+  const status = update.status;
+  const copy = describeUpdate(status);
+  const settings = draft.state.status === "ready" ? draft.state.data : null;
+  const autoUpdateOn = settings?.auto_update_enabled ?? false;
+  const version = status?.availableVersion ?? null;
+
+  const runAction = useCallback(
+    async (action: UpdateAction) => {
+      if (!status) return;
+      if (action === "install") {
+        onRequestInstall();
+        return;
+      }
+      if (action === "retry") {
+        // The retry target is whichever operation failed last. Install keeps
+        // its downloaded package; check and download re-run their requests.
+        if (status.errorKind === "install") {
+          onRequestInstall();
+          return;
+        }
+        if (status.errorKind === "check") {
+          await update.check();
+          return;
+        }
+        await update.download();
+        return;
+      }
+      if (action === "check") {
+        await update.check();
+        return;
+      }
+      await update.download();
+    },
+    [onRequestInstall, status, update],
+  );
+
+  function toggleAutoUpdate() {
+    if (!settings || !status?.supported) return;
+    // Patch is immediate (no debounce): the backend starts or discards the
+    // background download when save_settings applies the new value.
+    draft.patch({ auto_update_enabled: !settings.auto_update_enabled });
+  }
+
+  let actionButton = null;
+  if (status?.phase === "checking") {
+    actionButton = (
+      <button type="button" className="btn btn-outline" disabled>
+        <Loader2
+          className="update-spin"
+          size={14}
+          strokeWidth={2}
+          aria-hidden="true"
+        />
+        检查更新
+      </button>
+    );
+  } else if (copy.action === "check") {
+    actionButton = (
+      <button
+        type="button"
+        className="btn btn-outline"
+        onClick={() => void runAction("check")}
+      >
+        <RefreshCw size={14} strokeWidth={2} aria-hidden="true" />
+        检查更新
+      </button>
+    );
+  } else if (copy.action === "download") {
+    actionButton = (
+      <button
+        type="button"
+        className="btn btn-primary"
+        onClick={() => void runAction("download")}
+      >
+        <Download size={14} strokeWidth={2} aria-hidden="true" />
+        下载更新
+      </button>
+    );
+  } else if (copy.action === "install") {
+    actionButton = (
+      <button
+        type="button"
+        className="btn btn-primary"
+        onClick={() => void runAction("install")}
+      >
+        重启并安装
+      </button>
+    );
+  } else if (copy.action === "retry") {
+    actionButton = (
+      <button
+        type="button"
+        className="btn btn-outline"
+        onClick={() => void runAction("retry")}
+      >
+        <RefreshCw size={14} strokeWidth={2} aria-hidden="true" />
+        重试
+      </button>
+    );
+  }
 
   return (
     <section
@@ -129,15 +231,69 @@ export function AboutSection({ active }: AboutSectionProps) {
           </div>
         </div>
 
+        <div className="mcard update-card">
+          <div className="set-row update-block">
+            <div className="update-top">
+              <div className="set-label">
+                <div className="set-name">版本</div>
+                <div className="set-desc">{copy.desc}</div>
+              </div>
+              <div className="set-control">{actionButton}</div>
+            </div>
+            {copy.hint ? <p className="settings-hint warn">{copy.hint}</p> : null}
+            {status && !status.supported ? (
+              <p className="settings-hint">
+                当前安装方式不支持应用内自动更新，请前往 GitHub Releases 下载新版本。
+              </p>
+            ) : null}
+            {status && version && showUpdateNotes(status) ? (
+              <div className="update-notes">
+                {status.notes ? (
+                  <p className="update-notes-text">{status.notes}</p>
+                ) : null}
+                <button
+                  type="button"
+                  className="update-notes-link"
+                  onClick={() => void openExternal(releaseUrl(version))}
+                >
+                  查看更新说明
+                  <ExternalLink size={12} strokeWidth={2} aria-hidden="true" />
+                </button>
+              </div>
+            ) : null}
+            {status?.phase === "downloading" && status.progress !== null ? (
+              <div className="progress">
+                <span style={{ width: `${status.progress}%` }} />
+              </div>
+            ) : null}
+          </div>
+          <div className="set-row">
+            <div className="set-label">
+              <div className="set-name">自动更新</div>
+              <div className="set-desc">
+                检测到新版本后在后台自动下载；下载完成后提示你重启安装
+              </div>
+            </div>
+            <div className="set-control">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoUpdateOn}
+                aria-label="自动更新"
+                title="自动更新"
+                className={`switch${autoUpdateOn ? " on" : ""}`}
+                disabled={!settings || !status?.supported}
+                onClick={toggleAutoUpdate}
+              >
+                <span className="switch-knob" />
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div className="about-ghost">
           <div className="about-ghost-group">
             <h3 className="about-cap">应用</h3>
-            <AboutLink
-              label="版本"
-              value={versionLabel}
-              title="打开发行说明"
-              url={releaseUrl(version)}
-            />
             <AboutLink
               label="作者"
               value="asthetik"

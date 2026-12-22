@@ -20,7 +20,7 @@ import type {
   BatchEnqueueResult,
   EngineVersions,
   PauseAllResult,
-  ResumeAllResult, DownloadConflict, ResolveMetaEvent } from "../types";
+  ResumeAllResult, DownloadConflict, ResolveMetaEvent, UpdateStatus, InstallOutcome } from "../types";
 export type { ResolveMetaEvent };
 
 export interface EnqueueArgs {
@@ -97,6 +97,11 @@ export const api = {
   getCookieNotice: () => invoke<string | null>("get_cookie_notice"),
   getDbNotice: () => invoke<string | null>("get_db_notice"),
   getEngineVersions: () => invoke<EngineVersions>("get_engine_versions"),
+  getUpdateStatus: () => invoke<UpdateStatus>("get_update_status"),
+  checkUpdate: () => invoke<UpdateStatus>("check_update"),
+  startUpdateDownload: () => invoke<UpdateStatus>("start_update_download"),
+  installUpdate: (force: boolean) =>
+    invoke<InstallOutcome>("install_update", { force }),
   saveSettings: (settings: AppSettings) => invoke<void>("save_settings", { settings }),
   getAuthStatus: () => invoke<AuthStatus>("get_auth_status"),
   importCookiesPath: (path: string) =>

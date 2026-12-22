@@ -10,6 +10,7 @@ import {
 import { BrandMark } from "./BrandMark";
 import { isMacUserAgent } from "../lib/platform";
 import { SOURCE_NAV, type SourceNavEntry } from "../lib/sources";
+import type { UpdateBadge } from "../lib/updateUi";
 import { SourceGlyph } from "./SourceGlyph";
 import type { AppPage, GlobalPage } from "./PageTransition";
 import type { SettingsSection } from "./settings/types";
@@ -17,6 +18,8 @@ import type { SettingsSection } from "./settings/types";
 interface SidebarProps {
   page: AppPage;
   collapsed: boolean;
+  /** Update state badge on the 关于 row; null hides it. */
+  updateBadge: UpdateBadge | null;
   onToggleCollapsed: (collapsed: boolean) => void;
   onNavigate: (page: AppPage) => void;
   onOpenSettings: (section: SettingsSection, opener: HTMLElement) => void;
@@ -67,6 +70,7 @@ const COLLAPSE_SETTLE_MS = 150;
 export function Sidebar({
   page,
   collapsed,
+  updateBadge,
   onToggleCollapsed,
   onNavigate,
   onOpenSettings,
@@ -161,6 +165,9 @@ export function Sidebar({
   }
 
   function renderFootItem(entry: (typeof FOOT_NAV)[number]) {
+    // Only the 关于 row carries the update badge; the whole row stays the
+    // single interactive control that opens the About section.
+    const badge = entry.id === "about" ? updateBadge : null;
     return (
       <button
         key={entry.id}
@@ -168,12 +175,17 @@ export function Sidebar({
         className="nav-item"
         data-nav={entry.id}
         title={entry.label}
-        aria-label={entry.label}
+        aria-label={badge ? `${entry.label}，${badge.title}` : entry.label}
         aria-haspopup="dialog"
         onClick={(e) => onOpenSettings(entry.section, e.currentTarget)}
       >
         {entry.icon}
         <span>{entry.label}</span>
+        {badge ? (
+          <span className="nav-badge" title={badge.title}>
+            {badge.text}
+          </span>
+        ) : null}
       </button>
     );
   }
