@@ -285,17 +285,117 @@ class TestExtractNotes(unittest.TestCase):
         )
 
     def test_spans_never_pair_across_other_list_markers(self) -> None:
-        for first_marker, second_marker in [("* ", "* "), ("+ ", "+ "), ("1. ", "2. ")]:
-            changelog = (
-                "# Changelog\n\n## [0.4.11]\n\n"
-                f"{first_marker}修复 `settings.json 缺失时报错。\n"
-                f"{second_marker}新增 `bar` 命令。\n"
-            )
-            self.assertEqual(
-                extract_notes("0.4.11", changelog),
-                f"{first_marker}修复 `settings.json 缺失时报错。\n"
-                f"{second_marker}新增 bar 命令。",
-            )
+        cases = [
+            ("* ", "* "),
+            ("+ ", "+ "),
+            ("1. ", "2. "),
+            ("1. ", "2) "),
+            ("1. ", "12. "),
+            ("12. ", "13) "),
+            ("* ", "+ "),
+            ("* ", "1) "),
+            ("* ", "+\t"),
+            ("- ", "*\t"),
+            ("1. ", "2)\t"),
+        ]
+        for first_marker, second_marker in cases:
+            with self.subTest(first=first_marker, second=second_marker):
+                changelog = (
+                    "# Changelog\n\n## [0.4.11]\n\n"
+                    f"{first_marker}修复 `settings.json 缺失时报错。\n"
+                    f"{second_marker}新增 `bar` 命令。\n"
+                )
+                self.assertEqual(
+                    extract_notes("0.4.11", changelog),
+                    f"{first_marker}修复 `settings.json 缺失时报错。\n"
+                    f"{second_marker}新增 bar 命令。",
+                )
+
+    def _notes(self, body: str) -> str:
+        return extract_notes("0.4.11", f"# Changelog\n\n## [0.4.11]\n\n{body}")
+
+    def test_empty_list_items_still_split_open_items(self) -> None:
+        self.assertEqual(
+            self._notes("1. 修复 `foo\n2. \n与 `bar` 配对。\n"),
+            "1. 修复 `foo\n2.\n与 bar 配对。",
+        )
+        self.assertEqual(
+            self._notes("* 项 `a\n*\n  b` c\n"),
+            "* 项 `a\n*\nb` c",
+        )
+
+    def test_empty_markers_cannot_interrupt_paragraphs(self) -> None:
+        for marker in ["*", "-", "+", "1.", "2)"]:
+            with self.subTest(marker=marker):
+                self.assertEqual(
+                    self._notes(f"说明 `a\n{marker}\n  b` c\n"),
+                    f"说明 a {marker} b c",
+                )
+
+    def test_ordered_continuations_vs_siblings_and_dedent(self) -> None:
+        self.assertEqual(
+            self._notes("说明 `foo\n2. bar` 继续。\n"),
+            "说明 foo 2. bar 继续。",
+        )
+        self.assertEqual(
+            self._notes("- 说明 `foo\n  2. bar` 继续。\n"),
+            "- 说明 foo 2. bar 继续。",
+        )
+        # A top-level marker after the bullet list closes it and starts a
+        # separate block, so its backticks no longer pair across lines.
+        self.assertEqual(
+            self._notes("- 说明 `foo\n2. bar` 继续。\n"),
+            "- 说明 `foo\n2. bar` 继续。",
+        )
+        # Ordered siblings must still split.
+        self.assertEqual(
+            self._notes("1. 修复 `foo\n2. 新增 `bar` 命令。\n"),
+            "1. 修复 `foo\n2. 新增 bar 命令。",
+        )
+
+    def test_four_space_indented_continuations_are_not_list_items(self) -> None:
+        self.assertEqual(self._notes("说明 `a\n    * b` c\n"), "说明 a * b c")
+        for prefix in ["* ", "+ ", "1. ", "2. "]:
+            with self.subTest(prefix=prefix):
+                self.assertEqual(
+                    self._notes(f"说明 `a\n    {prefix}b` c\n"),
+                    f"说明 a {prefix}b c",
+                )
+
+    def test_ordered_sibling_number_boundaries(self) -> None:
+        self.assertEqual(
+            self._notes("1. 修复 `foo\n999999999. 新增 `bar` 命令。\n"),
+            "1. 修复 `foo\n999999999. 新增 bar 命令。",
+        )
+        # Ten digits are not a CommonMark ordered-list marker: the line stays
+        # a continuation of the first item, pairing its spans across lines.
+        self.assertEqual(
+            self._notes("1. 修复 `foo\n1234567890. 新增 `bar` 命令。\n"),
+            "1. 修复 foo 1234567890. 新增 bar` 命令。",
+        )
+
+    def test_unicode_and_invalid_markers_continue_the_paragraph(self) -> None:
+        prefixes = [
+            "*emphasis*",
+            "-foo",
+            "1.foo",
+            "2)foo",
+            "1234567890. ",
+            "１. ",
+            "１２. ",
+            "*\u3000",
+            "*\u00a0",
+        ]
+        for prefix in prefixes:
+            with self.subTest(prefix=prefix):
+                second = prefix + "b` c"
+                stripped = second.strip()
+                close = stripped.rfind("`")
+                expected = "说明 a " + stripped[:close] + stripped[close + 1 :]
+                self.assertEqual(
+                    self._notes(f"说明 `a\n{second}\n"),
+                    expected,
+                )
 
 
 class TestBuildManifest(unittest.TestCase):
