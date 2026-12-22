@@ -22,7 +22,7 @@ interface SettingsModalProps {
   state: SettingsModalState;
   opener?: HTMLElement | null;
   update: UpdateController;
-  onRequestInstall: () => void;
+  onRequestInstall: (opener?: HTMLElement) => void;
   onSectionChange: (section: SettingsSection) => void;
   onClose: () => void;
 }
@@ -88,7 +88,7 @@ interface SettingsModalBodyProps {
   section: SettingsSection;
   opener?: HTMLElement | null;
   update: UpdateController;
-  onRequestInstall: () => void;
+  onRequestInstall: (opener?: HTMLElement) => void;
   onSectionChange: (section: SettingsSection) => void;
   onClose: () => void;
 }

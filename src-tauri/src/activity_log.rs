@@ -320,12 +320,18 @@ fn parse_file_name(name: &str) -> Option<(NaiveDate, u32)> {
 }
 
 fn append_restriction_warning(file: &File, path: &Path, error: &std::io::Error) {
-    let line = format!(
-        "{} WARN log: could not restrict {} to owner-only: {}; it may be readable by other local users\n",
-        chrono::Local::now().to_rfc3339(),
-        sanitize_log_line(&path.display().to_string()),
-        sanitize_log_line(&error.to_string())
+    let message = format!(
+        "could not restrict {} to owner-only: {error}; it may be readable by other local users",
+        path.display()
     );
+    let line = format!(
+        "{} WARN log: {}\n",
+        chrono::Local::now().to_rfc3339(),
+        sanitize_log_line(&message)
+    );
+    // Best-effort like the rotation-failure and panic writers: Windows
+    // release builds have no console, and eprintln could panic while the
+    // Rotator lock is held.
     let mut handle = file;
     let _ = handle.write_all(line.as_bytes());
 }
@@ -639,21 +645,71 @@ mod tests {
         tempfile::tempdir().expect("tempdir")
     }
 
+    struct CountingWriter(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Write for CountingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn open_append_writes_the_restriction_warning_without_tracing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
         let d = dir();
         let path = d.path().join(ACTIVE_LOG_NAME);
-        open_append_with(&path, |_| {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "chmod denied",
-            ))
-        })
-        .unwrap();
+        let events = std::sync::Arc::new(AtomicUsize::new(0));
+        let probe_events = std::sync::Arc::clone(&events);
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || CountingWriter(std::sync::Arc::clone(&probe_events)))
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            open_append_with(&path, |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "chmod denied",
+                ))
+            })
+            .unwrap();
+        });
+        assert_eq!(
+            events.load(Ordering::SeqCst),
+            0,
+            "the warning must not go through tracing while the Rotator lock is held"
+        );
         let content = fs::read_to_string(&path).unwrap();
         assert!(content.contains("WARN log: could not restrict"));
         assert!(content.contains("chmod denied"));
         assert!(content.ends_with('\n'));
+    }
+
+    #[test]
+    fn restriction_warning_line_is_capped_as_a_whole() {
+        let d = dir();
+        let path = d.path().join(ACTIVE_LOG_NAME);
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        let long_path = PathBuf::from(format!("/tmp/{}", "a".repeat(3000)));
+        let long_error = std::io::Error::other("b".repeat(3000));
+        append_restriction_warning(&file, &long_path, &long_error);
+        let content = fs::read_to_string(&path).unwrap();
+        let line = content.lines().next().unwrap();
+        assert!(
+            line.chars().count() < 2100,
+            "warning line exceeded the single-line cap: {}",
+            line.chars().count()
+        );
+        assert!(line.contains("…（截断）"));
     }
 
     #[test]

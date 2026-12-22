@@ -90,15 +90,18 @@ function App() {
     }
   }, [installUpdate]);
   const installOpenerRef = useRef<HTMLElement | null>(null);
-  const requestInstallAction = useCallback(() => {
+  const requestInstallAction = useCallback((opener?: HTMLElement | null) => {
     // Capture the trigger before a blocked outcome opens the confirm dialog
     // in the same commit that makes the prompt card inert (which blurs focus
-    // to body), so cancelling can restore focus to the trigger.
+    // to body), so cancelling can restore focus to the trigger. WebKit does
+    // not focus buttons on mouse click, so the button passes itself and
+    // activeElement is only the keyboard/fallback source.
     installOpenerRef.current =
-      document.activeElement instanceof HTMLElement &&
+      opener ??
+      (document.activeElement instanceof HTMLElement &&
       document.activeElement !== document.body
         ? document.activeElement
-        : null;
+        : null);
     void requestInstall();
   }, [requestInstall]);
   const confirmRestartInstall = useCallback(async () => {

@@ -8,7 +8,7 @@ interface UpdatePromptProps {
   /** A modal owns the interaction layer (its mask already covers the card). */
   suppressed?: boolean;
   onLater: (version: string) => void;
-  onInstall: () => void;
+  onInstall: (opener: HTMLElement) => void;
 }
 
 /**
@@ -56,7 +56,11 @@ export function UpdatePrompt({
         >
           稍后
         </button>
-        <button type="button" className="btn btn-primary" onClick={onInstall}>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={(event) => onInstall(event.currentTarget)}
+        >
           重启并安装
         </button>
       </div>
