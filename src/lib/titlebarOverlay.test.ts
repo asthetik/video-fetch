@@ -296,10 +296,12 @@ test("macOS collapsed rail holds the traffic lights and centers the rail control
     /align-self:\s*stretch;/,
     "the brand row keeps spanning the full rail so the drag band still covers the widened sidebar",
   );
-  for (const selector of [".new-task-row", ".nav", ".foot-area"]) {
-    const escaped = selector.replace(/\./g, "\\.");
-    const block =
-      new RegExp(`^\\.sidebar-inner\\.rail ${escaped} \\{([^}]*)\\}`, "m").exec(shellCss)?.[1] ?? "";
+  for (const [selector, pattern] of [
+    [".new-task-row", /^\.sidebar-inner\.rail \.new-task-row \{([^}]*)\}/m],
+    [".nav", /^\.sidebar-inner\.rail \.nav \{([^}]*)\}/m],
+    [".foot-area", /^\.sidebar-inner\.rail \.foot-area \{([^}]*)\}/m],
+  ] as const) {
+    const block = pattern.exec(shellCss)?.[1] ?? "";
     assert.match(
       block,
       /width:\s*36px;/,
