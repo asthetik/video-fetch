@@ -222,11 +222,19 @@ class TestStripInlineCode(unittest.TestCase):
         self.assertEqual(strip_inline_code(r"字面 \` 与 `x` 配对"), "字面 ` 与 x 配对")
         self.assertEqual(strip_inline_code(r"\\`x`"), r"\x")
         self.assertEqual(strip_inline_code("`\\`"), "\\")
+        # CommonMark: backslash escapes do not work inside a code span, so a
+        # backslash before a closing backtick is literal content.
+        self.assertEqual(strip_inline_code("`a\\`"), "a\\")
+        self.assertEqual(strip_inline_code("`foo\\`bar`"), "foo\\bar`")
+        # An escaped first backtick splits the raw run; the remainder still
+        # opens a span matched by the next equal-length raw run.
+        self.assertEqual(strip_inline_code("a\\``b`"), "a`b")
+        self.assertEqual(strip_inline_code("\\``\\`"), "`\\")
         # Line endings inside a span become spaces.
         self.assertEqual(strip_inline_code("`a\nb`"), "a b")
 
     def test_unmatched_varying_runs_stay_linear(self) -> None:
-        source = "x".join("`" * n for n in range(1, 1001))
+        source = "x".join("`" * n for n in range(1, 2001))
         started = time.perf_counter()
         self.assertEqual(strip_inline_code(source), source)
         elapsed = time.perf_counter() - started
@@ -263,6 +271,17 @@ class TestExtractNotes(unittest.TestCase):
         self.assertEqual(
             extract_notes("0.4.11", changelog),
             "- 支持 bundle. createUpdaterArtifacts 配置。",
+        )
+
+    def test_spans_never_pair_across_list_items(self) -> None:
+        changelog = (
+            "# Changelog\n\n## [0.4.11]\n\n"
+            "- 修复 `settings.json 缺失时报错。\n"
+            "- 新增 `bar` 命令。\n"
+        )
+        self.assertEqual(
+            extract_notes("0.4.11", changelog),
+            "- 修复 `settings.json 缺失时报错。\n- 新增 bar 命令。",
         )
 
 

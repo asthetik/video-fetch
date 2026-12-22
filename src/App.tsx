@@ -90,7 +90,7 @@ function App() {
     }
   }, [installUpdate]);
   const installOpenerRef = useRef<HTMLElement | null>(null);
-  const requestInstallAction = useCallback((opener?: HTMLElement | null) => {
+  const requestInstallAction = useCallback((opener?: HTMLElement) => {
     // Capture the trigger before a blocked outcome opens the confirm dialog
     // in the same commit that makes the prompt card inert (which blurs focus
     // to body), so cancelling can restore focus to the trigger. WebKit does

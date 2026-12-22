@@ -17,6 +17,7 @@ import base64
 import binascii
 import json
 import re
+from bisect import bisect_left
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -162,14 +163,15 @@ _LINE_ENDING = re.compile(r"\r\n|\r|\n")
 def strip_inline_code(text: str) -> str:
     """Replace Markdown code spans with their text, CommonMark style.
 
-    A span opens with a backtick run and closes with the next run of the same
-    length (escapes do not apply inside a span). Unmatched runs stay literal;
-    outside spans backslash escapes of ASCII punctuation yield the escaped
-    character. Per CommonMark, line endings inside a span become spaces, and
-    a span whose content starts and ends with a space (and is not all spaces)
-    loses one surrounding space. Linear time via a next-equal-run index.
+    A span opens with a backtick run and closes with the next raw run of the
+    same length (escapes do not apply inside a span). Unmatched runs stay
+    literal; outside spans backslash escapes of ASCII punctuation yield the
+    escaped character. Per CommonMark, line endings inside a span become
+    spaces, and a span whose content starts and ends with a space (and is not
+    all spaces) loses one surrounding space. Runs are indexed by length so
+    each opener finds its closer with one binary search (O(n log n)).
     """
-    runs: list[tuple[int, int]] = []
+    starts_by_length: dict[int, list[int]] = {}
     i = 0
     length = len(text)
     while i < length:
@@ -177,39 +179,37 @@ def strip_inline_code(text: str) -> str:
             end = i + 1
             while end < length and text[end] == "`":
                 end += 1
-            runs.append((i, end))
+            starts_by_length.setdefault(end - i, []).append(i)
             i = end
         else:
             i += 1
-    next_same: list[int | None] = [None] * len(runs)
-    last_by_length: dict[int, int] = {}
-    for k in range(len(runs) - 1, -1, -1):
-        run_length = runs[k][1] - runs[k][0]
-        next_same[k] = last_by_length.get(run_length)
-        last_by_length[run_length] = k
-
     out: list[str] = []
     i = 0
-    ri = 0
     while i < length:
-        while ri < len(runs) and runs[ri][0] < i:
-            ri += 1
         ch = text[i]
         if ch == "\\" and i + 1 < length and text[i + 1] in _ASCII_PUNCTUATION:
             out.append(text[i + 1])
             i += 2
             continue
-        if ch != "`" or ri >= len(runs) or runs[ri][0] != i:
+        if ch != "`":
             out.append(ch)
             i += 1
             continue
-        close = next_same[ri]
+        end = i + 1
+        while end < length and text[end] == "`":
+            end += 1
+        run_length = end - i
+        starts = starts_by_length.get(run_length)
+        close: int | None = None
+        if starts is not None:
+            at = bisect_left(starts, end)
+            if at < len(starts):
+                close = starts[at]
         if close is None:
-            out.append(text[i : runs[ri][1]])
-            i = runs[ri][1]
-            ri += 1
+            out.append(text[i:end])
+            i = end
             continue
-        content = _LINE_ENDING.sub(" ", text[runs[ri][1] : runs[close][0]])
+        content = _LINE_ENDING.sub(" ", text[end:close])
         if (
             len(content) >= 2
             and content.startswith(" ")
@@ -218,18 +218,18 @@ def strip_inline_code(text: str) -> str:
         ):
             content = content[1:-1]
         out.append(content)
-        i = runs[close][1]
-        ri = close + 1
+        i = close + run_length
     return "".join(out)
 
 
 def extract_notes(version: str, changelog: str) -> str:
     """Pull the plain-text release notes for `version` out of CHANGELOG.md.
 
-    Section markers and `###` grouping lines are dropped; inline code spans
-    are flattened to plain text (notes render as plain text in the About
-    page), and blank lines collapse so the manifest carries just the bullet
-    lines.
+    Section markers and `###` grouping lines are dropped; each list item or
+    paragraph is flattened independently (inline code spans may continue on
+    the item's continuation lines, never across items) because notes render
+    as plain text in the About page. Blank lines collapse and the manifest
+    carries just the bullet lines.
     """
     ver = normalize_version(version)
     heading = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n", changelog, re.M)
@@ -239,13 +239,24 @@ def extract_notes(version: str, changelog: str) -> str:
     next_heading = re.search(r"^## \[", rest, re.M)
     if next_heading:
         rest = rest[:next_heading.start()]
-    kept: list[str] = []
+    blocks: list[list[str]] = []
+    current: list[str] = []
     for raw in rest.splitlines():
         line = raw.strip()
         if not line or line.startswith("### "):
+            if current:
+                blocks.append(current)
+                current = []
             continue
-        kept.append(line)
-    return strip_inline_code("\n".join(kept))
+        if line.startswith("- "):
+            if current:
+                blocks.append(current)
+            current = [line]
+        else:
+            current.append(line)
+    if current:
+        blocks.append(current)
+    return "\n".join(strip_inline_code("\n".join(block)) for block in blocks)
 
 
 def build_manifest(
