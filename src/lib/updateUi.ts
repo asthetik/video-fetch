@@ -186,6 +186,16 @@ export function restorableFocusTarget<T extends FocusRestoreCandidate>(
   return fallback();
 }
 
+/** About-page hint for an install that cannot run in-app updates. Only
+ *  points at manual downloads when an update version is actually known. */
+export function unsupportedUpdateHint(
+  status: Pick<UpdateStatus, "availableVersion">,
+): string {
+  return status.availableVersion
+    ? "当前安装方式不支持应用内自动更新，请前往 GitHub Releases 下载新版本，或使用系统包管理器更新。"
+    : "当前安装方式不支持应用内自动更新（开发模式或该安装格式）。";
+}
+
 /** Release notes block visibility: an update is known and the state is past
  *  the check (or shows an error for that same version). */
 export function showUpdateNotes(status: UpdateStatus | null): boolean {

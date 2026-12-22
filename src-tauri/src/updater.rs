@@ -1577,7 +1577,7 @@ mod tests {
             phase: UpdatePhase::Available,
             error_kind: None,
             current_version: "0.4.10".into(),
-            available_version: Some("0.4.11".into()),
+            available_version: Some("1.2.3".into()),
             notes: Some("notes".into()),
             progress: None,
             auto_update_enabled: true,
@@ -1588,7 +1588,7 @@ mod tests {
         assert_eq!(json["revision"], 7);
         assert_eq!(json["phase"], "available");
         assert_eq!(json["currentVersion"], "0.4.10");
-        assert_eq!(json["availableVersion"], "0.4.11");
+        assert_eq!(json["availableVersion"], "1.2.3");
         assert_eq!(json["autoUpdateEnabled"], true);
         assert_eq!(json["activeJobs"], 1);
         assert_eq!(
@@ -1616,7 +1616,7 @@ mod tests {
     #[tokio::test]
     async fn snapshots_carry_strictly_increasing_revisions() {
         let rig = rig(true, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.queue_download(DownloadReply::Bytes(vec![1, 2, 3]));
         rig.service.check(true).await.unwrap();
         wait_for_phase(&rig.service, UpdatePhase::Ready).await;
@@ -1776,7 +1776,7 @@ mod tests {
     #[tokio::test]
     async fn auto_enabled_check_finds_update_and_starts_downloading() {
         let rig = rig(true, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.queue_download(DownloadReply::Bytes(vec![1, 2, 3, 4]));
 
         let status = rig.service.check(true).await.unwrap();
@@ -1787,7 +1787,7 @@ mod tests {
             "auto-enabled check must start the download, saw {:?}",
             status.phase
         );
-        assert_eq!(status.available_version.as_deref(), Some("0.4.11"));
+        assert_eq!(status.available_version.as_deref(), Some("1.2.3"));
         assert_eq!(status.notes.as_deref(), Some("更新说明"));
 
         wait_for_phase(&rig.service, UpdatePhase::Ready).await;
@@ -1804,7 +1804,7 @@ mod tests {
     #[tokio::test]
     async fn auto_disabled_check_finds_update_stays_available() {
         let rig = rig(false, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         let status = rig.service.check(true).await.unwrap();
         assert_eq!(status.phase, UpdatePhase::Available);
         assert_eq!(rig.backend.download_calls.load(Ordering::SeqCst), 0);
@@ -1823,7 +1823,7 @@ mod tests {
                 stall_poll: Duration::from_millis(5),
             },
         );
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.service.check(true).await.unwrap();
         let (gate_tx, gate_rx) = tokio::sync::oneshot::channel();
         rig.queue_download(DownloadReply::GatedBytes {
@@ -1874,7 +1874,7 @@ mod tests {
     #[tokio::test]
     async fn toggle_auto_off_when_ready_discards_pending() {
         let rig = rig(false, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.queue_download(DownloadReply::Bytes(vec![1, 2]));
         rig.service.check(true).await.unwrap();
         rig.service.start_download().unwrap();
@@ -1889,7 +1889,7 @@ mod tests {
     #[tokio::test]
     async fn download_failure_sets_error_download_and_retry_recovers() {
         let rig = rig(false, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.queue_download(DownloadReply::Fail("connection reset"));
         rig.queue_download(DownloadReply::Bytes(vec![7]));
         rig.service.check(true).await.unwrap();
@@ -1908,7 +1908,7 @@ mod tests {
     #[tokio::test]
     async fn stalled_download_times_out_and_retry_recovers() {
         let rig = rig(false, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.queue_download(DownloadReply::Stall);
         rig.queue_download(DownloadReply::Bytes(vec![1]));
         rig.service.check(true).await.unwrap();
@@ -1950,7 +1950,7 @@ mod tests {
         assert_eq!(rig.service.snapshot().phase, UpdatePhase::UpToDate);
 
         // Download single-flight: a second start while downloading is a no-op.
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.service.check(true).await.unwrap();
         let (gate_tx, gate_rx) = tokio::sync::oneshot::channel();
         rig.queue_download(DownloadReply::GatedBytes {
@@ -1976,7 +1976,7 @@ mod tests {
     #[tokio::test]
     async fn install_is_blocked_by_active_jobs_until_forced() {
         let rig = rig(false, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.queue_download(DownloadReply::Bytes(vec![5]));
         rig.service.check(true).await.unwrap();
         rig.service.start_download().unwrap();
@@ -2007,7 +2007,7 @@ mod tests {
     #[tokio::test]
     async fn install_failure_restores_pending_and_allows_retry() {
         let rig = rig(false, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.queue_download(DownloadReply::Bytes(vec![5]));
         rig.service.check(true).await.unwrap();
         rig.service.start_download().unwrap();
@@ -2036,7 +2036,7 @@ mod tests {
     #[tokio::test]
     async fn failed_install_pending_is_replaced_by_new_version_or_discarded_by_auto_off() {
         let first = rig(false, fast_timeouts());
-        first.queue_check_found("0.4.11");
+        first.queue_check_found("1.2.3");
         first.queue_download(DownloadReply::Bytes(vec![5]));
         first.service.check(true).await.unwrap();
         first.service.start_download().unwrap();
@@ -2068,7 +2068,7 @@ mod tests {
 
         // Turning auto-update off after the same failure discards the package too.
         let second = rig(false, fast_timeouts());
-        second.queue_check_found("0.4.11");
+        second.queue_check_found("1.2.3");
         second.queue_download(DownloadReply::Bytes(vec![5]));
         second.service.check(true).await.unwrap();
         second.service.start_download().unwrap();
@@ -2091,7 +2091,7 @@ mod tests {
     #[tokio::test]
     async fn download_without_content_length_keeps_progress_unknown() {
         let rig = rig(false, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.service.check(true).await.unwrap();
         let (gate_tx, gate_rx) = tokio::sync::oneshot::channel();
         rig.queue_download(DownloadReply::GatedUnknownTotal { gate: gate_rx });
@@ -2123,7 +2123,7 @@ mod tests {
     #[tokio::test]
     async fn install_panic_returns_to_available_for_redownload() {
         let rig = rig(false, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.queue_download(DownloadReply::Bytes(vec![5]));
         rig.service.check(true).await.unwrap();
         rig.service.start_download().unwrap();
@@ -2226,7 +2226,7 @@ mod tests {
     #[tokio::test]
     async fn toggle_auto_off_from_download_error_returns_available() {
         let rig = rig(false, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.queue_download(DownloadReply::Fail("connection reset"));
         rig.service.check(true).await.unwrap();
         rig.service.start_download().unwrap();
@@ -2246,7 +2246,7 @@ mod tests {
             stall_poll: Duration::from_millis(5),
         };
         let rig = rig(false, timeouts);
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.queue_download(DownloadReply::Hang);
         rig.queue_download(DownloadReply::Bytes(vec![1]));
         rig.service.check(true).await.unwrap();
@@ -2263,7 +2263,7 @@ mod tests {
     #[tokio::test]
     async fn auto_trigger_skips_start_when_switch_is_off() {
         let rig = rig(false, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.service.check(true).await.unwrap();
         let status = rig.service.start_download_inner(true).unwrap();
         assert_eq!(
@@ -2283,7 +2283,7 @@ mod tests {
     #[tokio::test]
     async fn manual_check_never_overwrites_an_advanced_background_result() {
         let rig = rig(true, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         let (gate_tx, gate_rx) = tokio::sync::oneshot::channel();
         rig.queue_download(DownloadReply::GatedBytes {
             bytes: vec![7, 7],
@@ -2319,7 +2319,7 @@ mod tests {
             UpdatePhase::Downloading,
             "the manual caller must keep the auto-started download state"
         );
-        assert_eq!(joined.available_version.as_deref(), Some("0.4.11"));
+        assert_eq!(joined.available_version.as_deref(), Some("1.2.3"));
         assert_eq!(
             rig.backend.check_calls.load(Ordering::SeqCst),
             1,
@@ -2332,7 +2332,7 @@ mod tests {
     #[tokio::test]
     async fn failed_manual_recheck_clears_stale_candidate() {
         let rig = rig(false, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.service.check(true).await.unwrap();
         assert_eq!(rig.service.snapshot().phase, UpdatePhase::Available);
 
@@ -2354,7 +2354,7 @@ mod tests {
     #[tokio::test]
     async fn install_gate_blocks_when_active_jobs_are_unreadable() {
         let rig = rig(false, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.queue_download(DownloadReply::Bytes(vec![5]));
         rig.service.check(true).await.unwrap();
         rig.service.start_download().unwrap();
@@ -2488,7 +2488,7 @@ mod tests {
         let mut state = ServiceState {
             phase: UpdatePhase::Available,
             candidate: Some(UpdateCandidate {
-                version: "0.4.11".into(),
+                version: "1.2.3".into(),
                 notes: None,
                 handle: Arc::new(()),
             }),
@@ -2530,7 +2530,7 @@ mod tests {
     #[tokio::test]
     async fn periodic_recheck_keeps_failed_install_pending_for_retry() {
         let rig = rig(false, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.queue_download(DownloadReply::Bytes(vec![5]));
         rig.service.check(true).await.unwrap();
         rig.service.start_download().unwrap();
@@ -2548,7 +2548,7 @@ mod tests {
         );
 
         // The same version reported again must not drop the verified package.
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         let checked = rig.service.check(false).await.unwrap();
         assert_eq!(checked.phase, UpdatePhase::Error);
         assert_eq!(checked.error_kind, Some(UpdateErrorKind::Install));
@@ -2556,11 +2556,11 @@ mod tests {
 
         // A manual re-check of the same version keeps it too and restores
         // the install-failure state instead of lingering in Checking.
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         let checked = rig.service.check(true).await.unwrap();
         assert_eq!(checked.phase, UpdatePhase::Error);
         assert_eq!(checked.error_kind, Some(UpdateErrorKind::Install));
-        assert_eq!(checked.available_version.as_deref(), Some("0.4.11"));
+        assert_eq!(checked.available_version.as_deref(), Some("1.2.3"));
         assert_eq!(rig.service.snapshot().phase, UpdatePhase::Error);
         assert_eq!(rig.backend.download_calls.load(Ordering::SeqCst), 1);
 
@@ -2581,7 +2581,7 @@ mod tests {
     #[tokio::test]
     async fn failed_manual_recheck_keeps_install_retry_pending() {
         let rig = rig(false, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.queue_download(DownloadReply::Bytes(vec![5]));
         rig.service.check(true).await.unwrap();
         rig.service.start_download().unwrap();
@@ -2604,7 +2604,7 @@ mod tests {
         let status = rig.service.snapshot();
         assert_eq!(status.phase, UpdatePhase::Error);
         assert_eq!(status.error_kind, Some(UpdateErrorKind::Install));
-        assert_eq!(status.available_version.as_deref(), Some("0.4.11"));
+        assert_eq!(status.available_version.as_deref(), Some("1.2.3"));
         assert_eq!(rig.backend.download_calls.load(Ordering::SeqCst), 1);
 
         rig.backend
@@ -2623,7 +2623,7 @@ mod tests {
     #[tokio::test]
     async fn install_launch_failure_after_teardown_requests_restart() {
         let rig = rig(false, fast_timeouts());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.queue_download(DownloadReply::Bytes(vec![5]));
         rig.service.check(true).await.unwrap();
         rig.service.start_download().unwrap();
@@ -2648,7 +2648,7 @@ mod tests {
     async fn install_before_ready_is_rejected() {
         let rig = rig(false, fast_timeouts());
         assert!(rig.service.request_install(true).is_err());
-        rig.queue_check_found("0.4.11");
+        rig.queue_check_found("1.2.3");
         rig.service.check(true).await.unwrap();
         assert!(rig.service.request_install(true).is_err());
     }

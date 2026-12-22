@@ -73,7 +73,7 @@
     "phase": "available",
     "errorKind": null,
     "currentVersion": "0.4.10",
-    "availableVersion": "0.4.11",
+    "availableVersion": "1.2.3",
     "notes": "修复若干问题",
     "progress": null,
     "autoUpdateEnabled": false,

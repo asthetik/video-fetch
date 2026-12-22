@@ -17,7 +17,7 @@ import {
 
 // Workbench content offset is 122px: at scrollTop 127 its rect sits 5px above
 // the scrollport top and the header is pinned there.
-test("pageShellTransformOffset isolates PageTransition's vertical translation", () => {
+test("pageShellTransformOffset isolates page-shell transforms", () => {
   // Content origin is mainTop + borderTop - scrollTop = 100 + 0.5 - 127.
   assert.equal(pageShellTransformOffset(100, 0.5, 127, -26.5), 0);
   assert.equal(pageShellTransformOffset(100, 0.5, 127, -22.5), 4);
@@ -25,8 +25,8 @@ test("pageShellTransformOffset isolates PageTransition's vertical translation", 
 });
 
 test("workbench geometry stays scroll-true while the page shell is translating", () => {
-  // The same workbench (offset 122) measured without and with a 4px
-  // PageTransition transform must produce identical corrected geometry.
+  // The same workbench (offset 122) measured without and with a 4px shell
+  // transform must produce identical corrected geometry.
   const base = {
     scrollTop: 127,
     mainTop: 100,

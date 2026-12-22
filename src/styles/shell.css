@@ -537,6 +537,9 @@ html.is-macos.is-fullscreen .app > .main {
   min-width: 0;
   height: 100vh;
   overflow-y: auto;
+  /* Reserve the custom 5px scrollbar so pages whose height crosses the
+     viewport never shift the centered content sideways at swap time. */
+  scrollbar-gutter: stable;
   position: relative;
   background: var(--bg-base);
 }

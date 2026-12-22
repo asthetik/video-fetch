@@ -482,7 +482,7 @@ mod wire_contract_tests {
                 phase: crate::updater::UpdatePhase::Available,
                 error_kind: None,
                 current_version: "0.4.10".into(),
-                available_version: Some("0.4.11".into()),
+                available_version: Some("1.2.3".into()),
                 notes: Some("修复若干问题".into()),
                 progress: None,
                 auto_update_enabled: false,
