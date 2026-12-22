@@ -123,14 +123,14 @@ App data folder locations:
 
 ### Tech stack
 
-- Desktop framework: Tauri 2 — Rust backend (edition 2024, minimum 1.90), React 19 + TypeScript + Vite frontend
+- Desktop framework: Tauri 2 — Rust backend (edition 2024, minimum 1.92), React 19 + TypeScript + Vite frontend
 - Download engine: yt-dlp + ffmpeg plus the Deno JavaScript runtime used by yt-dlp for YouTube, shipped as sidecar subprocesses inside the installers (sidecar: an external binary bundled with the app)
 - Local storage: SQLite (download history and queue) plus log files
 
 ### Local environment
 
 - Node.js 24
-- Rust 1.90 or newer
+- Rust 1.92 or newer
 - Python 3.14 (pinned in `.python-version`, used to fetch the sidecars)
 - Linux also needs the Tauri system dependencies (Ubuntu / Debian): libwebkit2gtk-4.1-dev, libappindicator3-dev, librsvg2-dev, patchelf, xdg-utils
 
@@ -149,11 +149,14 @@ Don’t skip the second step: it downloads the yt-dlp, ffmpeg and deno binaries 
 | Command | What it does |
 |---------|--------------|
 | `npm run tauri dev` | Launch the desktop app (dev mode) |
+| `npm run tauri -- build --no-sign` | Build local installers (skips updater artifact signing) |
 | `npm run build` | Type-check and build the frontend |
 | `npm run test` | Frontend unit tests |
 | `cargo test --manifest-path src-tauri/Cargo.toml` | Backend tests |
 | `cargo fmt --manifest-path src-tauri/Cargo.toml --all` | Format the backend code |
 | `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` | Lint the backend |
+
+Local builds need `--no-sign`: with updater artifacts enabled, plain `tauri build` expects `TAURI_SIGNING_PRIVATE_KEY` (and its password) to sign them; release builds inject the signing key from repository secrets.
 
 ### Integration / stress tests (fetch the sidecars first)
 

@@ -2981,7 +2981,9 @@ pub fn build_app_state(app: &AppHandle) -> AppResult<AppState> {
         crate::updater::update_supported(
             cfg!(debug_assertions),
             cfg!(target_os = "linux"),
+            cfg!(target_os = "macos"),
             std::env::var_os("APPIMAGE").is_some(),
+            std::env::current_exe().ok().as_deref(),
         ),
         Arc::clone(&settings_handle),
         Arc::new(crate::updater::TauriHost::new(app.clone())),

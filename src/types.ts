@@ -116,20 +116,14 @@ export interface AppSettings {
   auto_update_enabled: boolean;
 }
 
-export type UpdatePhase =
-  | "idle"
-  | "checking"
-  | "up_to_date"
-  | "available"
-  | "downloading"
-  | "ready"
-  | "error"
-  | "installing";
+export type UpdatePhase = "idle" | "checking" | "up_to_date" | "available" | "downloading" | "ready" | "error" | "installing";
 
 export type UpdateErrorKind = "check" | "download" | "install";
 
 /** Backend `UpdateStatus` snapshot (`updater::UpdateStatus`, camelCase). */
 export interface UpdateStatus {
+  /** Monotonic snapshot revision; older snapshots are dropped by the UI. */
+  revision: number;
   phase: UpdatePhase;
   errorKind: UpdateErrorKind | null;
   currentVersion: string;

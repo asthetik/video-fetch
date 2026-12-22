@@ -27,29 +27,33 @@ export interface UpdateController {
  */
 export function useUpdateStatus(): UpdateController {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
-  // Monotonic ticket: every applied event bumps it, so an IPC response that
-  // was in flight when a newer event arrived cannot roll the state back.
-  const ticketRef = useRef(0);
+  // Snapshots carry a backend revision taken under the state lock; events
+  // and IPC responses can arrive out of order across worker threads, so an
+  // older snapshot must never roll the UI back.
+  const lastRevisionRef = useRef(-1);
+  const applyStatus = useCallback((next: UpdateStatus) => {
+    if (next.revision < lastRevisionRef.current) {
+      return;
+    }
+    lastRevisionRef.current = next.revision;
+    setStatus(next);
+  }, []);
 
   const refresh = useCallback(async () => {
-    const ticket = ++ticketRef.current;
     try {
       const next = await api.getUpdateStatus();
-      if (ticket === ticketRef.current) {
-        setStatus(next);
-      }
+      applyStatus(next);
     } catch {
       // Best-effort: the card keeps its current copy and events still land.
     }
-  }, []);
+  }, [applyStatus]);
 
   useEffect(() => {
     let cancelled = false;
     const bag = createListenerBag();
     listen<UpdateStatus>(UPDATE_STATUS_EVENT, (event) => {
       if (cancelled) return;
-      ticketRef.current += 1;
-      setStatus(event.payload);
+      applyStatus(event.payload);
     })
       .then((unlisten) => bag.track(unlisten))
       .catch((err) => {
@@ -60,17 +64,14 @@ export function useUpdateStatus(): UpdateController {
       cancelled = true;
       bag.dispose();
     };
-  }, [refresh]);
+  }, [applyStatus, refresh]);
 
   const runAndApply = useCallback(
     async (call: () => Promise<UpdateStatus>) => {
-      const ticket = ++ticketRef.current;
       const next = await call();
-      if (ticket === ticketRef.current) {
-        setStatus(next);
-      }
+      applyStatus(next);
     },
-    [],
+    [applyStatus],
   );
 
   const check = useCallback(async () => {

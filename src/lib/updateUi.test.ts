@@ -16,6 +16,7 @@ import type { UpdateStatus } from "../types.ts";
 
 function status(overrides: Partial<UpdateStatus>): UpdateStatus {
   return {
+    revision: 0,
     phase: "idle",
     errorKind: null,
     currentVersion: "0.4.10",

@@ -6,7 +6,8 @@
 //! and a recreated window never loses a ready update.
 
 use std::any::Any;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -56,6 +57,10 @@ pub enum UpdateErrorKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStatus {
+    /// Monotonic snapshot revision assigned under the state lock; clients
+    /// drop any snapshot older than the last applied one, so events and IPC
+    /// responses delivered out of order cannot roll the UI back.
+    pub revision: u64,
     pub phase: UpdatePhase,
     pub error_kind: Option<UpdateErrorKind>,
     pub current_version: String,
@@ -83,9 +88,41 @@ pub enum InstallOutcome {
 /// Whether this install can apply updates in place. Debug builds share no
 /// release identity and must never pull a release package; Linux only
 /// self-updates when running as an AppImage, which carries the executable
-/// path the updater replaces (deb installs go through the package manager).
-pub fn update_supported(is_debug: bool, target_linux: bool, appimage_env: bool) -> bool {
-    !is_debug && (!target_linux || appimage_env)
+/// path the updater replaces (deb installs go through the package manager);
+/// macOS only from an `.app` bundle (a bare executable would have its parent
+/// directory swapped by the plugin's bundle replacement).
+pub fn update_supported(
+    is_debug: bool,
+    target_linux: bool,
+    target_macos: bool,
+    appimage_env: bool,
+    current_exe: Option<&Path>,
+) -> bool {
+    if is_debug || (target_linux && !appimage_env) {
+        return false;
+    }
+    if target_macos {
+        return current_exe.is_some_and(is_macos_app_bundle);
+    }
+    true
+}
+
+/// True when `exe` sits at `.../Foo.app/Contents/MacOS/<binary>`.
+pub fn is_macos_app_bundle(exe: &Path) -> bool {
+    let Some(macos_dir) = exe.parent() else {
+        return false;
+    };
+    let Some(contents) = macos_dir.parent() else {
+        return false;
+    };
+    let Some(bundle) = contents.parent() else {
+        return false;
+    };
+    macos_dir.file_name().is_some_and(|name| name == "MacOS")
+        && contents.file_name().is_some_and(|name| name == "Contents")
+        && bundle
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().ends_with(".app"))
 }
 
 /// Active download jobs: running or queued. Paused rows are not counted —
@@ -158,6 +195,17 @@ struct PendingUpdate {
     bytes: Vec<u8>,
 }
 
+/// How a failed installer run leaves the process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallFailure {
+    /// Nothing was torn down: report the failure and keep the package for a
+    /// retry.
+    Retry(String),
+    /// The pre-install teardown already ran (Windows installer launch failed
+    /// after `on_before_exit`): the process must restart to recover.
+    Restarting(String),
+}
+
 #[async_trait::async_trait]
 pub trait UpdateBackend: Send + Sync {
     async fn check(&self, timeout: Duration) -> Result<Option<UpdateCandidate>, String>;
@@ -170,16 +218,22 @@ pub trait UpdateBackend: Send + Sync {
         on_chunk: Box<dyn FnMut(usize, Option<u64>) + Send>,
         timeout: Duration,
     ) -> Result<Vec<u8>, String>;
-    fn install(&self, candidate: &UpdateCandidate, bytes: &[u8]) -> Result<(), String>;
+    fn install(&self, candidate: &UpdateCandidate, bytes: &[u8]) -> Result<(), InstallFailure>;
 }
 
 pub struct PluginBackend {
     app: AppHandle,
+    /// Set when the plugin runs our `on_before_exit` hook (Windows installer
+    /// launch) so a failed launch can be told apart from pre-hook errors.
+    hook_ran: Arc<AtomicBool>,
 }
 
 impl PluginBackend {
     pub fn new(app: AppHandle) -> Self {
-        Self { app }
+        Self {
+            app,
+            hook_ran: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     fn plugin_update(candidate: &UpdateCandidate) -> Result<Update, String> {
@@ -196,19 +250,23 @@ impl UpdateBackend for PluginBackend {
     async fn check(&self, timeout: Duration) -> Result<Option<UpdateCandidate>, String> {
         // Windows `install()` launches the installer and exits the process
         // with `std::process::exit(0)`, bypassing `RunEvent::Exit`; the hook
-        // runs the app's exit cleanup before the installer starts. The
-        // plugin's own `cleanup_before_exit` is chained after ours.
+        // runs the app's exit cleanup before the launch. It deliberately does
+        // not call `cleanup_before_exit`: the plugin invokes this hook before
+        // `ShellExecuteW`, and a failed launch returns into a process that
+        // must still restart cleanly (see `InstallFailure::Restarting`). On
+        // success the plugin exits immediately after launching.
         let app = self.app.clone();
+        let hook_ran = Arc::clone(&self.hook_ran);
         let builder = self
             .app
             .updater_builder()
             .timeout(timeout)
             .on_before_exit(move || {
+                hook_ran.store(true, Ordering::SeqCst);
                 if let Some(state) = app.try_state::<crate::commands::AppState>() {
                     state.downloads.shutdown_for_exit();
                     state.activity_log.flush();
                 }
-                app.cleanup_before_exit();
             });
         // MSI's /passive mode may force a reboot when files are locked unless
         // the REBOOT property is suppressed. Only the MSI binary gets the
@@ -246,10 +304,25 @@ impl UpdateBackend for PluginBackend {
             .map_err(|err| err.to_string())
     }
 
-    fn install(&self, candidate: &UpdateCandidate, bytes: &[u8]) -> Result<(), String> {
-        Self::plugin_update(candidate)?
-            .install(bytes)
-            .map_err(|err| err.to_string())
+    fn install(&self, candidate: &UpdateCandidate, bytes: &[u8]) -> Result<(), InstallFailure> {
+        let update = Self::plugin_update(candidate).map_err(InstallFailure::Retry)?;
+        match update.install(bytes) {
+            Ok(()) => Ok(()),
+            Err(err) => Err(install_failure(
+                self.hook_ran.swap(false, Ordering::SeqCst),
+                err.to_string(),
+            )),
+        }
+    }
+}
+
+/// Classify a plugin install error: if the pre-exit hook already ran (Windows
+/// launch failure after teardown), the process must restart to recover.
+fn install_failure(hook_ran: bool, err: String) -> InstallFailure {
+    if hook_ran {
+        InstallFailure::Restarting(err)
+    } else {
+        InstallFailure::Retry(err)
     }
 }
 
@@ -276,6 +349,10 @@ impl Default for UpdateTimeouts {
 
 #[derive(Default)]
 struct ServiceState {
+    /// Monotonic snapshot revision; bumped by every `snapshot()` under the
+    /// state lock so revisions order snapshots the same way the lock orders
+    /// the state changes they observed.
+    revision: u64,
     phase: UpdatePhase,
     error_kind: Option<UpdateErrorKind>,
     candidate: Option<UpdateCandidate>,
@@ -286,6 +363,39 @@ struct ServiceState {
 }
 
 type DownloadToken = (u64, UpdateCandidate, tokio::sync::oneshot::Receiver<()>);
+
+/// Restores the pre-wait phase if a manual check future is dropped while it
+/// waits for the in-flight check lock (e.g. the IPC caller went away).
+struct WaitMark<'a> {
+    service: &'a UpdaterService,
+    previous: Option<(UpdatePhase, Option<UpdateErrorKind>, Option<u8>)>,
+    released: bool,
+}
+
+impl Drop for WaitMark<'_> {
+    fn drop(&mut self) {
+        if self.released {
+            return;
+        }
+        let Some((phase, error_kind, progress)) = self.previous else {
+            return;
+        };
+        let restored = {
+            let mut state = self.service.lock_state();
+            if state.phase == UpdatePhase::Checking && state.error_kind.is_none() {
+                state.phase = phase;
+                state.error_kind = error_kind;
+                state.progress = progress;
+                true
+            } else {
+                false
+            }
+        };
+        if restored {
+            self.service.emit();
+        }
+    }
+}
 
 pub struct UpdaterService {
     current_version: String,
@@ -345,13 +455,15 @@ impl UpdaterService {
     /// Current state for IPC and events; settings and active jobs are read
     /// fresh on every snapshot.
     pub fn snapshot(&self) -> UpdateStatus {
-        let (phase, error_kind, version, notes, progress) = {
-            let state = self.lock_state();
+        let (revision, phase, error_kind, version, notes, progress) = {
+            let mut state = self.lock_state();
+            state.revision = state.revision.wrapping_add(1);
             let candidate = state
                 .candidate
                 .as_ref()
                 .map(|candidate| (candidate.version.clone(), candidate.notes.clone()));
             (
+                state.revision,
                 state.phase,
                 state.error_kind,
                 candidate.as_ref().map(|(version, _)| version.clone()),
@@ -360,6 +472,7 @@ impl UpdaterService {
             )
         };
         UpdateStatus {
+            revision,
             phase,
             error_kind,
             current_version: self.current_version.clone(),
@@ -392,80 +505,136 @@ impl UpdaterService {
         if busy {
             return Ok(self.snapshot());
         }
+        // A background check holds this lock while in flight. A manual check
+        // waits for it and then runs its own request while holding the same
+        // guard (dropping and re-locking would hand the permit around and can
+        // livelock with concurrent waiters).
         let _checking = match self.checking.try_lock() {
             Ok(guard) => guard,
             Err(_) if !manual => return Ok(self.snapshot()),
             Err(_) => {
-                // A background check is already in flight: show the checking
-                // state while waiting, then run this manual check once the
-                // lock is free so the manual caller always gets its own
-                // result (a silent background failure never leaves the UI
-                // spinning).
-                {
+                // A background check holds the lock: show the checking state
+                // (unless an update is already in progress) so later clicks
+                // hit the busy guard instead of queueing more waiters, then
+                // wait and run this manual check while holding the lock.
+                let previous = {
                     let mut state = self.lock_state();
-                    if state.phase != UpdatePhase::Checking {
+                    if matches!(
+                        state.phase,
+                        UpdatePhase::Checking
+                            | UpdatePhase::Downloading
+                            | UpdatePhase::Ready
+                            | UpdatePhase::Installing
+                    ) {
+                        None
+                    } else {
+                        let previous = (state.phase, state.error_kind, state.progress);
                         state.phase = UpdatePhase::Checking;
                         state.error_kind = None;
                         state.progress = None;
-                        drop(state);
-                        self.emit();
+                        Some(previous)
                     }
+                };
+                if previous.is_some() {
+                    self.emit();
                 }
-                loop {
-                    let joined = self.checking.lock().await;
-                    drop(joined);
-                    match self.checking.try_lock() {
-                        Ok(guard) => break guard,
-                        Err(_) => continue,
-                    }
-                }
+                let mut wait_mark = WaitMark {
+                    service: self,
+                    previous,
+                    released: false,
+                };
+                let guard = self.checking.lock().await;
+                wait_mark.released = true;
+                guard
             }
         };
-        if manual {
-            let marked = {
-                let mut state = self.lock_state();
-                if state.phase == UpdatePhase::Checking {
-                    false
-                } else {
-                    state.phase = UpdatePhase::Checking;
-                    state.error_kind = None;
-                    state.progress = None;
-                    true
-                }
-            };
-            if marked {
+        {
+            let mut state = self.lock_state();
+            // The in-flight check may have advanced to a download or a ready
+            // package while this manual caller waited: never overwrite it.
+            if matches!(
+                state.phase,
+                UpdatePhase::Downloading | UpdatePhase::Ready | UpdatePhase::Installing
+            ) {
+                drop(state);
+                return Ok(self.snapshot());
+            }
+            let mark = manual && state.phase != UpdatePhase::Checking;
+            if mark {
+                state.phase = UpdatePhase::Checking;
+                state.error_kind = None;
+                state.progress = None;
+            }
+            drop(state);
+            if mark {
                 self.emit();
             }
         }
         match self.backend.check(self.timeouts.check).await {
             Ok(Some(candidate)) => {
+                enum CheckApplied {
+                    /// Another flow (download/install/retry) owns the state.
+                    Untouched,
+                    /// Same version as a failed install's verified package:
+                    /// keep the package; `true` when Checking was masking the
+                    /// install-failure state and must be restored.
+                    RetryKept(bool),
+                    /// A new candidate supersedes the previous state.
+                    Available,
+                }
                 let applied = {
                     let mut state = self.lock_state();
+                    // A failed install keeps its verified package for retry;
+                    // a check that sees the same version must not discard it
+                    // nor auto-redownload it.
+                    let retry_kept = state
+                        .pending
+                        .as_ref()
+                        .is_some_and(|pending| pending.candidate.version == candidate.version)
+                        && (state.phase == UpdatePhase::Checking
+                            || (state.phase == UpdatePhase::Error
+                                && state.error_kind == Some(UpdateErrorKind::Install)));
                     // A concurrent toggle/download flow may have moved past
                     // the check while the background task was waiting.
-                    if matches!(
+                    if retry_kept {
+                        state.candidate = Some(candidate);
+                        if state.phase == UpdatePhase::Checking {
+                            state.phase = UpdatePhase::Error;
+                            state.error_kind = Some(UpdateErrorKind::Install);
+                            state.progress = None;
+                            CheckApplied::RetryKept(true)
+                        } else {
+                            CheckApplied::RetryKept(false)
+                        }
+                    } else if matches!(
                         state.phase,
                         UpdatePhase::Downloading | UpdatePhase::Ready | UpdatePhase::Installing
                     ) {
-                        false
+                        CheckApplied::Untouched
                     } else {
                         state.candidate = Some(candidate);
-                        // A pending package can only survive from a failed
-                        // install of the previous candidate; a fresh check
-                        // result supersedes it.
+                        // A pending package belongs to a different version
+                        // (or the install retry state above); a new version
+                        // supersedes it.
                         state.pending = None;
                         state.phase = UpdatePhase::Available;
                         state.error_kind = None;
                         state.progress = None;
-                        true
+                        CheckApplied::Available
                     }
                 };
-                if !applied {
-                    return Ok(self.snapshot());
+                match applied {
+                    CheckApplied::Untouched | CheckApplied::RetryKept(false) => Ok(self.snapshot()),
+                    CheckApplied::RetryKept(true) => {
+                        self.emit();
+                        Ok(self.snapshot())
+                    }
+                    CheckApplied::Available => {
+                        self.emit();
+                        let _ = self.start_download_inner(true);
+                        Ok(self.snapshot())
+                    }
                 }
-                self.emit();
-                let _ = self.start_download_inner(true);
-                Ok(self.snapshot())
             }
             Ok(None) => {
                 let applied = {
@@ -491,17 +660,59 @@ impl UpdaterService {
                 Ok(self.snapshot())
             }
             Err(err) => {
-                if manual {
-                    {
-                        let mut state = self.lock_state();
+                if !manual {
+                    // Background failures stay silent and leave the state as
+                    // it was; the next scheduled check retries.
+                    return Ok(self.snapshot());
+                }
+                enum CheckError {
+                    Untouched,
+                    /// The verified package kept from a failed install stays
+                    /// retryable; `true` when a restored error state must be
+                    /// emitted.
+                    RetryKept(bool),
+                    Recorded,
+                }
+                let recorded = {
+                    let mut state = self.lock_state();
+                    let retry_kept = state.pending.is_some()
+                        && (state.phase == UpdatePhase::Checking
+                            || (state.phase == UpdatePhase::Error
+                                && state.error_kind == Some(UpdateErrorKind::Install)));
+                    if matches!(
+                        state.phase,
+                        UpdatePhase::Downloading | UpdatePhase::Ready | UpdatePhase::Installing
+                    ) {
+                        CheckError::Untouched
+                    } else if retry_kept {
+                        // A failed check cannot vouch for a new version, but
+                        // the package kept from a failed install is still
+                        // verified and retryable.
+                        if state.phase == UpdatePhase::Checking {
+                            state.phase = UpdatePhase::Error;
+                            state.error_kind = Some(UpdateErrorKind::Install);
+                            state.progress = None;
+                            CheckError::RetryKept(true)
+                        } else {
+                            CheckError::RetryKept(false)
+                        }
+                    } else {
+                        // A failed check cannot vouch for a previously known
+                        // candidate either: clear it so the badge, notes and
+                        // download trigger match the error state.
+                        state.candidate = None;
+                        state.pending = None;
                         state.phase = UpdatePhase::Error;
                         state.error_kind = Some(UpdateErrorKind::Check);
+                        state.progress = None;
+                        CheckError::Recorded
                     }
-                    self.emit();
-                    Err(AppError::Message(format!("检查更新失败：{err}")))
-                } else {
-                    Ok(self.snapshot())
+                };
+                match recorded {
+                    CheckError::Recorded | CheckError::RetryKept(true) => self.emit(),
+                    CheckError::Untouched | CheckError::RetryKept(false) => {}
                 }
+                Err(AppError::Message(format!("检查更新失败：{err}")))
             }
         }
     }
@@ -778,22 +989,28 @@ impl UpdaterService {
             self.abandon_install();
             return;
         };
+        enum BlockingOutcome {
+            Installed,
+            Retry(String, PendingUpdate),
+            Restarting(String),
+        }
         let backend = Arc::clone(&self.backend);
         let task_candidate = candidate.clone();
         let joined =
             tokio::task::spawn_blocking(move || match backend.install(&task_candidate, &bytes) {
-                Ok(()) => Ok(()),
-                Err(err) => Err((
+                Ok(()) => BlockingOutcome::Installed,
+                Err(InstallFailure::Retry(err)) => BlockingOutcome::Retry(
                     err,
                     PendingUpdate {
                         candidate: task_candidate,
                         bytes,
                     },
-                )),
+                ),
+                Err(InstallFailure::Restarting(err)) => BlockingOutcome::Restarting(err),
             })
             .await;
         match joined {
-            Ok(Ok(())) => {
+            Ok(BlockingOutcome::Installed) => {
                 // macOS/Linux: the new bundle is in place and the plugin does
                 // not restart. request_restart triggers RunEvent::Exit, which
                 // runs the app's own cleanup before relaunching.
@@ -802,7 +1019,18 @@ impl UpdaterService {
                 // same cleanup.
                 self.host.restart();
             }
-            Ok(Err((err, pending))) => {
+            Ok(BlockingOutcome::Restarting(err)) => {
+                // The Windows installer launch failed after the pre-exit
+                // teardown already ran; restart into a clean process instead
+                // of leaving downloads disabled and the state half torn down.
+                tracing::warn!(
+                    target: "core",
+                    "update: 安装启动失败，重启恢复: {}",
+                    crate::activity_log::clean_log_message(&err)
+                );
+                self.host.restart();
+            }
+            Ok(BlockingOutcome::Retry(err, pending)) => {
                 // The reason stays in the log only; the UI shows its
                 // localized install-failure copy.
                 tracing::warn!(
@@ -891,8 +1119,12 @@ impl UpdaterService {
                 Err("unsupported".into())
             }
 
-            fn install(&self, _candidate: &UpdateCandidate, _bytes: &[u8]) -> Result<(), String> {
-                Err("unsupported".into())
+            fn install(
+                &self,
+                _candidate: &UpdateCandidate,
+                _bytes: &[u8],
+            ) -> Result<(), InstallFailure> {
+                Err(InstallFailure::Retry("unsupported".into()))
             }
         }
 
@@ -987,6 +1219,8 @@ mod tests {
     enum InstallReply {
         Ok,
         Fail(&'static str),
+        /// Windows installer launch failed after on_before_exit ran.
+        RestartAfterHook(&'static str),
         Panic,
     }
 
@@ -1066,7 +1300,11 @@ mod tests {
             }
         }
 
-        fn install(&self, _candidate: &UpdateCandidate, _bytes: &[u8]) -> Result<(), String> {
+        fn install(
+            &self,
+            _candidate: &UpdateCandidate,
+            _bytes: &[u8],
+        ) -> Result<(), InstallFailure> {
             self.install_calls.fetch_add(1, Ordering::SeqCst);
             match self
                 .installs
@@ -1076,7 +1314,10 @@ mod tests {
                 .unwrap_or(InstallReply::Ok)
             {
                 InstallReply::Ok => Ok(()),
-                InstallReply::Fail(message) => Err(message.to_string()),
+                InstallReply::Fail(message) => Err(InstallFailure::Retry(message.to_string())),
+                InstallReply::RestartAfterHook(message) => {
+                    Err(InstallFailure::Restarting(message.to_string()))
+                }
                 InstallReply::Panic => panic!("install task panicked"),
             }
         }
@@ -1164,11 +1405,30 @@ mod tests {
 
     #[test]
     fn update_supported_rejects_debug_builds_and_non_appimage_linux() {
-        assert!(!update_supported(true, false, false));
-        assert!(!update_supported(true, true, true));
-        assert!(!update_supported(false, true, false));
-        assert!(update_supported(false, true, true));
-        assert!(update_supported(false, false, false));
+        assert!(!update_supported(true, false, false, true, None));
+        assert!(!update_supported(true, true, false, true, None));
+        assert!(!update_supported(false, true, false, false, None));
+        assert!(update_supported(false, true, false, true, None));
+        assert!(update_supported(false, false, false, false, None));
+    }
+
+    #[test]
+    fn macos_support_requires_an_app_bundle_layout() {
+        let bundled = Path::new("/Applications/Video Fetch.app/Contents/MacOS/video-fetch");
+        assert!(is_macos_app_bundle(bundled));
+        assert!(update_supported(false, false, true, false, Some(bundled)));
+        // A bare release binary has no bundle to swap: the plugin would
+        // replace its parent directory.
+        let bare = Path::new("/Users/x/video-fetch/target/release/video-fetch");
+        assert!(!is_macos_app_bundle(bare));
+        assert!(!update_supported(false, false, true, false, Some(bare)));
+        assert!(!update_supported(false, false, true, false, None));
+        assert!(!is_macos_app_bundle(Path::new(
+            "/Applications/Video Fetch.app/Contents/Resources/x"
+        )));
+        assert!(!is_macos_app_bundle(Path::new(
+            "/Applications/NotAnApp/Contents/MacOS/x"
+        )));
     }
 
     #[test]
@@ -1208,6 +1468,7 @@ mod tests {
     #[test]
     fn status_serializes_camel_case_and_outcomes_are_tagged() {
         let status = UpdateStatus {
+            revision: 7,
             phase: UpdatePhase::Available,
             error_kind: None,
             current_version: "0.4.10".into(),
@@ -1219,6 +1480,7 @@ mod tests {
             active_jobs: 1,
         };
         let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["revision"], 7);
         assert_eq!(json["phase"], "available");
         assert_eq!(json["currentVersion"], "0.4.10");
         assert_eq!(json["availableVersion"], "0.4.11");
@@ -1232,6 +1494,96 @@ mod tests {
             serde_json::to_value(InstallOutcome::Blocked { active_jobs: 3 }).unwrap(),
             serde_json::json!({ "kind": "blocked", "activeJobs": 3 })
         );
+    }
+
+    #[test]
+    fn install_failure_after_hook_requests_restart_otherwise_retry() {
+        assert_eq!(
+            install_failure(true, "ShellExecute failed".into()),
+            InstallFailure::Restarting("ShellExecute failed".into())
+        );
+        assert_eq!(
+            install_failure(false, "denied".into()),
+            InstallFailure::Retry("denied".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshots_carry_strictly_increasing_revisions() {
+        let rig = rig(true, fast_timeouts());
+        rig.queue_check_found("0.4.11");
+        rig.queue_download(DownloadReply::Bytes(vec![1, 2, 3]));
+        rig.service.check(true).await.unwrap();
+        wait_for_phase(&rig.service, UpdatePhase::Ready).await;
+
+        let first = rig.service.snapshot().revision;
+        let second = rig.service.snapshot().revision;
+        assert!(second > first, "snapshot revisions must increase");
+
+        let (emitted_count, unique_revisions) = {
+            let emitted = rig.host.emitted.lock().unwrap();
+            let mut revisions: Vec<u64> = emitted.iter().map(|status| status.revision).collect();
+            let count = revisions.len();
+            revisions.sort_unstable();
+            revisions.dedup();
+            (count, revisions)
+        };
+        assert!(emitted_count > 0);
+        assert_eq!(
+            unique_revisions.len(),
+            emitted_count,
+            "every emitted snapshot carries its own revision"
+        );
+
+        // Concurrent snapshots draw strictly increasing revisions per caller:
+        // revisions order snapshots the same way the state lock does, so a
+        // late-delivered older event always carries a smaller revision.
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let service = Arc::clone(&rig.service);
+            handles.push(tokio::spawn(async move {
+                let mut last = 0;
+                for _ in 0..25 {
+                    let revision = service.snapshot().revision;
+                    assert!(revision > last, "revision went backwards");
+                    last = revision;
+                }
+            }));
+        }
+        for handle in handles {
+            handle.await.unwrap();
+        }
+    }
+
+    #[test]
+    fn enum_and_outcome_wire_sets_match_the_golden_fixture() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../src/types.contract.json")).unwrap();
+        let phases = serde_json::to_value([
+            UpdatePhase::Idle,
+            UpdatePhase::Checking,
+            UpdatePhase::UpToDate,
+            UpdatePhase::Available,
+            UpdatePhase::Downloading,
+            UpdatePhase::Ready,
+            UpdatePhase::Error,
+            UpdatePhase::Installing,
+        ])
+        .unwrap();
+        assert_eq!(phases, fixture["UpdatePhase"]);
+        let kinds = serde_json::to_value([
+            UpdateErrorKind::Check,
+            UpdateErrorKind::Download,
+            UpdateErrorKind::Install,
+        ])
+        .unwrap();
+        assert_eq!(kinds, fixture["UpdateErrorKind"]);
+        let outcomes = serde_json::to_value([
+            InstallOutcome::Started,
+            InstallOutcome::Blocked { active_jobs: 3 },
+        ])
+        .unwrap();
+        assert_eq!(outcomes, fixture["InstallOutcome"]);
     }
 
     #[test]
@@ -1577,7 +1929,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_install_pending_is_discarded_by_recheck_or_auto_off() {
+    async fn failed_install_pending_is_replaced_by_new_version_or_discarded_by_auto_off() {
         let first = rig(false, fast_timeouts());
         first.queue_check_found("0.4.11");
         first.queue_download(DownloadReply::Bytes(vec![5]));
@@ -1597,16 +1949,19 @@ mod tests {
             Some(UpdateErrorKind::Install)
         );
 
-        // A fresh check result supersedes the package left by the failure.
-        first.queue_check_found("0.4.11");
+        // A check that finds a newer version supersedes the failed package.
+        first.queue_check_found("0.4.12");
         first.service.check(true).await.unwrap();
-        assert_eq!(first.service.snapshot().phase, UpdatePhase::Available);
+        let status = first.service.snapshot();
+        assert_eq!(status.phase, UpdatePhase::Available);
+        assert_eq!(status.available_version.as_deref(), Some("0.4.12"));
+        assert_eq!(status.error_kind, None);
         assert!(
             first.service.request_install(true).is_err(),
-            "the stale pending package must be gone after a re-check"
+            "the previous version's package must be gone after a newer check"
         );
 
-        // Turning auto-update off after the same failure discards it too.
+        // Turning auto-update off after the same failure discards the package too.
         let second = rig(false, fast_timeouts());
         second.queue_check_found("0.4.11");
         second.queue_download(DownloadReply::Bytes(vec![5]));
@@ -1699,10 +2054,12 @@ mod tests {
             let service = Arc::clone(&rig.service);
             tokio::spawn(async move { service.check(true).await })
         };
+        // Let the manual task reach the in-flight lock and mark Checking
+        // before the background check completes.
         while rig.service.snapshot().phase != UpdatePhase::Checking {
             assert!(
                 Instant::now() < deadline,
-                "manual check never entered the checking state"
+                "the waiting manual check must show Checking"
             );
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
@@ -1746,7 +2103,10 @@ mod tests {
             tokio::spawn(async move { service.check(true).await })
         };
         while rig.service.snapshot().phase != UpdatePhase::Checking {
-            assert!(Instant::now() < deadline);
+            assert!(
+                Instant::now() < deadline,
+                "the waiting manual check must show Checking"
+            );
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
         hold_tx.send(()).unwrap();
@@ -1816,6 +2176,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn manual_check_never_overwrites_an_advanced_background_result() {
+        let rig = rig(true, fast_timeouts());
+        rig.queue_check_found("0.4.11");
+        let (gate_tx, gate_rx) = tokio::sync::oneshot::channel();
+        rig.queue_download(DownloadReply::GatedBytes {
+            bytes: vec![7, 7],
+            gate: gate_rx,
+        });
+        let (hold_tx, hold_rx) = tokio::sync::oneshot::channel();
+        *rig.backend.check_hold.lock().unwrap() = Some(hold_rx);
+        let background = {
+            let service = Arc::clone(&rig.service);
+            tokio::spawn(async move { service.check(false).await })
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rig.backend.check_calls.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "background check never started");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let manual = {
+            let service = Arc::clone(&rig.service);
+            tokio::spawn(async move { service.check(true).await })
+        };
+        while rig.service.snapshot().phase != UpdatePhase::Checking {
+            assert!(
+                Instant::now() < deadline,
+                "the waiting manual check must show Checking"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        hold_tx.send(()).unwrap();
+        background.await.unwrap().unwrap();
+        let joined = manual.await.unwrap().unwrap();
+        assert_eq!(
+            joined.phase,
+            UpdatePhase::Downloading,
+            "the manual caller must keep the auto-started download state"
+        );
+        assert_eq!(joined.available_version.as_deref(), Some("0.4.11"));
+        assert_eq!(
+            rig.backend.check_calls.load(Ordering::SeqCst),
+            1,
+            "the manual check must not issue a second request over a download in flight"
+        );
+        gate_tx.send(()).unwrap();
+        wait_for_phase(&rig.service, UpdatePhase::Ready).await;
+    }
+
+    #[tokio::test]
+    async fn failed_manual_recheck_clears_stale_candidate() {
+        let rig = rig(false, fast_timeouts());
+        rig.queue_check_found("0.4.11");
+        rig.service.check(true).await.unwrap();
+        assert_eq!(rig.service.snapshot().phase, UpdatePhase::Available);
+
+        rig.backend
+            .checks
+            .lock()
+            .unwrap()
+            .push_back(CheckReply::Fail("offline"));
+        let err = rig.service.check(true).await.unwrap_err();
+        assert!(err.to_string().contains("offline"));
+        let status = rig.service.snapshot();
+        assert_eq!(status.phase, UpdatePhase::Error);
+        assert_eq!(status.error_kind, Some(UpdateErrorKind::Check));
+        assert_eq!(status.available_version, None);
+        assert_eq!(status.notes, None);
+        assert!(rig.service.start_download().is_err());
+    }
+
+    #[tokio::test]
     async fn install_gate_blocks_when_active_jobs_are_unreadable() {
         let rig = rig(false, fast_timeouts());
         rig.queue_check_found("0.4.11");
@@ -1833,6 +2264,200 @@ mod tests {
             "a blocked gate must leave the ready package in place"
         );
         assert_eq!(rig.backend.install_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn waiting_manual_check_marks_checking_and_blocks_repeat_clicks() {
+        let rig = rig(false, fast_timeouts());
+        let (hold_tx, hold_rx) = tokio::sync::oneshot::channel();
+        *rig.backend.check_hold.lock().unwrap() = Some(hold_rx);
+        let background = {
+            let service = Arc::clone(&rig.service);
+            tokio::spawn(async move { service.check(false).await })
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rig.backend.check_calls.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let manual = {
+            let service = Arc::clone(&rig.service);
+            tokio::spawn(async move { service.check(true).await })
+        };
+        while rig.service.snapshot().phase != UpdatePhase::Checking {
+            assert!(
+                Instant::now() < deadline,
+                "a waiting manual check must show the checking state"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        // A repeat click while Checking is a busy no-op, not another waiter.
+        let repeat = rig.service.check(true).await.unwrap();
+        assert_eq!(repeat.phase, UpdatePhase::Checking);
+        hold_tx.send(()).unwrap();
+        background.await.unwrap().unwrap();
+        let joined = manual.await.unwrap().unwrap();
+        assert_eq!(joined.phase, UpdatePhase::UpToDate);
+        assert_eq!(
+            rig.backend.check_calls.load(Ordering::SeqCst),
+            2,
+            "only the background check and the one manual re-check may run"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelled_waiting_manual_check_restores_the_previous_phase() {
+        let rig = rig(false, fast_timeouts());
+        let (hold_tx, hold_rx) = tokio::sync::oneshot::channel();
+        *rig.backend.check_hold.lock().unwrap() = Some(hold_rx);
+        let background = {
+            let service = Arc::clone(&rig.service);
+            tokio::spawn(async move { service.check(false).await })
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rig.backend.check_calls.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let manual = {
+            let service = Arc::clone(&rig.service);
+            tokio::spawn(async move { service.check(true).await })
+        };
+        while rig.service.snapshot().phase != UpdatePhase::Checking {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        manual.abort();
+        assert!(manual.await.is_err(), "manual task was aborted");
+        let restore_deadline = Instant::now() + Duration::from_secs(5);
+        while rig.service.snapshot().phase != UpdatePhase::Idle {
+            assert!(
+                Instant::now() < restore_deadline,
+                "an aborted waiter must restore the previous phase"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        hold_tx.send(()).unwrap();
+        background.await.unwrap().unwrap();
+        assert_eq!(rig.service.snapshot().phase, UpdatePhase::UpToDate);
+        assert_eq!(rig.backend.check_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn periodic_recheck_keeps_failed_install_pending_for_retry() {
+        let rig = rig(false, fast_timeouts());
+        rig.queue_check_found("0.4.11");
+        rig.queue_download(DownloadReply::Bytes(vec![5]));
+        rig.service.check(true).await.unwrap();
+        rig.service.start_download().unwrap();
+        wait_for_phase(&rig.service, UpdatePhase::Ready).await;
+        rig.backend
+            .installs
+            .lock()
+            .unwrap()
+            .push_back(InstallReply::Fail("denied"));
+        rig.service.request_install(true).unwrap();
+        wait_for_phase(&rig.service, UpdatePhase::Error).await;
+        assert_eq!(
+            rig.service.snapshot().error_kind,
+            Some(UpdateErrorKind::Install)
+        );
+
+        // The same version reported again must not drop the verified package.
+        rig.queue_check_found("0.4.11");
+        let checked = rig.service.check(false).await.unwrap();
+        assert_eq!(checked.phase, UpdatePhase::Error);
+        assert_eq!(checked.error_kind, Some(UpdateErrorKind::Install));
+        assert_eq!(rig.backend.download_calls.load(Ordering::SeqCst), 1);
+
+        // A manual re-check of the same version keeps it too and restores
+        // the install-failure state instead of lingering in Checking.
+        rig.queue_check_found("0.4.11");
+        let checked = rig.service.check(true).await.unwrap();
+        assert_eq!(checked.phase, UpdatePhase::Error);
+        assert_eq!(checked.error_kind, Some(UpdateErrorKind::Install));
+        assert_eq!(checked.available_version.as_deref(), Some("0.4.11"));
+        assert_eq!(rig.service.snapshot().phase, UpdatePhase::Error);
+        assert_eq!(rig.backend.download_calls.load(Ordering::SeqCst), 1);
+
+        // The retained package still backs a retry.
+        rig.backend
+            .installs
+            .lock()
+            .unwrap()
+            .push_back(InstallReply::Ok);
+        rig.service.request_install(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rig.host.restarts.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "retained retry never installed");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_manual_recheck_keeps_install_retry_pending() {
+        let rig = rig(false, fast_timeouts());
+        rig.queue_check_found("0.4.11");
+        rig.queue_download(DownloadReply::Bytes(vec![5]));
+        rig.service.check(true).await.unwrap();
+        rig.service.start_download().unwrap();
+        wait_for_phase(&rig.service, UpdatePhase::Ready).await;
+        rig.backend
+            .installs
+            .lock()
+            .unwrap()
+            .push_back(InstallReply::Fail("denied"));
+        rig.service.request_install(true).unwrap();
+        wait_for_phase(&rig.service, UpdatePhase::Error).await;
+
+        rig.backend
+            .checks
+            .lock()
+            .unwrap()
+            .push_back(CheckReply::Fail("offline"));
+        let err = rig.service.check(true).await.unwrap_err();
+        assert!(err.to_string().contains("offline"));
+        let status = rig.service.snapshot();
+        assert_eq!(status.phase, UpdatePhase::Error);
+        assert_eq!(status.error_kind, Some(UpdateErrorKind::Install));
+        assert_eq!(status.available_version.as_deref(), Some("0.4.11"));
+        assert_eq!(rig.backend.download_calls.load(Ordering::SeqCst), 1);
+
+        rig.backend
+            .installs
+            .lock()
+            .unwrap()
+            .push_back(InstallReply::Ok);
+        rig.service.request_install(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rig.host.restarts.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "retained retry never installed");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn install_launch_failure_after_teardown_requests_restart() {
+        let rig = rig(false, fast_timeouts());
+        rig.queue_check_found("0.4.11");
+        rig.queue_download(DownloadReply::Bytes(vec![5]));
+        rig.service.check(true).await.unwrap();
+        rig.service.start_download().unwrap();
+        wait_for_phase(&rig.service, UpdatePhase::Ready).await;
+        rig.backend
+            .installs
+            .lock()
+            .unwrap()
+            .push_back(InstallReply::RestartAfterHook("ShellExecute failed"));
+        rig.service.request_install(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rig.host.restarts.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "launch failure must restart");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let status = rig.service.snapshot();
+        assert_eq!(status.phase, UpdatePhase::Installing);
+        assert_eq!(status.error_kind, None);
     }
 
     #[tokio::test]

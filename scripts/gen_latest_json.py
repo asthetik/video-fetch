@@ -2,10 +2,12 @@
 """Generate the Tauri updater manifest (latest.json) from release assets.
 
 Every platform entry's `signature` is the contents of the `.sig` file the
-bundler wrote next to that installer. A missing signature, a malformed one,
-or one made with a different minisign key than the configured pubkey fails
-the run: the bundler only warns on a key mismatch, which would otherwise
-publish a manifest every client rejects after downloading the full package.
+bundler wrote next to that installer. A missing installer or signature, a
+malformed or truncated signature, one made with a different minisign key
+than the configured pubkey, or one bound to a different application version
+fails the run: the bundler only warns on a key mismatch, and
+`requireSignedVersion` makes clients reject a manifest whose signature
+version disagrees with the announced version.
 """
 
 from __future__ import annotations
@@ -36,12 +38,20 @@ _PLATFORM_SPECS: tuple[tuple[str, str, str, str], ...] = (
 )
 
 
+class MissingAsset(Exception):
+    """A required platform installer is missing from the release assets."""
+
+
 class MissingSignature(Exception):
     """The asset exists (or is required) but its `.sig` file is missing."""
 
 
 class SignatureKeyMismatch(Exception):
     """A signature is malformed or was made with a different minisign key."""
+
+
+class SignedVersionMismatch(Exception):
+    """A signature's trusted comment is bound to a different app version."""
 
 
 def platform_assets(version: str) -> list[tuple[str, str]]:
@@ -52,23 +62,88 @@ def platform_assets(version: str) -> list[tuple[str, str]]:
     ]
 
 
+# A minisign key line is base64 of algo(2) + key id(8) + payload: the 32-byte
+# public key or the 64-byte signature. The trusted comment's global signature
+# line is a bare 64-byte signature without an algorithm header.
+_PUBKEY_BOX_BYTES = 42
+_SIGNATURE_BOX_BYTES = 74
+_GLOBAL_SIGNATURE_BYTES = 64
+_MINISIGN_ALGORITHMS = (b"Ed", b"ED")
+
+
 def minisign_key_id(document: str) -> bytes:
     """Extract the 8-byte minisign key id from a base64 minisign document.
 
     Tauri's updater pubkey and `.sig` files are base64 of the minisign text
-    document; its second line is base64 of `algo(2) || key_id(8) || key`.
+    document; its second line is base64 of `algo(2) || key_id(8) || key` for
+    a public key (42 bytes) or `algo(2) || key_id(8) || signature` for a
+    signature (74 bytes). Truncated boxes and unknown algorithms are rejected,
+    as is a signature missing its trusted comment or global signature.
     """
+    lines = _minisign_lines(document)
+    raw = _minisign_line_bytes(lines, 1, "minisign key line")
+    if len(raw) == _PUBKEY_BOX_BYTES:
+        _check_minisign_box(raw, _PUBKEY_BOX_BYTES, "minisign public key box")
+    elif len(raw) == _SIGNATURE_BOX_BYTES:
+        _check_minisign_box(raw, _SIGNATURE_BOX_BYTES, "minisign signature box")
+        if len(lines) < 4:
+            raise ValueError(
+                "minisign signature is missing its trusted comment or global signature"
+            )
+        if not lines[2].startswith("trusted comment:"):
+            raise ValueError("minisign signature is missing its trusted comment")
+        _check_minisign_length(
+            _minisign_line_bytes(lines, 3, "minisign global signature"),
+            _GLOBAL_SIGNATURE_BYTES,
+            "minisign global signature",
+        )
+    else:
+        raise ValueError(
+            f"minisign key line is {len(raw)} bytes, expected "
+            f"{_PUBKEY_BOX_BYTES} (public key) or {_SIGNATURE_BOX_BYTES} (signature)"
+        )
+    return raw[2:10]
+
+
+def _minisign_lines(document: str) -> list[str]:
     try:
         text = base64.b64decode(document.strip(), validate=True).decode("utf-8")
-        lines = text.splitlines()
-        if len(lines) < 2:
-            raise ValueError("missing key line")
-        raw = base64.b64decode(lines[1], validate=True)
     except (binascii.Error, UnicodeDecodeError, ValueError) as exc:
         raise ValueError(f"malformed minisign document: {exc}") from exc
-    if len(raw) < 10:
-        raise ValueError("minisign key line is too short")
-    return raw[2:10]
+    return text.splitlines()
+
+
+def _minisign_line_bytes(lines: list[str], index: int, what: str) -> bytes:
+    if len(lines) <= index:
+        raise ValueError(f"missing {what}")
+    try:
+        return base64.b64decode(lines[index], validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError(f"malformed {what}: {exc}") from exc
+
+
+def _check_minisign_length(raw: bytes, expected_len: int, what: str) -> None:
+    if len(raw) != expected_len:
+        raise ValueError(f"{what} is {len(raw)} bytes, expected {expected_len}")
+
+
+def _check_minisign_box(raw: bytes, expected_len: int, what: str) -> None:
+    _check_minisign_length(raw, expected_len, what)
+    if raw[:2] not in _MINISIGN_ALGORITHMS:
+        raise ValueError(f"{what} has unknown algorithm {raw[:2]!r}")
+
+
+def minisign_signed_version(document: str) -> str | None:
+    """Return the `version:` field of a minisign signature's trusted comment.
+
+    Returns None when the comment carries no version (which
+    `requireSignedVersion` clients reject).
+    """
+    for line in _minisign_lines(document):
+        if line.startswith("trusted comment:"):
+            match = re.search(r"(?:^|\t)version:([^\t\n]+)", line)
+            return match.group(1) if match else None
+    return None
 
 
 def load_pubkey(tauri_conf: Path) -> str:
@@ -120,6 +195,8 @@ def build_manifest(
         raise SignatureKeyMismatch(f"invalid updater pubkey: {exc}") from exc
     platforms: dict[str, dict[str, str]] = {}
     for key, filename in platform_assets(ver):
+        if not (assets_dir / filename).is_file():
+            raise MissingAsset(f"missing release asset for {key}: {filename}")
         sig_path = assets_dir / f"{filename}.sig"
         if not sig_path.is_file():
             raise MissingSignature(f"missing updater signature for {key}: {sig_path.name}")
@@ -134,6 +211,17 @@ def build_manifest(
             raise SignatureKeyMismatch(
                 f"updater signature for {key} was not made with the configured pubkey "
                 f"(key id {key_id.hex().upper()} != {expected_key_id.hex().upper()})"
+            )
+        try:
+            signed_version = minisign_signed_version(signature)
+        except ValueError as exc:
+            raise SignatureKeyMismatch(
+                f"malformed updater signature for {key}: {sig_path.name} ({exc})"
+            ) from exc
+        if signed_version != ver:
+            raise SignedVersionMismatch(
+                f"updater signature for {key} is bound to version "
+                f"{signed_version!r}, expected {ver!r} ({sig_path.name})"
             )
         platforms[key] = {
             "signature": signature,
@@ -169,6 +257,11 @@ def main(argv: list[str] | None = None) -> int:
         notes = extract_notes(
             args.version, args.changelog.read_text(encoding="utf-8")
         )
+        if not notes:
+            raise ValueError(
+                "CHANGELOG.md has no entries for version "
+                f"{normalize_version(args.version)}"
+            )
         manifest = build_manifest(
             args.version,
             notes,
@@ -177,7 +270,14 @@ def main(argv: list[str] | None = None) -> int:
             args.assets_dir,
             load_pubkey(args.tauri_conf),
         )
-    except (MissingSignature, SignatureKeyMismatch, ValueError, OSError) as exc:
+    except (
+        MissingAsset,
+        MissingSignature,
+        SignatureKeyMismatch,
+        SignedVersionMismatch,
+        ValueError,
+        OSError,
+    ) as exc:
         print(f"error: {exc}")
         return 1
     args.out.write_text(

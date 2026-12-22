@@ -41,6 +41,10 @@ function App() {
   const update = useUpdateStatus();
   const updateStatus = update.status;
   const { install: installUpdate, refresh: refreshUpdate } = update;
+  // Latest snapshot for async gate handling: a blocked outcome applies only
+  // while the update is still ready, never against a later phase.
+  const updateStatusRef = useRef(updateStatus);
+  updateStatusRef.current = updateStatus;
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(
     readDismissedVersion,
   );
@@ -63,14 +67,25 @@ function App() {
   const [blockedInstallJobs, setBlockedInstallJobs] = useState<number | null>(
     null,
   );
+  const installRequestRef = useRef(false);
   const requestInstall = useCallback(async () => {
+    // Double clicks and overlapping prompt/About entries share one gate call.
+    if (installRequestRef.current) {
+      return;
+    }
+    installRequestRef.current = true;
     try {
       const outcome = await installUpdate(false);
-      if (outcome.kind === "blocked") {
+      if (
+        outcome.kind === "blocked" &&
+        updateStatusRef.current?.phase === "ready"
+      ) {
         setBlockedInstallJobs(outcome.activeJobs);
       }
     } catch (err) {
       toast.error("安装更新失败", { description: toErrorMessage(err) });
+    } finally {
+      installRequestRef.current = false;
     }
   }, [installUpdate]);
   const requestInstallAction = useCallback(() => {
@@ -92,14 +107,6 @@ function App() {
   const installing = updateStatus?.phase === "installing";
   const installFailed =
     updateStatus?.phase === "error" && updateStatus.errorKind === "install";
-  // Installing closes the settings modal: the overlay owns focus, and the
-  // modal's focus trap must not stay active behind it.
-  useEffect(() => {
-    if (!installing) {
-      return;
-    }
-    setSettingsModal((prev) => (prev.open ? { ...prev, open: false } : prev));
-  }, [installing]);
   // Install failures surface as a toast so a retry from the prompt card is
   // never silently swallowed while the About page is closed.
   useEffect(() => {
@@ -133,6 +140,21 @@ function App() {
     // bump a version on close so they re-read what the modal saved.
     setSettingsVersion((n) => n + 1);
   }, []);
+  // Installing closes the settings modal: the overlay owns focus, and the
+  // modal's focus trap must not stay active behind it. Routed through
+  // closeSettings so surfaces mirroring settings still re-read afterwards.
+  useEffect(() => {
+    if (installing && settingsModal.open) {
+      closeSettings();
+    }
+  }, [installing, settingsModal.open, closeSettings]);
+  // A restart confirmation belongs to the ready state only: leaving ready
+  // (switch off, phase advanced, install started) drops any stale dialog.
+  useEffect(() => {
+    if (updateStatus?.phase !== "ready" && blockedInstallJobs !== null) {
+      setBlockedInstallJobs(null);
+    }
+  }, [updateStatus?.phase, blockedInstallJobs]);
   const handleSettingsSection = useCallback((section: SettingsSection) => {
     setSettingsModal((prev) => (prev.open ? { ...prev, section } : prev));
   }, []);
@@ -336,10 +358,14 @@ function App() {
         theme={resolved}
         toastOptions={{ className: "app-toast" }}
         offset={promptShown ? { bottom: 152 } : undefined}
+        // Sonner's default stacking sits above every app layer; while the
+        // installing overlay is up, keep toasts behind it.
+        style={installing ? { zIndex: 1000 } : undefined}
       />
       <UpdatePrompt
         status={updateStatus}
         dismissedVersion={dismissedVersion}
+        suppressed={settingsModal.open}
         onLater={dismissPrompt}
         onInstall={requestInstallAction}
       />
@@ -352,7 +378,7 @@ function App() {
         onClose={closeSettings}
       />
       <ConfirmDialog
-        open={blockedInstallJobs !== null}
+        open={blockedInstallJobs !== null && updateStatus?.phase === "ready"}
         title="重启并安装更新？"
         message={restartConfirmMessage(
           updateStatus?.availableVersion ?? "",
