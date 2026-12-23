@@ -1,11 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpToLine } from "lucide-react";
-
-/** Scroller distance past which the floating button appears. */
-export const BACK_TOP_THRESHOLD_PX = 300;
-/** Gap kept between the button and a sticky batch bar beneath it. */
-const BATCH_BAR_GAP_PX = 12;
-const EDGE_OFFSET_PX = 16;
+import { liftedBottomPx, shouldShowBackTop } from "../lib/backTop";
 
 /**
  * Floating「回到顶部」button for a scrolling `.main` view, using the same
@@ -42,16 +37,10 @@ export function BackToTopButton({
       const bar = button
         .closest(".space-list-block")
         ?.querySelector<HTMLElement>(".space-batch-bar");
-      if (bar) {
-        const barTop = bar.getBoundingClientRect().top;
-        button.style.bottom = `${Math.max(
-          EDGE_OFFSET_PX,
-          Math.round(window.innerHeight - barTop + BATCH_BAR_GAP_PX),
-        )}px`;
-      } else {
-        button.style.bottom = "";
-      }
-      setVisible(scroller.scrollTop > BACK_TOP_THRESHOLD_PX);
+      button.style.bottom = bar
+        ? `${liftedBottomPx(window.innerHeight, bar.getBoundingClientRect().top)}px`
+        : "";
+      setVisible(shouldShowBackTop(scroller.scrollTop));
     };
     update();
     scroller.addEventListener("scroll", update, { passive: true });
@@ -59,6 +48,14 @@ export function BackToTopButton({
     const observer =
       typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
     observer?.observe(scroller);
+    // The bar can grow or wrap while the button stays lifted (selecting more
+    // items does not re-run this effect), so observe its box too.
+    const bar = button
+      .closest(".space-list-block")
+      ?.querySelector<HTMLElement>(".space-batch-bar");
+    if (bar) {
+      observer?.observe(bar);
+    }
     return () => {
       scroller.removeEventListener("scroll", update);
       window.removeEventListener("resize", update);

@@ -241,11 +241,13 @@ export function YoutubeVideoPanel({
   const countLabel =
     total !== null ? `共 ${total} 个视频` : `已加载 ${items.length} 个视频`;
   const headerTitle = [uploader, title].filter(Boolean).join(" · ");
-  // While a channel playlist's first page is still in flight the count would
-  // read "已加载 0 个视频"; keep just the known title until the page lands.
+  // Channel headers wait for a first successful page: while the first request
+  // is in flight or has failed, "已加载 0 个视频" would misread as an empty list.
+  const showCount =
+    items.length > 0 || total !== null || (!loading && !error);
   const playlistHeading = [
     title || fallbackTitle,
-    loading && items.length === 0 && total === null ? "" : countLabel,
+    showCount ? countLabel : "",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -253,9 +255,11 @@ export function YoutubeVideoPanel({
   return (
     <>
       {header === "channel-tab" ? (
-        <div className="space-header">
-          <h2 className="page-title">{countLabel}</h2>
-        </div>
+        showCount ? (
+          <div className="space-header">
+            <h2 className="page-title">{countLabel}</h2>
+          </div>
+        ) : null
       ) : header === "channel-playlist" ? (
         <div className="space-header pl-title-row">
           <button

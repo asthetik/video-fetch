@@ -58,9 +58,8 @@ test("HomePage routes YouTube playlist/channel kinds into the collection view", 
 
 test("channel view renders the tab bar and drills into playlists in place", () => {
   assert.match(container, /YOUTUBE_CHANNEL_TABS\.map/);
-  assert.match(container, /role="tablist"/);
-  assert.match(container, /role="tab"/);
-  assert.match(container, /aria-selected=\{tab === id\}/);
+  assert.match(container, /role="group" aria-label="频道栏目"/);
+  assert.match(container, /aria-pressed=\{tab === id\}/);
   assert.match(container, /data-action="youtube-channel-tab"/);
   assert.match(container, /normalizeChannelTab\(initialTab\)/);
   assert.match(container, /const isChannel = kind === "channel";/);
@@ -90,6 +89,9 @@ test("playlists tab lists playlist references through youtube_list_playlists", (
   assert.match(playlists, /key=\{item\.list_id\}/);
   assert.match(playlists, /<CoverThumb src=\{item\.cover\} \/>/);
   assert.match(playlists, /该频道暂无播放列表/);
+  assert.match(playlists, /!loading && !error && items\.length === 0 && !hasMore &&/);
+  assert.match(playlists, /<span className="space-row-main">/);
+  assert.match(playlists, /<span className="space-title">\{item\.title\}<\/span>/);
   assert.match(playlists, /正在获取播放列表…/);
   assert.match(playlists, /if \(requestIdRef\.current !== requestId\) return;/);
   assert.match(playlists, /requestIdRef\.current \+= 1;/);
@@ -125,6 +127,10 @@ test("video panel loads and enqueues through the backend APIs", () => {
   assert.match(view, /data-action="youtube-batch-download"/);
   assert.match(view, /data-action="youtube-back-to-playlists"/);
   assert.match(view, /返回播放列表/);
+  assert.match(
+    view,
+    /const showCount =\s*items\.length > 0 \|\| total !== null \|\| \(!loading && !error\);/,
+  );
   assert.match(view, /onUploaderRef\.current\?\.\(result\.uploader\)/);
   assert.match(view, /toggleCollectionSelection\(selectedRef\.current, item\)/);
   assert.match(view, /toggleVisibleCollectionSelection\(/);
@@ -132,26 +138,49 @@ test("video panel loads and enqueues through the backend APIs", () => {
 });
 
 test("back-to-top appears past the threshold and clears the measured batch bar", () => {
-  assert.match(backTop, /BACK_TOP_THRESHOLD_PX = 300/);
+  assert.match(
+    backTop,
+    /import \{ liftedBottomPx, shouldShowBackTop \} from "\.\.\/lib\/backTop";/,
+  );
   assert.match(backTop, /button\?\.closest<HTMLElement>\("\.main"\)/);
   assert.match(
     backTop,
     /button\s*\.closest\("\.space-list-block"\)\s*\?\.querySelector<HTMLElement>\("\.space-batch-bar"\)/,
   );
-  assert.match(backTop, /window\.innerHeight - barTop \+ BATCH_BAR_GAP_PX/);
-  assert.match(backTop, /button\.style\.bottom = `\$\{/);
+  assert.match(
+    backTop,
+    /liftedBottomPx\(window\.innerHeight, bar\.getBoundingClientRect\(\)\.top\)/,
+  );
+  assert.match(backTop, /shouldShowBackTop\(scroller\.scrollTop\)/);
+  assert.match(
+    backTop,
+    /button\.style\.bottom = bar\s*\?\s*`\$\{liftedBottomPx\(window\.innerHeight, bar\.getBoundingClientRect\(\)\.top\)\}px`\s*:\s*"";/,
+  );
   assert.match(backTop, /scroller\.addEventListener\("scroll", update, \{ passive: true \}\)/);
   assert.match(backTop, /scroller\.removeEventListener\("scroll", update\)/);
   assert.match(backTop, /new ResizeObserver\(update\)/);
+  assert.match(backTop, /observer\?\.observe\(scroller\)/);
+  assert.match(backTop, /if \(bar\) \{\s*observer\?\.observe\(bar\);\s*\}/);
+  assert.match(backTop, /observer\?\.disconnect\(\)/);
   assert.match(backTop, /prefers-reduced-motion: reduce/);
   assert.match(backTop, /aria-label="回到顶部"/);
   assert.match(backTop, /ArrowUpToLine/);
   assert.match(backTop, /hidden=\{!visible\}/);
-  assert.match(backTop, /scroller\.scrollTop > BACK_TOP_THRESHOLD_PX/);
   assert.match(backTop, /setVisible\(false\)/);
   assert.match(view, /<BackToTopButton active=\{active\} lifted=\{selected\.size > 0\} \/>/);
   assert.match(pagesCss, /\.back-top \{\s*position: fixed;/);
   assert.match(pagesCss, /\.back-top\[hidden\] \{\s*display: none;\s*\}/);
+});
+
+test("playlist row separators survive the space-row last-child rule", () => {
+  assert.match(
+    pagesCss,
+    /\.space-list > li > \.space-row-button \{\s*border-bottom: 0\.5px solid var\(--border-l2\);\s*\}/,
+  );
+  assert.match(
+    pagesCss,
+    /\.space-list > li:last-child > \.space-row-button \{\s*border-bottom: none;\s*\}/,
+  );
 });
 
 test("YouTube collection batch dialog hides FLAC and keeps Bilibili default", () => {

@@ -1974,11 +1974,18 @@
 .space-row-button {
   width: 100%;
   border: 0;
-  border-bottom: 0.5px solid var(--border-l2);
   background: transparent;
   font: inherit;
   color: inherit;
   text-align: left;
+}
+
+/* Every playlist row separates from the next and only the final row drops the
+   hairline. The buttons are sole children of their <li>, so the general
+   `.space-row:last-child` rule would otherwise strip every separator; this
+   selector outranks it (class + element + class vs class + pseudo-class). */
+.space-list > li > .space-row-button {
+  border-bottom: 0.5px solid var(--border-l2);
 }
 
 .space-list > li:last-child > .space-row-button {

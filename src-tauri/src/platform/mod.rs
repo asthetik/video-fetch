@@ -51,8 +51,8 @@ pub fn is_youtube_video_id(id: &str) -> bool {
     youtube::is_video_id(id)
 }
 
-/// Whether `id` has the shape of a YouTube playlist list id (`PL…`, `UU…`,
-/// `OLAK5uy_…`). Rejects lengths and characters yt-dlp would misread.
+/// Whether `id` has the shape of a YouTube playlist list id: 2–128 URL-safe
+/// ASCII characters (letters, digits, `_`, `-`), not starting with `-`.
 pub fn is_youtube_list_id(id: &str) -> bool {
     youtube::is_valid_list_id(id)
 }

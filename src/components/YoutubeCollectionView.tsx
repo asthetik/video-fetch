@@ -102,13 +102,12 @@ export function YoutubeCollectionView({
     <section className="space-list-block" ref={rootRef}>
       <div className="yt-channel-head">
         <h2 className="page-title">{channelName || channel || ""}</h2>
-        <div className="segmented" role="tablist" aria-label="频道栏目">
+        <div className="segmented" role="group" aria-label="频道栏目">
           {YOUTUBE_CHANNEL_TABS.map(({ id, label }) => (
             <button
               key={id}
               type="button"
-              role="tab"
-              aria-selected={tab === id}
+              aria-pressed={tab === id}
               className={tab === id ? "segment-item on" : "segment-item"}
               data-action="youtube-channel-tab"
               data-tab={id}

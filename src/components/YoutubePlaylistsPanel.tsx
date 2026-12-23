@@ -138,7 +138,7 @@ export function YoutubePlaylistsPanel({
           </button>
         </p>
       )}
-      {!loading && !error && items.length === 0 && (
+      {!loading && !error && items.length === 0 && !hasMore && (
         <p className="queue-empty">该频道暂无播放列表</p>
       )}
 
@@ -153,12 +153,12 @@ export function YoutubePlaylistsPanel({
                 onClick={() => onOpen(item)}
               >
                 <CoverThumb src={item.cover} />
-                <div className="space-row-main">
-                  <p className="space-title">{item.title}</p>
-                  <p className="space-meta">
+                <span className="space-row-main">
+                  <span className="space-title">{item.title}</span>
+                  <span className="space-meta">
                     <span>播放列表</span>
-                  </p>
-                </div>
+                  </span>
+                </span>
                 <span className="pl-chev" aria-hidden="true">
                   <ChevronRight size={16} strokeWidth={1.8} />
                 </span>

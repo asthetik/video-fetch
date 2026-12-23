@@ -168,21 +168,20 @@ pub fn parse_flat_playlist(v: &Value, start: u64, end: u64) -> AppResult<Youtube
 }
 
 /// List id of a playlist-tab entry. The entry id must pass playlist id
-/// validation; when the entry carries a `url`, it must canonicalize to a
-/// YouTube playlist naming that same list, so a stray video or channel-tab
-/// entry can never surface as a playlist row.
+/// validation and its `url` must canonicalize to a YouTube playlist naming
+/// that same list. Requiring the url keeps entries that only carry a
+/// list-shaped id — an 11-character video id passes list-id validation —
+/// from surfacing as playlist rows.
 fn playlist_entry_list_id(entry: &Value) -> Option<&str> {
     let id = entry
         .get("id")
         .and_then(Value::as_str)
         .filter(|id| crate::platform::is_youtube_list_id(id))?;
-    if let Some(url) = entry.get("url").and_then(Value::as_str) {
-        match crate::platform::canonicalize_collection_url(url) {
-            Ok(crate::platform::YoutubeCollection::Playlist { list_id }) if list_id == id => {}
-            _ => return None,
-        }
+    let url = entry.get("url").and_then(Value::as_str)?;
+    match crate::platform::canonicalize_collection_url(url) {
+        Ok(crate::platform::YoutubeCollection::Playlist { list_id }) if list_id == id => Some(id),
+        _ => None,
     }
-    Some(id)
 }
 
 /// Parse the flat-playlist JSON of a channel's `/playlists` tab into one page
@@ -483,6 +482,10 @@ mod tests {
                     "_type": "url",
                     "ie_key": "Youtube",
                     "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+                },
+                {
+                    "id": "dQw4w9WgXcQ",
+                    "title": "a list-shaped id without any url is not a playlist ref"
                 },
                 {
                     "id": "PLother",
