@@ -443,7 +443,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
             disabled={bulkBusy}
             onClick={() => setConfirmClear(true)}
           >
-            清空已完成
+            清空记录
           </button>
         )}
       </div>

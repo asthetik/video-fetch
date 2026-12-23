@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 // Scheme C history rows: a round status badge replaces the old text pill,
 // failed rows expose an inline text retry button, and the clear action uses
-// the unified 清空已完成 wording. Node tests cannot mount React, so the row
+// the unified 清空记录 wording. Node tests cannot mount React, so the row
 // markup is pinned in source.
 const SOURCE = join(import.meta.dirname, "..", "pages", "HistoryPage.tsx");
 const src = readFileSync(SOURCE, "utf8");
@@ -43,9 +43,9 @@ test("failed history rows expose an inline text retry button", () => {
   assert.match(src, /<RefreshCw size=\{14\} strokeWidth=\{2\} \/>\s+重试/);
 });
 
-test("the history clear action uses the 清空已完成 label", () => {
+test("the history clear action uses the 清空记录 label", () => {
   assert.match(
     src,
-    /data-action="clear-finished"[\s\S]{0,160}?清空已完成/,
+    /data-action="clear-finished"[\s\S]{0,160}?清空记录/,
   );
 });

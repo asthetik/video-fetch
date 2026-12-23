@@ -1865,7 +1865,7 @@ fn clear_finished_jobs_for_impl(
     // roots. Drop the cache so the next `open_path` recomputes from the
     // surviving history (same invalidate-on-write as `save_settings`).
     state.openable_roots_cache.invalidate();
-    tracing::info!(target: "core", "history: 清空已完成（{} 条）", result.cleared);
+    tracing::info!(target: "core", "history: 清空记录（{} 条）", result.cleared);
     Ok(result)
 }
 
