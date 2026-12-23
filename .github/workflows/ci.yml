@@ -10,7 +10,7 @@ on:
 
 # A newer push to the same pull request or branch cancels the in-flight run:
 # its result can no longer be used, and letting it finish holds runner slots
-# (including the scarce macOS arm64 queue) for superseded work.
+# for superseded work.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -107,8 +107,7 @@ jobs:
           # was cleared by purging the whole cache store by hand. Taking the
           # name from `matrix.os` is what makes an image change move the key
           # on its own, which a hand-copied label cannot. (A floating label
-          # cannot either: `macos-latest` stays put when the image underneath
-          # it changes.)
+          # cannot either: it stays put when the image underneath it changes.)
           shared-key: src-tauri-${{ matrix.os }}
       - name: Install Tauri Linux deps
         run: |
@@ -152,8 +151,12 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
+      # macOS is not in the matrix: GitHub-hosted macOS runners are scarce
+      # and macOS is built only on release (release.yml). The
+      # #[cfg(target_os = "macos")] unit tests are skipped by CI and rely on
+      # local runs.
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        os: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
