@@ -1,373 +1,148 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { toErrorMessage } from "../lib/asyncAction";
-import { formatDuration } from "../lib/spaceFormat";
-import { api } from "../lib/tauri";
+import { useEffect, useRef, useState } from "react";
 import {
-  SELECTION_LIMIT_MESSAGE,
-  toggleCollectionSelection,
-  toggleVisibleCollectionSelection,
-} from "../lib/youtubeSelection";
-import type { YoutubeVideoItem } from "../types";
-import { BatchFormatDialog } from "./BatchFormatDialog";
-import { CoverThumb } from "./CoverThumb";
+  YOUTUBE_CHANNEL_TABS,
+  channelTabUrl,
+  normalizeChannelTab,
+  playlistUrl,
+} from "../lib/youtubeChannel";
+import type { YoutubeChannelTab, YoutubePlaylistItem } from "../types";
+import { YoutubePlaylistsPanel } from "./YoutubePlaylistsPanel";
+import { YoutubeVideoPanel } from "./YoutubeVideoPanel";
 
 interface YoutubeCollectionViewProps {
+  /** The pasted URL (playlist kind) or channel URL (channel kind). */
   url: string;
+  kind: "playlist" | "channel";
+  /** Backend-normalized channel identifier; required for the channel kind. */
+  channel?: string;
+  /** Channel tab from URL detection (videos / shorts / streams / playlists). */
+  initialTab?: string;
   active?: boolean;
   onEnqueued: (count: number) => void;
 }
 
+interface EnteredPlaylist {
+  listId: string;
+  title: string;
+}
+
+/**
+ * YouTube collection view: a pasted playlist URL lists its videos directly;
+ * a channel URL opens the channel shell with the 视频 / Shorts / 直播 / 播放列表
+ * tabs. The playlists tab lists playlist references one page at a time and
+ * drills into a playlist's video list (with a back link) in place, matching
+ * the two-level browse YouTube itself uses.
+ */
 export function YoutubeCollectionView({
   url,
+  kind,
+  channel,
+  initialTab,
   active = true,
   onEnqueued,
 }: YoutubeCollectionViewProps) {
-  const [title, setTitle] = useState("");
-  const [uploader, setUploader] = useState("");
-  const [items, setItems] = useState<YoutubeVideoItem[]>([]);
-  const [total, setTotal] = useState<number | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [moreLoading, setMoreLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<Map<string, YoutubeVideoItem>>(
-    new Map(),
+  const rootRef = useRef<HTMLElement>(null);
+  const [tab, setTab] = useState<YoutubeChannelTab>(() =>
+    normalizeChannelTab(initialTab),
   );
-  const selectedRef = useRef(selected);
-  selectedRef.current = selected;
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [enqueueError, setEnqueueError] = useState<string | null>(null);
-  const [selectionNotice, setSelectionNotice] = useState<string | null>(null);
-  const [summary, setSummary] = useState<string | null>(null);
-  const [failedItems, setFailedItems] = useState<
-    { video_id: string; error: string }[]
-  >([]);
-  const requestIdRef = useRef(0);
-  const inFlightRef = useRef(false);
-  const pageRef = useRef(1);
-  const failedReqRef = useRef<{ page: number; append: boolean }>({
-    page: 1,
-    append: false,
-  });
-  const selectAllRef = useRef<HTMLInputElement>(null);
-  const summaryRef = useRef<HTMLParagraphElement>(null);
-  const enqueueErrorRef = useRef<HTMLParagraphElement>(null);
-  const selectionNoticeRef = useRef<HTMLParagraphElement>(null);
+  const [entered, setEntered] = useState<EnteredPlaylist | null>(null);
+  const [channelName, setChannelName] = useState("");
 
-  const loadPage = useCallback(
-    async (page: number, append: boolean) => {
-      if (inFlightRef.current) return;
-      inFlightRef.current = true;
-      const requestId = requestIdRef.current + 1;
-      requestIdRef.current = requestId;
-      setError(null);
-      if (append) {
-        setMoreLoading(true);
-      } else {
-        setLoading(true);
-      }
-      try {
-        const result = await api.youtubeListVideos(url, page);
-        if (requestIdRef.current !== requestId) return;
-        pageRef.current = page;
-        setError(null);
-        setTitle(result.title);
-        setUploader(result.uploader);
-        setTotal(result.total);
-        setHasMore(result.has_more);
-        setItems((prev) => {
-          if (!append) return result.items;
-          const seen = new Set(prev.map((item) => item.video_id));
-          return [
-            ...prev,
-            ...result.items.filter((item) => !seen.has(item.video_id)),
-          ];
-        });
-      } catch (err) {
-        if (requestIdRef.current !== requestId) return;
-        failedReqRef.current = { page, append };
-        setError(toErrorMessage(err));
-      } finally {
-        if (requestIdRef.current === requestId) {
-          inFlightRef.current = false;
-          setLoading(false);
-          setMoreLoading(false);
-        }
-      }
-    },
-    [url],
-  );
+  const isChannel = kind === "channel";
+  const drilldown = tab === "playlists" ? entered : null;
+  const listKey = !isChannel
+    ? `playlist-url:${url}`
+    : tab === "playlists"
+      ? drilldown
+        ? `channel-playlist:${drilldown.listId}`
+        : "channel-playlists"
+      : `channel-tab:${channel ?? ""}:${tab}`;
 
-  function updateSelected(
-    next: Map<string, YoutubeVideoItem>,
-    limited: boolean,
-  ) {
-    selectedRef.current = next;
-    setSelected(next);
-    setSelectionNotice(limited ? SELECTION_LIMIT_MESSAGE : null);
-  }
-
+  // A new list identity starts at the top of the page: switching tabs or
+  // drilling into/out of a playlist must not carry the old scroll offset.
   useEffect(() => {
-    pageRef.current = 1;
-    setTitle("");
-    setUploader("");
-    setItems([]);
-    setTotal(null);
-    setHasMore(false);
-    setError(null);
-    setEnqueueError(null);
-    setSelectionNotice(null);
-    selectedRef.current = new Map();
-    setSelected(new Map());
-    setSummary(null);
-    setFailedItems([]);
-    setDialogOpen(false);
-    inFlightRef.current = false;
-    void loadPage(1, false);
-    return () => {
-      // Invalidate any in-flight page response when the collection changes.
-      requestIdRef.current += 1;
-      inFlightRef.current = false;
-    };
-  }, [url, loadPage]);
-
-  useEffect(() => {
-    if (!active) {
-      setDialogOpen(false);
+    const scroller = rootRef.current?.closest<HTMLElement>(".main");
+    if (scroller) {
+      scroller.scrollTop = 0;
     }
-  }, [active]);
+  }, [listKey]);
 
-  function toggleSelect(item: YoutubeVideoItem) {
-    const result = toggleCollectionSelection(selectedRef.current, item);
-    updateSelected(result.selected, result.limited);
+  function handleTabClick(next: YoutubeChannelTab) {
+    if (next === tab) {
+      // Clicking the active 播放列表 tab while drilled into a playlist returns
+      // to the playlist list; other active-tab clicks are inert.
+      if (drilldown) {
+        setEntered(null);
+      }
+      return;
+    }
+    setTab(next);
+    setEntered(null);
   }
 
-  function toggleSelectVisible() {
-    const result = toggleVisibleCollectionSelection(
-      selectedRef.current,
-      items,
+  function openPlaylist(playlist: YoutubePlaylistItem) {
+    setEntered({ listId: playlist.list_id, title: playlist.title });
+  }
+
+  if (!isChannel) {
+    return (
+      <section className="space-list-block" ref={rootRef}>
+        <YoutubeVideoPanel
+          key={listKey}
+          url={url}
+          header="playlist"
+          active={active}
+          onEnqueued={onEnqueued}
+        />
+      </section>
     );
-    updateSelected(result.selected, result.limited);
   }
-
-  async function handleBatchSubmit(formatId: string, audioFormat: string | null) {
-    setDialogOpen(false);
-    setSummary(null);
-    setEnqueueError(null);
-    setSelectionNotice(null);
-    setFailedItems([]);
-    try {
-      const result = await api.youtubeEnqueueBatch({
-        items: [...selectedRef.current.values()].map((item) => ({
-          video_id: item.video_id,
-          title: item.title,
-          cover: item.cover,
-          duration_secs: item.duration_secs,
-          uploader: item.uploader,
-        })),
-        format_id: formatId,
-        audio_format: audioFormat,
-        uploader,
-      });
-      const failedNote =
-        result.failed.length > 0 ? `，失败 ${result.failed.length} 个` : "";
-      setSummary(
-        `已入队 ${result.enqueued} 个，跳过已存在 ${result.skipped_existing} 个，队列重复 ${result.skipped_active} 个${failedNote}`,
-      );
-      setFailedItems(result.failed);
-      updateSelected(new Map(), false);
-      onEnqueued(result.enqueued);
-    } catch (err) {
-      setEnqueueError(toErrorMessage(err));
-    }
-  }
-
-  const allVisibleSelected =
-    items.length > 0 && items.every((item) => selected.has(item.video_id));
-
-  useEffect(() => {
-    if (summary) {
-      summaryRef.current?.scrollIntoView({ block: "nearest" });
-    }
-  }, [summary]);
-
-  useEffect(() => {
-    for (const node of [enqueueErrorRef.current, selectionNoticeRef.current]) {
-      node?.scrollIntoView({ block: "nearest" });
-    }
-  }, [enqueueError, selectionNotice]);
-
-  useEffect(() => {
-    if (selectAllRef.current) {
-      selectAllRef.current.indeterminate =
-        selected.size > 0 && !allVisibleSelected;
-    }
-  }, [selected, allVisibleSelected]);
-
-  const headerTitle = [uploader, title].filter(Boolean).join(" · ");
 
   return (
-    <div className="space-list-block">
-      <div className="space-header">
-        <h2 className="page-title">
-          {headerTitle ? `${headerTitle} · ` : ""}
-          {total !== null
-            ? `共 ${total} 个视频`
-            : `已加载 ${items.length} 个视频`}
-        </h2>
-      </div>
-
-      {loading && (
-        <p className="loading-text" role="status">
-          正在获取视频列表…
-        </p>
-      )}
-      {error && (
-        <p className="url-hint error" role="alert">
-          {error}
-          <button
-            type="button"
-            className="btn btn-sm"
-            style={{ marginLeft: "0.5rem" }}
-            onClick={() => {
-              const failed = failedReqRef.current;
-              void loadPage(failed.page, failed.append);
-            }}
-          >
-            重试
-          </button>
-        </p>
-      )}
-      {!loading && !error && items.length === 0 && (
-        <p className="queue-empty">该播放列表/频道暂无可下载视频</p>
-      )}
-
-      {items.length > 0 && (
-        <ul className="space-list">
-          <li className="space-row space-row-head">
-            <label className="space-select-all">
-              <input
-                ref={selectAllRef}
-                type="checkbox"
-                checked={allVisibleSelected}
-                onChange={toggleSelectVisible}
-              />
-              全选（已加载 {items.length} 项）
-            </label>
-          </li>
-          {items.map((item) => (
-            <li
-              key={item.video_id}
-              className={
-                selected.has(item.video_id) ? "space-row selected" : "space-row"
-              }
-              data-action="youtube-collection-row"
-              onClick={() => toggleSelect(item)}
+    <section className="space-list-block" ref={rootRef}>
+      <div className="yt-channel-head">
+        <h2 className="page-title">{channelName || channel || ""}</h2>
+        <div className="segmented" role="tablist" aria-label="频道栏目">
+          {YOUTUBE_CHANNEL_TABS.map(({ id, label }) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              className={tab === id ? "segment-item on" : "segment-item"}
+              data-action="youtube-channel-tab"
+              data-tab={id}
+              onClick={() => handleTabClick(id)}
             >
-              <input
-                type="checkbox"
-                aria-label={
-                  item.title ? `选择 ${item.title}` : `选择 ${item.video_id}`
-                }
-                checked={selected.has(item.video_id)}
-                onChange={() => toggleSelect(item)}
-                onClick={(e) => e.stopPropagation()}
-              />
-              <CoverThumb src={item.cover} />
-              <div className="space-row-main">
-                <p className="space-title">{item.title}</p>
-                <p className="space-meta">
-                  <span>{formatDuration(item.duration_secs ?? 0)}</span>
-                  {item.uploader && item.uploader !== uploader && (
-                    <span>{item.uploader}</span>
-                  )}
-                </p>
-              </div>
-            </li>
+              {label}
+            </button>
           ))}
-        </ul>
-      )}
-
-      {!loading && !error && hasMore && (
-        <div className="space-more">
-          <button
-            type="button"
-            className="btn"
-            disabled={moreLoading}
-            onClick={() => void loadPage(pageRef.current + 1, true)}
-          >
-            {moreLoading
-              ? "加载中…"
-              : `加载更多（已加载 ${items.length}${
-                  total !== null ? `/${total}` : ""
-                }）`}
-          </button>
         </div>
+      </div>
+      {tab === "playlists" && !drilldown ? (
+        <YoutubePlaylistsPanel
+          key={listKey}
+          channel={channel ?? ""}
+          active={active}
+          onOpen={openPlaylist}
+          onUploader={setChannelName}
+        />
+      ) : (
+        <YoutubeVideoPanel
+          key={listKey}
+          url={
+            drilldown
+              ? playlistUrl(drilldown.listId)
+              : channelTabUrl(channel ?? "", tab)
+          }
+          header={drilldown ? "channel-playlist" : "channel-tab"}
+          fallbackTitle={drilldown?.title}
+          onBackToPlaylists={() => setEntered(null)}
+          active={active}
+          onEnqueued={onEnqueued}
+          onUploader={setChannelName}
+        />
       )}
-
-      {selected.size > 0 && (
-        <>
-          <div className="space-batch-spacer" />
-          <div className="space-batch-bar">
-            <span>已选 {selected.size} 个</span>
-            <div className="space-batch-actions">
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => updateSelected(new Map(), false)}
-              >
-                清空选择
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                data-action="youtube-batch-download"
-                onClick={() => setDialogOpen(true)}
-              >
-                下载已选
-              </button>
-            </div>
-          </div>
-        </>
-      )}
-
-      {selectionNotice && (
-        <p className="url-hint error" role="alert" ref={selectionNoticeRef}>
-          {selectionNotice}
-        </p>
-      )}
-      {enqueueError && (
-        <p className="url-hint error" role="alert" ref={enqueueErrorRef}>
-          {enqueueError}
-        </p>
-      )}
-      {summary && (
-        <p className="url-hint" role="status" ref={summaryRef}>
-          {summary}
-        </p>
-      )}
-      {failedItems.length > 0 && (
-        <details className="space-failed-details">
-          <summary>失败明细（{failedItems.length}）</summary>
-          <ul>
-            {failedItems.map((failed) => (
-              <li key={failed.video_id}>
-                {failed.video_id}：{failed.error}
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-
-      <BatchFormatDialog
-        open={dialogOpen && active}
-        count={selected.size}
-        allowFlac={false}
-        onCancel={() => setDialogOpen(false)}
-        onSubmit={(formatId, audioFormat) =>
-          void handleBatchSubmit(formatId, audioFormat)
-        }
-      />
-    </div>
+    </section>
   );
 }

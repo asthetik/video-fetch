@@ -37,7 +37,7 @@ use commands::{
     pause_job, pick_cookies_file, pick_save_dir, preview_name, read_log_tail, resolve_url,
     restore_deleted_job, resume_all_jobs, resume_job, retry_job, save_settings, set_window_theme,
     space_info, space_list_videos, start_bilibili_login, start_update_download,
-    youtube_enqueue_batch, youtube_list_videos,
+    youtube_enqueue_batch, youtube_list_playlists, youtube_list_videos,
 };
 use tauri::Manager;
 
@@ -121,6 +121,7 @@ pub fn run() {
             next_resolve_id,
             space_list_videos,
             youtube_list_videos,
+            youtube_list_playlists,
             space_info,
             bilibili_favorites_folders,
             bilibili_favorite_videos,

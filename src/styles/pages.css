@@ -1969,6 +1969,106 @@
   gap: 8px;
 }
 
+/* Playlist rows in the channel's /playlists tab are buttons (they open the
+   playlist's video list): strip the UA button chrome and keep the row look. */
+.space-row-button {
+  width: 100%;
+  border: 0;
+  border-bottom: 0.5px solid var(--border-l2);
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+
+.space-list > li:last-child > .space-row-button {
+  border-bottom: none;
+}
+
+/* Channel collection view: channel name + tab switcher header. */
+.yt-channel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.yt-channel-head .page-title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* Playlist drill-down header: back link beside the title. */
+.pl-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pl-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 8px 0 3px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color var(--micro-ms) var(--ease),
+    color var(--micro-ms) var(--ease);
+}
+
+.pl-back:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.pl-back svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.pl-chev {
+  color: var(--ink-3);
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+
+/* Floating back-to-top button for long list views, same button anatomy as
+   the logs page's .logs-jump-bottom. Hidden until the `.main` scroller passes
+   the threshold; BackToTopButton sets an inline `bottom` above the sticky
+   batch bar's measured top edge so the two never overlap. */
+.back-top {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  box-shadow: var(--elev-panel);
+}
+
+.back-top svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.back-top[hidden] {
+  display: none;
+}
+
 .space-failed-details {
   font-size: 12px;
   color: var(--ink-2);

@@ -29,7 +29,11 @@ import { SpaceListView } from "../components/SpaceListView";
 import { UrlBar } from "../components/UrlBar";
 import { YoutubeCollectionView } from "../components/YoutubeCollectionView";
 import { VideoCard } from "../components/VideoCard";
-import type { AuthStatus as AuthStatusType, VideoMeta } from "../types";
+import type {
+  AuthStatus as AuthStatusType,
+  VideoMeta,
+  YoutubeChannelTab,
+} from "../types";
 import {
   SOURCE_CONFIGS,
   sourceRejectionForUrl,
@@ -67,6 +71,10 @@ export function HomePage({
   const [youtubeCollection, setYoutubeCollection] = useState<{
     url: string;
     kind: "playlist" | "channel";
+    /** Backend-normalized channel identifier (channel kind only). */
+    channel?: string;
+    /** Tab from URL detection (channel kind only); drives the initial tab. */
+    tab?: YoutubeChannelTab;
     revision: number;
   } | null>(null);
   const [bilibiliView, setBilibiliView] = useState<BilibiliViewKind | null>(
@@ -247,6 +255,9 @@ export function HomePage({
           setYoutubeCollection({
             url: nextUrl.trim(),
             kind: kind.kind === "youtube_playlist" ? "playlist" : "channel",
+            channel:
+              kind.kind === "youtube_channel" ? kind.channel : undefined,
+            tab: kind.kind === "youtube_channel" ? kind.tab : undefined,
             // A fresh resolve of the same URL must remount and reload the list.
             revision: requestId,
           });
@@ -716,6 +727,9 @@ export function HomePage({
             <YoutubeCollectionView
               key={`${youtubeCollection.kind}:${youtubeCollection.url}:${youtubeCollection.revision}`}
               url={youtubeCollection.url}
+              kind={youtubeCollection.kind}
+              channel={youtubeCollection.channel}
+              initialTab={youtubeCollection.tab}
               active={active && !collectionsOpen}
               onEnqueued={handleEnqueued}
             />

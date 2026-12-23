@@ -24,7 +24,7 @@ Video Fetch (影取) is a lightweight desktop video downloader supporting Bilibi
 ## What it can do
 
 - Paste a Bilibili or single YouTube video link and the app lists the available qualities; pick one and download
-- Paste a YouTube playlist or channel (`/videos`, `/shorts`, `/streams`) link to list its videos and batch-download selected items across pages; anonymous public content only — sign-in, private, members-only, and live content are not supported yet
+- Paste a YouTube playlist or channel (`/videos`, `/shorts`, `/streams`, `/playlists`) link to list its videos and batch-download selected items across pages; channel links open a view with 视频 / Shorts / 直播 / 播放列表 tabs, the playlists tab drills into any playlist's video list, and long lists show a back-to-top button at the bottom right; anonymous public content only — sign-in, private, members-only, and live content are not supported yet
 - YouTube supports public single videos, playlists, and channels in video / audio-only modes (m4a / mp3); sign-in-only, private, members-only, and live content are not supported yet
 - Bilibili multi-part videos: check the episodes you want and download them all at once
 - Paste a creator’s page link to list every upload; search, sort, and check across pages to add them to the download queue in one go
@@ -93,7 +93,7 @@ Compare the printed SHA-256 against the line for the same file name in `SHA256SU
 
 ## Usage
 
-1. Paste a video link and wait for it to resolve; pasting a creator’s page link, YouTube playlist link, or YouTube channel link lists the videos for selection and batch download
+1. Paste a video link and wait for it to resolve; pasting a creator’s page link, YouTube playlist link, or YouTube channel link lists the videos for selection and batch download (channel links can switch between the 视频 / Shorts / 直播 / 播放列表 tabs, and the playlists tab opens any playlist’s video list)
    Once signed in to Bilibili, the Bilibili page shows 「收藏夹」 (Favorites) and 「稍后再看」 (Watch Later): favorites load 20 items per page with recent/most-played sorting and keyword search, while Watch Later shows the full list with recently-added/most-played sorting and keyword search; selected items can be batch-downloaded (up to 500 per batch).
 2. Pick a quality (for multi-part videos you can also check episodes); switch to 「仅音频」 (Audio only) to pick the audio quality and output format
 3. Click download

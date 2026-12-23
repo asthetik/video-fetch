@@ -5,8 +5,20 @@ import { join } from "node:path";
 
 const SRC = join(import.meta.dirname, "..");
 const home = readFileSync(join(SRC, "pages", "HomePage.tsx"), "utf8");
-const view = readFileSync(
+const container = readFileSync(
   join(SRC, "components", "YoutubeCollectionView.tsx"),
+  "utf8",
+);
+const view = readFileSync(
+  join(SRC, "components", "YoutubeVideoPanel.tsx"),
+  "utf8",
+);
+const playlists = readFileSync(
+  join(SRC, "components", "YoutubePlaylistsPanel.tsx"),
+  "utf8",
+);
+const backTop = readFileSync(
+  join(SRC, "components", "BackToTopButton.tsx"),
   "utf8",
 );
 const dialog = readFileSync(
@@ -15,6 +27,7 @@ const dialog = readFileSync(
 );
 const api = readFileSync(join(SRC, "lib", "tauri.ts"), "utf8");
 const sources = readFileSync(join(SRC, "lib", "sources.ts"), "utf8");
+const pagesCss = readFileSync(join(SRC, "styles", "pages.css"), "utf8");
 
 test("HomePage routes YouTube playlist/channel kinds into the collection view", () => {
   assert.match(home, /kind\.kind === "youtube_playlist"/);
@@ -22,6 +35,14 @@ test("HomePage routes YouTube playlist/channel kinds into the collection view", 
   assert.match(home, /kind\.kind === "invalid_youtube_link"/);
   assert.match(home, /<YoutubeCollectionView/);
   assert.match(home, /url: nextUrl\.trim\(\)/);
+  assert.match(
+    home,
+    /kind\.kind === "youtube_channel" \? kind\.channel : undefined/,
+  );
+  assert.match(home, /kind\.kind === "youtube_channel" \? kind\.tab : undefined/);
+  assert.match(home, /channel=\{youtubeCollection\.channel\}/);
+  assert.match(home, /initialTab=\{youtubeCollection\.tab\}/);
+  assert.match(home, /kind=\{youtubeCollection\.kind\}/);
   assert.match(
     home,
     /key=\{\`\$\{youtubeCollection\.kind\}:\$\{youtubeCollection\.url\}:\$\{youtubeCollection\.revision\}\`\}/,
@@ -35,7 +56,51 @@ test("HomePage routes YouTube playlist/channel kinds into the collection view", 
   assert.match(branch, /setMeta\(null\);/);
 });
 
-test("collection view loads and enqueues through the backend APIs", () => {
+test("channel view renders the tab bar and drills into playlists in place", () => {
+  assert.match(container, /YOUTUBE_CHANNEL_TABS\.map/);
+  assert.match(container, /role="tablist"/);
+  assert.match(container, /role="tab"/);
+  assert.match(container, /aria-selected=\{tab === id\}/);
+  assert.match(container, /data-action="youtube-channel-tab"/);
+  assert.match(container, /normalizeChannelTab\(initialTab\)/);
+  assert.match(container, /const isChannel = kind === "channel";/);
+  assert.match(container, /header="playlist"/);
+  assert.match(container, /<YoutubePlaylistsPanel/);
+  assert.match(container, /onOpen=\{openPlaylist\}/);
+  assert.match(container, /<YoutubeVideoPanel/);
+  assert.match(
+    container,
+    /header=\{drilldown \? "channel-playlist" : "channel-tab"\}/,
+  );
+  assert.match(container, /onBackToPlaylists=\{\(\) => setEntered\(null\)\}/);
+  assert.match(container, /drilldown\s*\?\s*playlistUrl\(drilldown\.listId\)\s*:\s*channelTabUrl\(channel \?\? "", tab\)/);
+  assert.match(container, /if \(next === tab\) \{\s*\/\/[\s\S]*?if \(drilldown\) \{\s*setEntered\(null\);\s*\}\s*return;\s*\}/);
+  // A new list identity restarts at the top of the `.main` scroller.
+  assert.match(container, /scroller\.scrollTop = 0;/);
+  assert.match(container, /closest<HTMLElement>\("\.main"\)/);
+  assert.match(container, /\}, \[listKey\]\);/);
+});
+
+test("playlists tab lists playlist references through youtube_list_playlists", () => {
+  assert.match(
+    playlists,
+    /api\.youtubeListPlaylists\(\s*channelTabUrl\(channel, "playlists"\),\s*page,\s*\)/,
+  );
+  assert.match(playlists, /data-action="youtube-playlist-row"/);
+  assert.match(playlists, /key=\{item\.list_id\}/);
+  assert.match(playlists, /<CoverThumb src=\{item\.cover\} \/>/);
+  assert.match(playlists, /该频道暂无播放列表/);
+  assert.match(playlists, /正在获取播放列表…/);
+  assert.match(playlists, /if \(requestIdRef\.current !== requestId\) return;/);
+  assert.match(playlists, /requestIdRef\.current \+= 1;/);
+  assert.match(playlists, /if \(inFlightRef\.current\) return;/);
+  assert.match(playlists, /failedReqRef\.current = \{ page, append \};/);
+  assert.match(playlists, /onUploaderRef\.current\?\.\(result\.uploader\)/);
+  assert.match(playlists, /<BackToTopButton active=\{active\} \/>/);
+  assert.match(playlists, /加载更多（已加载/);
+});
+
+test("video panel loads and enqueues through the backend APIs", () => {
   assert.match(view, /api\.youtubeListVideos\(url, page\)/);
   assert.match(view, /api\.youtubeEnqueueBatch\(\{/);
   assert.match(view, /video_id: item\.video_id/);
@@ -58,9 +123,35 @@ test("collection view loads and enqueues through the backend APIs", () => {
   assert.match(view, /open=\{dialogOpen && active\}/);
   assert.match(view, /allowFlac=\{false\}/);
   assert.match(view, /data-action="youtube-batch-download"/);
+  assert.match(view, /data-action="youtube-back-to-playlists"/);
+  assert.match(view, /返回播放列表/);
+  assert.match(view, /onUploaderRef\.current\?\.\(result\.uploader\)/);
   assert.match(view, /toggleCollectionSelection\(selectedRef\.current, item\)/);
   assert.match(view, /toggleVisibleCollectionSelection\(/);
   assert.match(view, /updateSelected\(result\.selected, result\.limited\)/);
+});
+
+test("back-to-top appears past the threshold and clears the measured batch bar", () => {
+  assert.match(backTop, /BACK_TOP_THRESHOLD_PX = 300/);
+  assert.match(backTop, /button\?\.closest<HTMLElement>\("\.main"\)/);
+  assert.match(
+    backTop,
+    /button\s*\.closest\("\.space-list-block"\)\s*\?\.querySelector<HTMLElement>\("\.space-batch-bar"\)/,
+  );
+  assert.match(backTop, /window\.innerHeight - barTop \+ BATCH_BAR_GAP_PX/);
+  assert.match(backTop, /button\.style\.bottom = `\$\{/);
+  assert.match(backTop, /scroller\.addEventListener\("scroll", update, \{ passive: true \}\)/);
+  assert.match(backTop, /scroller\.removeEventListener\("scroll", update\)/);
+  assert.match(backTop, /new ResizeObserver\(update\)/);
+  assert.match(backTop, /prefers-reduced-motion: reduce/);
+  assert.match(backTop, /aria-label="回到顶部"/);
+  assert.match(backTop, /ArrowUpToLine/);
+  assert.match(backTop, /hidden=\{!visible\}/);
+  assert.match(backTop, /scroller\.scrollTop > BACK_TOP_THRESHOLD_PX/);
+  assert.match(backTop, /setVisible\(false\)/);
+  assert.match(view, /<BackToTopButton active=\{active\} lifted=\{selected\.size > 0\} \/>/);
+  assert.match(pagesCss, /\.back-top \{\s*position: fixed;/);
+  assert.match(pagesCss, /\.back-top\[hidden\] \{\s*display: none;\s*\}/);
 });
 
 test("YouTube collection batch dialog hides FLAC and keeps Bilibili default", () => {
@@ -86,6 +177,10 @@ test("frontend and backend batch caps stay in sync at 500", () => {
 
 test("API bindings expose the new commands and YouTube placeholder mentions lists", () => {
   assert.match(api, /invoke<YoutubeListPage>\("youtube_list_videos", \{ url, page \}\)/);
+  assert.match(
+    api,
+    /invoke<YoutubePlaylistPage>\("youtube_list_playlists", \{ url, page \}\)/,
+  );
   assert.match(
     api,
     /invoke<YoutubeBatchEnqueueResult>\("youtube_enqueue_batch", \{ args \}\)/,

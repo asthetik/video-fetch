@@ -14,6 +14,7 @@ import type {
   FavoritePage,
   WatchLaterPage,
   YoutubeListPage,
+  YoutubePlaylistPage,
   YoutubeBatchItem,
   YoutubeBatchEnqueueResult,
   BatchEnqueueItem,
@@ -158,6 +159,8 @@ export const api = {
   }) => invoke<BatchEnqueueResult>("bilibili_enqueue_batch", { args }),
   youtubeListVideos: (url: string, page: number) =>
     invoke<YoutubeListPage>("youtube_list_videos", { url, page }),
+  youtubeListPlaylists: (url: string, page: number) =>
+    invoke<YoutubePlaylistPage>("youtube_list_playlists", { url, page }),
   youtubeEnqueueBatch: (args: {
     items: YoutubeBatchItem[];
     format_id: string;
