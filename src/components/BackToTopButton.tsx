@@ -1,0 +1,90 @@
+import { useEffect, useRef, useState } from "react";
+import { ArrowUpToLine } from "lucide-react";
+import { liftedBottomPx, shouldShowBackTop } from "../lib/backTop";
+
+/**
+ * Floating「回到顶部」button for a scrolling `.main` view, using the same
+ * button anatomy as the logs page's「回到底部」. It resolves the scroller from
+ * its own DOM ancestry (`closest(".main")`), so it must be rendered inside the
+ * source view; inactive source pages hide it through their ancestor.
+ *
+ * Visibility follows the scroller's offset. When the sticky batch bar is on
+ * screen, the button lifts above the bar's measured top edge — the bar's real
+ * position depends on the scroller's bottom padding and any wrapping, so a
+ * fixed offset would overlap it.
+ */
+export function BackToTopButton({
+  active = true,
+  lifted = false,
+}: {
+  active?: boolean;
+  lifted?: boolean;
+}) {
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    if (!active) {
+      setVisible(false);
+      return;
+    }
+    const button = buttonRef.current;
+    const scroller = button?.closest<HTMLElement>(".main");
+    if (!button || !scroller) {
+      return;
+    }
+    const update = () => {
+      const bar = button
+        .closest(".space-list-block")
+        ?.querySelector<HTMLElement>(".space-batch-bar");
+      button.style.bottom = bar
+        ? `${liftedBottomPx(window.innerHeight, bar.getBoundingClientRect().top)}px`
+        : "";
+      setVisible(shouldShowBackTop(scroller.scrollTop));
+    };
+    update();
+    scroller.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    const observer =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
+    observer?.observe(scroller);
+    // The bar can grow or wrap while the button stays lifted (selecting more
+    // items does not re-run this effect), so observe its box too.
+    const bar = button
+      .closest(".space-list-block")
+      ?.querySelector<HTMLElement>(".space-batch-bar");
+    if (bar) {
+      observer?.observe(bar);
+    }
+    return () => {
+      scroller.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+      observer?.disconnect();
+    };
+  }, [active, lifted]);
+
+  function scrollToTop() {
+    const scroller = buttonRef.current?.closest<HTMLElement>(".main");
+    if (!scroller) {
+      return;
+    }
+    const reduce =
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    scroller.scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" });
+  }
+
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      className={`btn btn-sm back-top${lifted ? " lifted" : ""}`}
+      data-action="youtube-back-top"
+      aria-label="回到顶部"
+      hidden={!visible}
+      onClick={scrollToTop}
+    >
+      <ArrowUpToLine size={14} strokeWidth={2} aria-hidden="true" />
+      回到顶部
+    </button>
+  );
+}

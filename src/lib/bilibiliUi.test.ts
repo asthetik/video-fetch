@@ -11,7 +11,7 @@ const collections = readFileSync(
 );
 const space = readFileSync(join(SRC, "components", "SpaceListView.tsx"), "utf8");
 const youtube = readFileSync(
-  join(SRC, "components", "YoutubeCollectionView.tsx"),
+  join(SRC, "components", "YoutubeVideoPanel.tsx"),
   "utf8",
 );
 const videoCard = readFileSync(join(SRC, "components", "VideoCard.tsx"), "utf8");

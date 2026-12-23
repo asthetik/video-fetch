@@ -2,7 +2,9 @@ mod bilibili;
 mod youtube;
 
 pub use bilibili::{BilibiliPlatform, is_bilibili_url};
-pub use youtube::{YoutubePlatform, canonicalize_collection_url};
+pub use youtube::{
+    YoutubeCollection, YoutubeCollectionError, YoutubePlatform, canonicalize_collection_url,
+};
 
 use crate::models::{FormatOption, UrlKind, VideoMeta};
 
@@ -47,6 +49,12 @@ pub fn detect_platform(url: &str) -> Option<&'static str> {
 /// Whether `id` has the exact 11-character shape of a YouTube video id.
 pub fn is_youtube_video_id(id: &str) -> bool {
     youtube::is_video_id(id)
+}
+
+/// Whether `id` has the shape of a YouTube playlist list id: 2–128 URL-safe
+/// ASCII characters (letters, digits, `_`, `-`), not starting with `-`.
+pub fn is_youtube_list_id(id: &str) -> bool {
+    youtube::is_valid_list_id(id)
 }
 
 /// Canonical single-video id for the URL's platform (Bilibili BV id or

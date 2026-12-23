@@ -167,6 +167,9 @@ export interface LogFileInfo {
   modified_secs: number;
 }
 
+/** Channel tabs the collection view can list; `playlists` is a playlist listing. */
+export type YoutubeChannelTab = "videos" | "shorts" | "streams" | "playlists";
+
 export type UrlKind =
   | { kind: "video" }
   | { kind: "space"; mid: number }
@@ -175,7 +178,7 @@ export type UrlKind =
   | {
       kind: "youtube_channel";
       channel: string;
-      tab: "videos" | "shorts" | "streams";
+      tab: YoutubeChannelTab;
     }
   | { kind: "invalid_youtube_link" }
   | { kind: "unknown" };
@@ -244,6 +247,22 @@ export interface YoutubeListPage {
   title: string;
   uploader: string;
   items: YoutubeVideoItem[];
+  total: number | null;
+  has_more: boolean;
+}
+
+/** One playlist reference from a channel's `/playlists` tab. */
+export interface YoutubePlaylistItem {
+  list_id: string;
+  title: string;
+  cover: string | null;
+}
+
+/** One page of a channel's `/playlists` tab: playlist references, not videos. */
+export interface YoutubePlaylistPage {
+  title: string;
+  uploader: string;
+  items: YoutubePlaylistItem[];
   total: number | null;
   has_more: boolean;
 }

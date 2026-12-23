@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
-use crate::models::{YoutubeListPage, YoutubeVideoItem};
+use crate::models::{YoutubeListPage, YoutubePlaylistItem, YoutubePlaylistPage, YoutubeVideoItem};
 use crate::ytdlp::{DownloadChildren, METADATA_TIMEOUT, WAIT_EXIT_GRACE, YtDlpConfig};
 
 pub const YOUTUBE_LIST_PAGE_SIZE: u32 = 50;
@@ -78,6 +78,34 @@ fn entry_uploader(entry: &Value) -> Option<String> {
     first_non_empty_str(entry, &["uploader", "channel"]).map(str::to_string)
 }
 
+/// Top-level title and uploader of a flat-playlist JSON payload.
+fn flat_page_header(v: &Value) -> (String, String) {
+    let title = v
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let uploader = first_non_empty_str(v, &["uploader", "channel"])
+        .unwrap_or("")
+        .to_string();
+    (title, uploader)
+}
+
+/// Total and next-page flag for a flat page window. Without `playlist_count`,
+/// `has_more` is inferred from whether the requested window came back full
+/// (matching the Bilibili space flat-list fallback semantics).
+fn page_extent(v: &Value, raw_count: u64, page_size: u64, end: u64) -> (Option<u64>, bool) {
+    let known_total = v.get("playlist_count").and_then(Value::as_u64);
+    let full_page = raw_count >= page_size;
+    let max_end = u64::from(MAX_YOUTUBE_LIST_PAGE) * u64::from(YOUTUBE_LIST_PAGE_SIZE);
+    let has_more = end < max_end
+        && match known_total {
+            Some(count) => end < count,
+            None => full_page,
+        };
+    (known_total, has_more)
+}
+
 /// Parse the flat-playlist JSON returned by yt-dlp into one list page.
 ///
 /// Entries must carry a canonical 11-character video id; malformed rows and
@@ -87,14 +115,7 @@ fn entry_uploader(entry: &Value) -> Option<String> {
 /// flat-list fallback semantics).
 pub fn parse_flat_playlist(v: &Value, start: u64, end: u64) -> AppResult<YoutubeListPage> {
     let page_size = end.saturating_sub(start) + 1;
-    let title = v
-        .get("title")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let uploader = first_non_empty_str(v, &["uploader", "channel"])
-        .unwrap_or("")
-        .to_string();
+    let (title, uploader) = flat_page_header(v);
 
     let mut items = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -136,33 +157,87 @@ pub fn parse_flat_playlist(v: &Value, start: u64, end: u64) -> AppResult<Youtube
         }
     }
 
-    let known_total = v.get("playlist_count").and_then(Value::as_u64);
-    let full_page = raw_count >= page_size;
-    let max_end = u64::from(MAX_YOUTUBE_LIST_PAGE) * u64::from(YOUTUBE_LIST_PAGE_SIZE);
-    let has_more = end < max_end
-        && match known_total {
-            Some(count) => end < count,
-            None => full_page,
-        };
+    let (total, has_more) = page_extent(v, raw_count, page_size, end);
     Ok(YoutubeListPage {
         title,
         uploader,
         items,
-        total: known_total,
+        total,
         has_more,
     })
 }
 
-/// Fetch one page of a canonical playlist/channel URL through yt-dlp's
-/// `--flat-playlist -J` path. Uses the bundled Deno runtime and never reads or
-/// materializes Bilibili cookies.
-pub async fn fetch_collection_via_ytdlp(
+/// List id of a playlist-tab entry. The entry id must pass playlist id
+/// validation and its `url` must canonicalize to a YouTube playlist naming
+/// that same list. Requiring the url keeps entries that only carry a
+/// list-shaped id — an 11-character video id passes list-id validation —
+/// from surfacing as playlist rows.
+fn playlist_entry_list_id(entry: &Value) -> Option<&str> {
+    let id = entry
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| crate::platform::is_youtube_list_id(id))?;
+    let url = entry.get("url").and_then(Value::as_str)?;
+    match crate::platform::canonicalize_collection_url(url) {
+        Ok(crate::platform::YoutubeCollection::Playlist { list_id }) if list_id == id => Some(id),
+        _ => None,
+    }
+}
+
+/// Parse the flat-playlist JSON of a channel's `/playlists` tab into one page
+/// of playlist references: cover, title, and list id. Malformed entries are
+/// dropped and repeated ids collapse to their first occurrence; page totals
+/// and `has_more` follow the same rules as [`parse_flat_playlist`].
+pub fn parse_flat_playlists(v: &Value, start: u64, end: u64) -> AppResult<YoutubePlaylistPage> {
+    let page_size = end.saturating_sub(start) + 1;
+    let (title, uploader) = flat_page_header(v);
+
+    let mut items = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let entries = v.get("entries").and_then(Value::as_array);
+    let raw_count = entries.map_or(0, |entries| entries.len() as u64);
+    if let Some(entries) = entries {
+        for entry in entries {
+            let Some(list_id) = playlist_entry_list_id(entry) else {
+                continue;
+            };
+            if !seen.insert(list_id.to_string()) {
+                continue;
+            }
+            let title = entry
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|title| !title.is_empty())
+                .unwrap_or(list_id)
+                .to_string();
+            items.push(YoutubePlaylistItem {
+                list_id: list_id.to_string(),
+                title,
+                cover: entry_cover(entry),
+            });
+        }
+    }
+
+    let (total, has_more) = page_extent(v, raw_count, page_size, end);
+    Ok(YoutubePlaylistPage {
+        title,
+        uploader,
+        items,
+        total,
+        has_more,
+    })
+}
+
+/// Run yt-dlp's `--flat-playlist -J` window extraction and return the parsed
+/// JSON. Uses the bundled Deno runtime and never reads or materializes
+/// Bilibili cookies.
+async fn fetch_flat_json(
     children: &DownloadChildren,
     cfg: &YtDlpConfig,
     canonical_url: &str,
     start: u64,
     end: u64,
-) -> AppResult<YoutubeListPage> {
+) -> AppResult<Value> {
     if !cfg.yt_dlp_path.exists() {
         return Err(AppError::Message(crate::ytdlp::missing_yt_dlp_message()));
     }
@@ -194,9 +269,35 @@ pub async fn fetch_collection_via_ytdlp(
             &stderr,
         )));
     }
-    let value: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|_| AppError::Message("YouTube 列表响应解析失败，请重试".into()))?;
+    serde_json::from_slice(&output.stdout)
+        .map_err(|_| AppError::Message("YouTube 列表响应解析失败，请重试".into()))
+}
+
+/// Fetch one page of a canonical playlist/channel URL through yt-dlp's
+/// `--flat-playlist -J` path. Uses the bundled Deno runtime and never reads or
+/// materializes Bilibili cookies.
+pub async fn fetch_collection_via_ytdlp(
+    children: &DownloadChildren,
+    cfg: &YtDlpConfig,
+    canonical_url: &str,
+    start: u64,
+    end: u64,
+) -> AppResult<YoutubeListPage> {
+    let value = fetch_flat_json(children, cfg, canonical_url, start, end).await?;
     parse_flat_playlist(&value, start, end)
+}
+
+/// Fetch one page of a canonical channel `/playlists` tab URL through the
+/// same flat-playlist extraction path as [`fetch_collection_via_ytdlp`].
+pub async fn fetch_playlists_via_ytdlp(
+    children: &DownloadChildren,
+    cfg: &YtDlpConfig,
+    canonical_url: &str,
+    start: u64,
+    end: u64,
+) -> AppResult<YoutubePlaylistPage> {
+    let value = fetch_flat_json(children, cfg, canonical_url, start, end).await?;
+    parse_flat_playlists(&value, start, end)
 }
 
 #[cfg(test)]
@@ -350,6 +451,181 @@ mod tests {
         let last = serde_json::json!({"playlist_count": 9999, "entries": []});
         let page = parse_flat_playlist(&last, 4951, 5000).unwrap();
         assert!(!page.has_more, "the page cap stops load-more at 5000 items");
+    }
+
+    #[test]
+    fn parses_playlist_tab_entries_keeps_playlist_refs_and_picks_cover_host() {
+        let v = serde_json::json!({
+            "title": "码农高天 - Playlists",
+            "uploader": "码农高天",
+            "entries": [
+                {
+                    "id": "PLSo-C2L8kdSNq9lwnW_w9StHNPk13FS3F",
+                    "title": "辞职环游世界",
+                    "ie_key": "YoutubeTab",
+                    "_type": "url",
+                    "url": "https://www.youtube.com/playlist?list=PLSo-C2L8kdSNq9lwnW_w9StHNPk13FS3F",
+                    "channel": "Playlist",
+                    "uploader": "Playlist",
+                    "thumbnails": [
+                        {"url": "https://i.ytimg.com/vi/3T52mAOSX0E/hqdefault.jpg?sqp=abc&rs=xyz"}
+                    ]
+                },
+                {
+                    "id": "PLSo-C2L8kdSNq9lwnW_w9StHNPk13FS3F",
+                    "title": "duplicate",
+                    "url": "https://www.youtube.com/playlist?list=PLSo-C2L8kdSNq9lwnW_w9StHNPk13FS3F"
+                },
+                {
+                    "id": "dQw4w9WgXcQ",
+                    "title": "a video id can pass list-id syntax",
+                    "_type": "url",
+                    "ie_key": "Youtube",
+                    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+                },
+                {
+                    "id": "dQw4w9WgXcQ",
+                    "title": "a list-shaped id without any url is not a playlist ref"
+                },
+                {
+                    "id": "PLother",
+                    "title": "url names a different list",
+                    "url": "https://www.youtube.com/playlist?list=PLdifferent"
+                },
+                {
+                    "id": "PL bad/id",
+                    "title": "invalid characters",
+                    "url": "https://www.youtube.com/playlist?list=PL%20bad%2Fid"
+                },
+                {"id": "--exec", "title": "option-shaped id"},
+                {
+                    "id": "OLAK5uy_abcdef",
+                    "title": "",
+                    "url": "https://music.youtube.com/playlist?list=OLAK5uy_abcdef",
+                    "thumbnails": [{"url": "https://evil.example/cover.jpg"}]
+                }
+            ]
+        });
+        let page = parse_flat_playlists(&v, 1, 50).unwrap();
+        assert_eq!(page.title, "码农高天 - Playlists");
+        assert_eq!(page.uploader, "码农高天");
+        assert_eq!(page.total, None);
+        assert!(!page.has_more);
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].list_id, "PLSo-C2L8kdSNq9lwnW_w9StHNPk13FS3F");
+        assert_eq!(page.items[0].title, "辞职环游世界");
+        assert_eq!(
+            page.items[0].cover.as_deref(),
+            Some("https://i.ytimg.com/vi/3T52mAOSX0E/hqdefault.jpg?sqp=abc&rs=xyz")
+        );
+        assert_eq!(page.items[1].list_id, "OLAK5uy_abcdef");
+        assert_eq!(page.items[1].title, "OLAK5uy_abcdef");
+        assert_eq!(page.items[1].cover, None);
+    }
+
+    #[test]
+    fn playlist_tab_has_more_follows_window_and_count_rules() {
+        let make_entry = |i: usize| {
+            let id = format!("PL{i:032}");
+            serde_json::json!({
+                "id": id,
+                "title": format!("list {i}"),
+                "url": format!("https://www.youtube.com/playlist?list={id}")
+            })
+        };
+        let full: Vec<Value> = (0..50).map(make_entry).collect();
+        let v = serde_json::json!({
+            "title": "channel - Playlists",
+            "channel": "Uploader",
+            "entries": full
+        });
+        let page = parse_flat_playlists(&v, 1, 50).unwrap();
+        assert_eq!(page.total, None);
+        assert_eq!(page.uploader, "Uploader");
+        assert_eq!(page.items.len(), 50);
+        assert!(page.has_more, "a full 50-item window implies more");
+
+        let short = serde_json::json!({"entries": [make_entry(0)]});
+        let page = parse_flat_playlists(&short, 1, 50).unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert!(!page.has_more);
+        assert_eq!(page.title, "");
+
+        let empty = serde_json::json!({"title": "empty", "entries": []});
+        let page = parse_flat_playlists(&empty, 1, 50).unwrap();
+        assert!(page.items.is_empty());
+        assert!(!page.has_more);
+
+        // A filtered or duplicate row still occupied a slot in the raw window:
+        // a full 50-row page must keep has_more true.
+        let mut full_with_dupes: Vec<Value> = (0..49).map(make_entry).collect();
+        full_with_dupes.push(make_entry(0));
+        let v = serde_json::json!({"entries": full_with_dupes});
+        let page = parse_flat_playlists(&v, 1, 50).unwrap();
+        assert_eq!(page.items.len(), 49);
+        assert!(page.has_more);
+
+        let counted = serde_json::json!({"playlist_count": 120, "entries": [make_entry(0)]});
+        assert!(parse_flat_playlists(&counted, 1, 50).unwrap().has_more);
+        let page = parse_flat_playlists(&counted, 51, 100).unwrap();
+        assert_eq!(page.total, Some(120));
+        assert!(page.has_more, "120 > 100 means another page exists");
+        let exact_end = serde_json::json!({"playlist_count": 50, "entries": []});
+        assert!(!parse_flat_playlists(&exact_end, 1, 50).unwrap().has_more);
+        let last = serde_json::json!({"playlist_count": 9999, "entries": []});
+        assert!(
+            !parse_flat_playlists(&last, 4951, 5000).unwrap().has_more,
+            "the page cap stops load-more at 5000 entries"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fetch_playlists_passes_flat_playlist_args_and_parses_playlist_entries() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp");
+        let args_file = dir.path().join("args.txt");
+        let deno = dir.path().join("deno");
+        std::fs::write(&deno, b"x").unwrap();
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nprintf '%s' '{{\"title\":\"up - Playlists\",\"uploader\":\"up\",\"entries\":[{{\"id\":\"PL123\",\"title\":\"one\",\"url\":\"https://www.youtube.com/playlist?list=PL123\"}}]}}'\n",
+                args_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let children: DownloadChildren = Arc::new(crate::ytdlp::ChildRegistry::new());
+        let cfg = YtDlpConfig {
+            yt_dlp_path: script,
+            ffmpeg_path: None,
+            deno_path: Some(deno.clone()),
+        };
+        let page = fetch_playlists_via_ytdlp(
+            &children,
+            &cfg,
+            "https://www.youtube.com/@up/playlists",
+            1,
+            50,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].list_id, "PL123");
+        let recorded = std::fs::read_to_string(&args_file).unwrap();
+        let args: Vec<&str> = recorded.lines().collect();
+        assert!(args.contains(&"--flat-playlist"));
+        assert!(args.contains(&"-J"));
+        assert!(args.windows(2).any(|w| w == ["--playlist-items", "1:50"]));
+        assert!(!args.contains(&"--no-playlist"));
+        assert!(!args.contains(&"--cookies"));
+        assert!(args.contains(&"https://www.youtube.com/@up/playlists"));
+        let js_pos = args.iter().position(|a| *a == "--js-runtimes").unwrap();
+        assert_eq!(args[js_pos + 1], format!("deno:{}", deno.display()));
     }
 
     #[cfg(unix)]

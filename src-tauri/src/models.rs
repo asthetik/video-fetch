@@ -148,6 +148,24 @@ pub struct YoutubeListPage {
     pub has_more: bool,
 }
 
+/// One playlist reference from a channel's `/playlists` tab.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct YoutubePlaylistItem {
+    pub list_id: String,
+    pub title: String,
+    pub cover: Option<String>,
+}
+
+/// One page of a channel's `/playlists` tab: playlist references, not videos.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct YoutubePlaylistPage {
+    pub title: String,
+    pub uploader: String,
+    pub items: Vec<YoutubePlaylistItem>,
+    pub total: Option<u64>,
+    pub has_more: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct YoutubeBatchItem {
     pub video_id: String,
@@ -582,6 +600,22 @@ mod wire_contract_tests {
                     uploader: Some("Example Channel".into()),
                 }],
                 total: Some(25),
+                has_more: true,
+            },
+        );
+        let yt_playlist_item = YoutubePlaylistItem {
+            list_id: "PLSo-C2L8kdSNq9lwnW_w9StHNPk13FS3F".into(),
+            title: "示例列表".into(),
+            cover: Some("https://i.ytimg.com/vi/3T52mAOSX0E/hqdefault.jpg".into()),
+        };
+        assert_matches_fixture("YoutubePlaylistItem", &yt_playlist_item);
+        assert_matches_fixture(
+            "YoutubePlaylistPage",
+            &YoutubePlaylistPage {
+                title: "示例频道 - Playlists".into(),
+                uploader: "Example Channel".into(),
+                items: vec![yt_playlist_item],
+                total: None,
                 has_more: true,
             },
         );

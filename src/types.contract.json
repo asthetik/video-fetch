@@ -148,6 +148,24 @@
     "total": 25,
     "has_more": true
   },
+  "YoutubePlaylistItem": {
+    "list_id": "PLSo-C2L8kdSNq9lwnW_w9StHNPk13FS3F",
+    "title": "示例列表",
+    "cover": "https://i.ytimg.com/vi/3T52mAOSX0E/hqdefault.jpg"
+  },
+  "YoutubePlaylistPage": {
+    "title": "示例频道 - Playlists",
+    "uploader": "Example Channel",
+    "items": [
+      {
+        "list_id": "PLSo-C2L8kdSNq9lwnW_w9StHNPk13FS3F",
+        "title": "示例列表",
+        "cover": "https://i.ytimg.com/vi/3T52mAOSX0E/hqdefault.jpg"
+      }
+    ],
+    "total": null,
+    "has_more": true
+  },
   "YoutubeBatchItem": {
     "video_id": "dQw4w9WgXcQ",
     "title": "示例视频",

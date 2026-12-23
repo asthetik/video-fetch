@@ -964,9 +964,52 @@ async fn youtube_list_videos_impl(
 ) -> AppResult<models::YoutubeListPage> {
     let collection = platform::canonicalize_collection_url(url)
         .map_err(|e| AppError::Message(e.message().into()))?;
+    if collection.is_channel_playlists() {
+        return Err(AppError::Message(
+            "该链接是频道的播放列表页，请先选择具体播放列表".into(),
+        ));
+    }
     let canonical = collection.canonical_url();
     let (start, end) = crate::youtube_list::page_window(page)?;
     crate::youtube_list::fetch_collection_via_ytdlp(
+        state.downloads.child_registry(),
+        &state.ytdlp,
+        &canonical,
+        start,
+        end,
+    )
+    .await
+}
+
+/// List one page of a channel's `/playlists` tab through yt-dlp's
+/// flat-playlist extractor: playlist references (id, title, cover), not
+/// videos. Reads no cookies; only the `/playlists` tab shape is accepted.
+#[tauri::command]
+pub async fn youtube_list_playlists(
+    state: State<'_, AppState>,
+    url: String,
+    page: u32,
+) -> AppResult<models::YoutubePlaylistPage> {
+    youtube_list_playlists_impl(&state, &url, page).await
+}
+
+async fn youtube_list_playlists_impl(
+    state: &AppState,
+    url: &str,
+    page: u32,
+) -> AppResult<models::YoutubePlaylistPage> {
+    let collection = platform::canonicalize_collection_url(url)
+        .map_err(|e| AppError::Message(e.message().into()))?;
+    if !collection.is_channel_playlists() {
+        return Err(AppError::Message(
+            platform::YoutubeCollectionError::UnsupportedLink
+                .message()
+                .into(),
+        ));
+    }
+    let canonical = collection.canonical_url();
+    let (start, end) = crate::youtube_list::page_window(page)?;
+    crate::youtube_list::fetch_playlists_via_ytdlp(
         state.downloads.child_registry(),
         &state.ytdlp,
         &canonical,
@@ -3426,6 +3469,7 @@ mod tests {
         assert_async3(bilibili_enqueue_batch);
         assert_async3(youtube_enqueue_batch);
         assert_async3(youtube_list_videos);
+        assert_async3(youtube_list_playlists);
         assert_async2(bilibili_favorites_folders);
         assert_async6(bilibili_favorite_videos);
         assert_async4(bilibili_watchlater);
@@ -4831,6 +4875,79 @@ mod space_batch_tests {
         assert!(err.contains("播放列表"), "got: {err}");
         let err =
             youtube_list_videos_impl(&state, "https://www.youtube.com/playlist?list=PL123", 0)
+                .await
+                .unwrap_err()
+                .to_string();
+        assert!(err.contains("页码"), "got: {err}");
+        let err = youtube_list_videos_impl(&state, "https://www.youtube.com/@someone/playlists", 1)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("播放列表"),
+            "the playlists tab is a playlist listing, not a video list: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn youtube_list_playlists_command_canonicalizes_and_fetches_via_fake_ytdlp() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (root, mut state) =
+            super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let script = root.path().join("fake-yt-dlp");
+        let args_file = root.path().join("playlists-args.txt");
+        let deno = root.path().join("deno");
+        std::fs::write(&deno, b"x").unwrap();
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nprintf '%s' '{{\"title\":\"up - Playlists\",\"uploader\":\"up\",\"entries\":[{{\"id\":\"PL123\",\"title\":\"one\",\"url\":\"https://www.youtube.com/playlist?list=PL123\"}}]}}'\n",
+                args_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        state.ytdlp.yt_dlp_path = script;
+        state.ytdlp.deno_path = Some(deno.clone());
+
+        let page = youtube_list_playlists_impl(
+            &state,
+            "https://www.youtube.com/@someone/playlists?si=abc",
+            1,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.title, "up - Playlists");
+        assert_eq!(page.uploader, "up");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].list_id, "PL123");
+        assert_eq!(page.items[0].title, "one");
+        let recorded = std::fs::read_to_string(&args_file).unwrap();
+        let args: Vec<&str> = recorded.lines().collect();
+        assert!(args.windows(2).any(|w| w == ["--playlist-items", "1:50"]));
+        assert!(args.contains(&"https://www.youtube.com/@someone/playlists"));
+        assert!(!args.contains(&"--cookies"));
+        assert!(!args.contains(&"--no-playlist"));
+        assert!(
+            !root.path().join("cache").join("cookies.txt").exists(),
+            "playlist listing must not materialize Bilibili cookies"
+        );
+
+        for url in [
+            "https://www.youtube.com/@someone/videos",
+            "https://www.youtube.com/playlist?list=PL123",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        ] {
+            let err = youtube_list_playlists_impl(&state, url, 1)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("不支持"), "got: {err} for {url}");
+        }
+        let err =
+            youtube_list_playlists_impl(&state, "https://www.youtube.com/@someone/playlists", 0)
                 .await
                 .unwrap_err()
                 .to_string();
