@@ -6,7 +6,7 @@ import { test } from "node:test";
 // Node tests cannot mount React, so the queue panel's behavior that lives in
 // JSX/event handlers is pinned in source: group actions are sequential
 // per-child API calls reporting the success/failure split, and the
-// "清空已完成" confirm states that it also clears done/failed history.
+// "清空记录" confirm states that it also clears done/failed history.
 const QUEUE = join(import.meta.dirname, "..", "components", "DownloadQueue.tsx");
 const PANEL = join(import.meta.dirname, "..", "components", "queue", "QueuePanel.tsx");
 const GROUP = join(import.meta.dirname, "..", "components", "queue", "QueueGroupRow.tsx");
@@ -140,7 +140,7 @@ test("clear-finished confirms and warns that history done/failed rows are cleare
   );
   assert.match(
     queue,
-    /title=\{doneJobs\.length > 0 \? "清空已完成" : "清空记录"\}[\s\S]{0,600}?onConfirm=\{\(\) => void handleClearFinished\(\)\}/,
+    /title="清空记录"[\s\S]{0,600}?onConfirm=\{\(\) => void handleClearFinished\(\)\}/,
   );
   assert.match(
     queue,
@@ -149,7 +149,7 @@ test("clear-finished confirms and warns that history done/failed rows are cleare
   );
   assert.match(
     footer,
-    /data-action="clear-finished"[\s\S]{0,120}?清空已完成/,
+    /data-action="clear-finished"[\s\S]{0,120}?清空记录/,
     "the done footer must expose the clear-finished button",
   );
   assert.match(

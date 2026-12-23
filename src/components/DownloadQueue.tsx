@@ -440,7 +440,7 @@ export function DownloadQueue({
   }
 
   // clear_finished_jobs deletes done AND failed rows for the current source,
-  // so the queue's "清空已完成" also empties that source's finished entries in
+  // so the queue's "清空记录" also empties that source's finished entries in
   // history; the confirm copy says so before running.
   async function handleClearFinished() {
     if (bulkBusyRef.current) {
@@ -451,7 +451,7 @@ export function DownloadQueue({
     try {
       await api.clearFinishedJobs(platform);
       setConfirmClearDone(false);
-      toast.success("已清空已完成记录");
+      toast.success("已清空记录");
       await reload({ force: true });
     } catch (err) {
       setConfirmClearDone(false);
@@ -682,7 +682,7 @@ export function DownloadQueue({
 
       <ConfirmDialog
         open={confirmClearDone && active}
-        title={doneJobs.length > 0 ? "清空已完成" : "清空记录"}
+        title="清空记录"
         message={`将清除${platform ? "该来源" : "全部来源"}的 ${doneJobs.length + failedTotal} 条已完成/失败记录，并同时从下载历史中移除。本地已下载的文件不会被删除。`}
         confirmLabel="清空"
         cancelLabel="关闭"

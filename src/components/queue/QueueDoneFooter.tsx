@@ -19,7 +19,7 @@ interface QueueDoneFooterProps {
 
 /**
  * Sticky bottom of the queue panel: completed count and known total size,
- * a toggle that expands the completed rows (windowed), and "清空已完成".
+ * a toggle that expands the completed rows (windowed), and "清空记录".
  * The panel owns `expanded` so the idle recent-completions preview and this
  * expanded list stay mutually exclusive; the render window stays local and
  * resets when the footer unmounts with an empty done list.
@@ -113,7 +113,7 @@ export function QueueDoneFooter({
           disabled={busy}
           onClick={onClear}
         >
-          清空已完成
+          清空记录
         </button>
       </div>
     </>
