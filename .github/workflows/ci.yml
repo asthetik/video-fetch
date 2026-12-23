@@ -25,17 +25,29 @@ permissions:
 
 jobs:
   changes:
-    # Pushes run every job. A pull request whose changed files are all
-    # frontend or documentation skips the Rust jobs below, except when
-    # src/types.contract.json changes: Rust tests parse that file. The
-    # frontend and scripts jobs always run (scripts tests read
-    # THIRD_PARTY.md). The safe set is prefix- and extension-based, so a new
-    # file added under src/ or docs/ is skipped with its prefix; anything
-    # outside the safe set runs the full set.
+    # Pushes run every job. On pull requests the changed files drive two
+    # independent gates.
+    #
+    # `rust`: skipped when every changed file is frontend, docs, or a script
+    # the Rust build does not read. The safe set is prefix- and extension-
+    # based; two exceptions force Rust anyway — src/types.contract.json,
+    # which Rust tests parse, and the three sidecar pin files under
+    # scripts/ that build.rs and pin tests read (fetch_sidecars.py,
+    # sidecar_pins.json, requirements-sidecars.txt).
+    #
+    # `scripts`: skipped unless a changed file is one the scripts job reads:
+    # scripts/ (its tests also read THIRD_PARTY.md), THIRD_PARTY.md itself,
+    # src-tauri/Cargo.lock (the downgrade guard), or .python-version (its
+    # interpreter).
+    #
+    # .gitignore files, .github/dependabot.yml, and Markdown never affect a
+    # build. The frontend job always runs because its tests read files across
+    # the tree. Anything outside a safe set runs that gate's jobs.
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
+      scripts: ${{ steps.filter.outputs.scripts }}
     steps:
       - uses: actions/checkout@v7
       - id: filter
@@ -44,6 +56,7 @@ jobs:
           set -euo pipefail
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "scripts=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # Diff the merge commit against the base commit it was built from;
@@ -53,14 +66,21 @@ jobs:
             # A failed comparison runs everything rather than guessing.
             echo "::warning::could not diff against the PR base; running the full job set"
             echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "scripts=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           rust=false
-          if grep -Evq '^(src/|public/|docs/|index\.html$|package\.json$|package-lock\.json$|vite\.config\.[^/]+$|tsconfig[^/]*\.json$|[^/]+\.md$|LICENSE$)' changed.txt \
-            || grep -qx 'src/types.contract.json' changed.txt; then
+          if grep -Evq '^(src/|public/|docs/|scripts/|index\.html$|package\.json$|package-lock\.json$|vite\.config\.[^/]+$|tsconfig[^/]*\.json$|.+\.md$|LICENSE$|(.*/)?\.gitignore$|\.github/dependabot\.yml$)' changed.txt \
+            || grep -Eq '^(src/types\.contract\.json|scripts/(fetch_sidecars\.py|sidecar_pins\.json|requirements-sidecars\.txt))$' changed.txt; then
             rust=true
           fi
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          scripts=false
+          if grep -Evq '^(src/|public/|docs/|index\.html$|package\.json$|package-lock\.json$|vite\.config\.[^/]+$|tsconfig[^/]*\.json$|.+\.md$|LICENSE$|(.*/)?\.gitignore$|\.github/dependabot\.yml$|rust-toolchain\.toml$|src-tauri/)' changed.txt \
+            || grep -Eq '^(THIRD_PARTY\.md|src-tauri/Cargo\.lock)$' changed.txt; then
+            scripts=true
+          fi
+          echo "scripts=$scripts" >> "$GITHUB_OUTPUT"
 
   # The Linux cells run on the image release.yml builds on, so what CI tests
   # is what the release ships: the 22.04 pin is deliberate (it keeps the
@@ -254,6 +274,8 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --features test-utils --test soak -- --include-ignored
 
   scripts:
+    needs: changes
+    if: needs.changes.outputs.scripts == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
