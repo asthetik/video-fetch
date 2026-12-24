@@ -124,13 +124,18 @@ function collectionBatchLabel(platform: string, batchId: string): string {
 /**
  * Display title for a batch row: the first page's video title for a multi-P
  * batch, or "<source>批量 · N 项" for a collection batch. Mirrors the queue's
- * group title vocabulary (src/lib/queueGroups.ts).
+ * group title vocabulary (src/lib/queueGroups.ts). Callers that classify from
+ * a wider row set (paused rows included) pass `multiPage` explicitly.
  */
-export function historyBatchTitle(kids: DownloadJob[], batchId: string): string {
+export function historyBatchTitle(
+  kids: DownloadJob[],
+  batchId: string,
+  multiPage: boolean = historyBatchIsMultiPage(kids),
+): string {
   if (kids.length === 0) {
     return "";
   }
-  if (historyBatchIsMultiPage(kids)) {
+  if (multiPage) {
     const firstPage = kids.reduce(
       (lowest, job) => (job.page_index < lowest.page_index ? job : lowest),
       kids[0],
@@ -138,6 +143,54 @@ export function historyBatchTitle(kids: DownloadJob[], batchId: string): string 
     return firstPage.title;
   }
   return `${collectionBatchLabel(kids[0].platform, batchId)} · ${kids.length} 项`;
+}
+
+/**
+ * Batch ids whose rows are pages of one video (multi-P enqueue). Pass every
+ * row of the batch, paused included, so a mostly-paused batch still
+ * classifies as multi-P when history shows only one of its pages.
+ */
+export function multiPageBatchIds(jobs: DownloadJob[]): Set<string> {
+  const byBatch = new Map<string, DownloadJob[]>();
+  for (const job of jobs) {
+    if (!job.batch_id) {
+      continue;
+    }
+    const list = byBatch.get(job.batch_id);
+    if (list) {
+      list.push(job);
+    } else {
+      byBatch.set(job.batch_id, [job]);
+    }
+  }
+  const ids = new Set<string>();
+  for (const [batchId, kids] of byBatch) {
+    if (historyBatchIsMultiPage(kids)) {
+      ids.add(batchId);
+    }
+  }
+  return ids;
+}
+
+/** True when a history row shows a P badge: page 2+, or any page of a multi-P batch. */
+export function historyJobShowsPage(
+  job: Pick<DownloadJob, "page_index" | "batch_id">,
+  multiPageIds: ReadonlySet<string>,
+): boolean {
+  return (
+    job.page_index > 1 ||
+    (job.batch_id !== null && multiPageIds.has(job.batch_id))
+  );
+}
+
+/** Row label: the video title plus " · Pn" for rows that show a page badge. */
+export function historyJobLabel(
+  job: Pick<DownloadJob, "title" | "page_index" | "batch_id">,
+  multiPageIds: ReadonlySet<string>,
+): string {
+  return historyJobShowsPage(job, multiPageIds)
+    ? `${job.title} · P${job.page_index}`
+    : job.title;
 }
 
 /**
@@ -304,12 +357,15 @@ export function groupHistoryByDate(
       const summary = summarizeHistoryBatch(allKids);
       if (summary) {
         const historyKids = allKids.filter((k) => k.status !== "paused");
-        const multiPage = historyBatchIsMultiPage(historyKids);
+        // Classify from every row of the batch: a multi-P enqueue keeps its
+        // video title and page order even when paused rows hide all pages
+        // but one from history.
+        const multiPage = historyBatchIsMultiPage(allKids);
         const entity: HistoryBatchEntity = {
           kind: "batch",
           batchId: job.batch_id,
           multiPage,
-          title: historyBatchTitle(historyKids, job.batch_id),
+          title: historyBatchTitle(historyKids, job.batch_id, multiPage),
           jobs: multiPage
             ? [...historyKids].sort((a, b) => a.page_index - b.page_index)
             : [...historyKids].sort((a, b) => createdMs(b) - createdMs(a)),

@@ -49,7 +49,10 @@ import {
   formatHistoryTime,
   groupHistoryByDate,
   historyBatchTitle,
+  historyJobLabel,
+  historyJobShowsPage,
   latestHistoryJob,
+  multiPageBatchIds,
   type HistoryBatchEntity,
 } from "../lib/historyGroup";
 import { pendingCancelStillCancelable } from "../lib/pendingCancel";
@@ -72,10 +75,6 @@ function parentDir(filePath: string): string {
   const normalized = filePath.replace(/\\/g, "/");
   const idx = normalized.lastIndexOf("/");
   return idx > 0 ? filePath.slice(0, idx) : filePath;
-}
-
-function jobLabel(job: DownloadJob): string {
-  return job.page_index > 1 ? `${job.title} · P${job.page_index}` : job.title;
 }
 
 /// Rows per render batch for the finished list; 显示更多 widens by 200.
@@ -235,6 +234,15 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
   // visible and operable only in the download queue.
   const visibleJobs = useMemo(() => historyVisibleJobs(allJobs), [allJobs]);
 
+  // Multi-P classification reads every row of the batch (paused included):
+  // rows, dialogs and toasts share one label rule, and a mostly-paused batch
+  // keeps its P badges even when history shows a single page.
+  const multiPageIds = useMemo(() => multiPageBatchIds(allJobs), [allJobs]);
+
+  function jobLabel(job: DownloadJob): string {
+    return historyJobLabel(job, multiPageIds);
+  }
+
   const doneCount = useMemo(
     () => visibleJobs.filter((j) => j.status === "done").length,
     [visibleJobs],
@@ -355,10 +363,14 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     // still active.
     const title =
       allKids.length > 0
-        ? historyBatchTitle(allKids, pendingDeleteBatch)
+        ? historyBatchTitle(
+            allKids,
+            pendingDeleteBatch,
+            multiPageIds.has(pendingDeleteBatch),
+          )
         : kids[0].title;
     return { title, count: kids.length, dirs };
-  }, [pendingDeleteBatch, visibleJobs]);
+  }, [pendingDeleteBatch, visibleJobs, multiPageIds]);
 
   useEffect(() => {
     if (finishedTotal === 0 && menuOpen) {
@@ -881,13 +893,13 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     );
   }
 
-  function renderRow(job: DownloadJob, active: boolean, batchPages = false) {
+  function renderRow(job: DownloadJob, active: boolean) {
     const checked = selectedIds.has(job.id);
     const pct = roundPct(job.progress);
     // P1 of a multi-P batch carries a page badge too; collection batch
     // children are distinct videos and never do.
-    const showPage = job.page_index > 1 || (batchPages && job.batch_id !== null);
-    const label = showPage ? `${job.title} · P${job.page_index}` : job.title;
+    const showPage = historyJobShowsPage(job, multiPageIds);
+    const label = jobLabel(job);
     const actions = active ? (
       <>
         <IconButton
@@ -1047,11 +1059,16 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     const countBadge = entity.multiPage
       ? `${summary.total} P`
       : `${summary.total} 项`;
-    const uploaders = new Set(
-      entity.jobs.map((j) => j.uploader.trim()).filter(Boolean),
-    );
-    const uploaderOverride =
-      !entity.multiPage && uploaders.size > 1 ? "多位 UP 主" : undefined;
+    const uploaders = [
+      ...new Set(entity.jobs.map((j) => j.uploader.trim()).filter(Boolean)),
+    ];
+    // Collections show one shared uploader over every row, "多位 UP 主" when
+    // rows disagree, and fall back to the first row when none is recorded.
+    const uploaderOverride = entity.multiPage
+      ? undefined
+      : uploaders.length > 1
+        ? "多位 UP 主"
+        : uploaders[0];
     return (
       <Fragment key={`batch-${entity.batchId}`}>
         <div
@@ -1082,7 +1099,9 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
           >
             <p className="h-title" title={entity.title}>
               <span className="h-title-text">{entity.title}</span>
-              <span className="p-badge">{countBadge}</span>
+              {entity.multiPage && (
+                <span className="p-badge">{countBadge}</span>
+              )}
             </p>
             <p className="h-meta">
               {renderByLine(first, uploaderOverride)}
@@ -1150,9 +1169,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
         </div>
         {isExpanded && (
           <div className="h-children">
-            {entity.visible.map((job) =>
-              renderRow(job, false, entity.multiPage),
-            )}
+            {entity.visible.map((job) => renderRow(job, false))}
           </div>
         )}
       </Fragment>

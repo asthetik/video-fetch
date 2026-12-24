@@ -162,7 +162,17 @@ test("batch checkbox drives indeterminate state and toggles the whole terminal b
   assert.match(batch, /data-check="batch"/);
   assert.match(
     batch,
-    /renderRow\(job, false, entity\.multiPage\)/,
-    "collection children must not inherit the multi-P page badge",
+    /renderRow\(job, false\)/,
+    "children carry no batch flag; the shared multi-P set decides their P badge",
+  );
+  assert.match(
+    batch,
+    /\{entity\.multiPage && \(\s*<span className="p-badge">\{countBadge\}<\/span>\s*\)\}/,
+    "collection titles already end in · N 项, so only multi-P rows add the count badge",
+  );
+  assert.match(
+    batch,
+    /uploaders\.length > 1\s*\? "多位 UP 主"\s*: uploaders\[0\]/,
+    "a single shared uploader wins over an empty newest-row uploader",
   );
 });

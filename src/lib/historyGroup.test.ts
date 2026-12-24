@@ -5,7 +5,10 @@ import {
   groupHistoryByDate,
   historyBatchIsMultiPage,
   historyBatchTitle,
+  historyJobLabel,
+  historyJobShowsPage,
   latestHistoryJob,
+  multiPageBatchIds,
   summarizeHistoryBatch,
 } from "./historyGroup.ts";
 import type { DownloadJob } from "../types.ts";
@@ -305,6 +308,62 @@ test("historyBatchTitle covers each collection source prefix", () => {
   const single = [job("s1", stampAt(12, 24, 9), { batch_id: "batch-space-1", video_id: "BV1" })];
   assert.equal(historyBatchIsMultiPage(single), false);
   assert.equal(historyBatchTitle(single, "batch-space-1"), "空间批量 · 1 项");
+});
+
+test("multi-P classification and page labels read paused rows too", () => {
+  const rows = [
+    job("p1", stampAt(12, 24, 9), {
+      batch_id: "b",
+      page_index: 1,
+      video_id: "BV1",
+      title: "同一视频",
+    }),
+    job("p2", stampAt(12, 24, 9), {
+      batch_id: "b",
+      page_index: 2,
+      video_id: "BV1",
+      title: "同一视频",
+      status: "paused",
+    }),
+    job("c1", stampAt(12, 24, 9), {
+      batch_id: "batch-space-1",
+      video_id: "BV2",
+      title: "甲",
+    }),
+    job("c2", stampAt(12, 24, 9), {
+      batch_id: "batch-space-1",
+      video_id: "BV3",
+      title: "乙",
+    }),
+  ];
+  const ids = multiPageBatchIds(rows);
+  assert.equal(ids.has("b"), true);
+  assert.equal(ids.has("batch-space-1"), false);
+  assert.equal(historyJobShowsPage(rows[0], ids), true);
+  assert.equal(historyJobLabel(rows[0], ids), "同一视频 · P1");
+  assert.equal(historyJobShowsPage(rows[2], ids), false);
+  assert.equal(historyJobLabel(rows[2], ids), "甲");
+  assert.equal(historyJobShowsPage(job("solo", null), ids), false);
+  // Page 2+ always shows the badge, batch or not.
+  assert.equal(
+    historyJobShowsPage(job("p2solo", null, { page_index: 2 }), ids),
+    true,
+  );
+
+  // History sees only the done P1 row; the paused P2 still classifies it.
+  const sections = groupHistoryByDate([rows[0]], { now: NOW, allJobs: rows });
+  const entity = sections[0].entities[0];
+  assert.equal(entity.kind, "batch");
+  if (entity.kind !== "batch") {
+    return;
+  }
+  assert.equal(entity.multiPage, true);
+  assert.equal(entity.title, "同一视频");
+  assert.deepEqual(
+    entity.jobs.map((j) => j.id),
+    ["p1"],
+  );
+  assert.equal(historyBatchTitle([rows[0]], "b", true), "同一视频");
 });
 
 test("latestHistoryJob picks the newest created_at and tolerates empty input", () => {
