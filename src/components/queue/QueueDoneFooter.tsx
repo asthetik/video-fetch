@@ -12,14 +12,13 @@ interface QueueDoneFooterProps {
   /** Owned by the panel so the idle preview above hides while expanded. */
   expanded: boolean;
   onToggle: () => void;
-  onClear: () => void;
   busy: boolean;
   actions: QueueRowActions;
 }
 
 /**
- * Sticky bottom of the queue panel: completed count and known total size,
- * a toggle that expands the completed rows (windowed), and "清空记录".
+ * Sticky bottom of the queue panel: completed count, known total size and a
+ * toggle that expands the completed rows (windowed).
  * The panel owns `expanded` so the idle recent-completions preview and this
  * expanded list stay mutually exclusive; the render window stays local and
  * resets when the footer unmounts with an empty done list.
@@ -28,7 +27,6 @@ export function QueueDoneFooter({
   doneJobs,
   expanded,
   onToggle,
-  onClear,
   busy,
   actions,
 }: QueueDoneFooterProps) {
@@ -105,16 +103,6 @@ export function QueueDoneFooter({
         {totalBytes > 0 && (
           <span className="done-bytes">共 {formatBytes(totalBytes)}</span>
         )}
-        <span className="done-spacer" />
-        <button
-          type="button"
-          className="btn btn-ghost"
-          data-action="clear-finished"
-          disabled={busy}
-          onClick={onClear}
-        >
-          清空记录
-        </button>
       </div>
     </>
   );

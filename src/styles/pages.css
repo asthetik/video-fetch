@@ -582,10 +582,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.done-spacer {
-  flex: 1;
-}
-
 .q-main {
   flex: 1;
   min-width: 0;
@@ -736,12 +732,6 @@
   justify-content: space-between;
   gap: 0.75rem;
   padding: 10px 16px 6px;
-}
-
-.queue-section-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
 }
 
 .queue-section-label {
