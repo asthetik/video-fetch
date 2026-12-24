@@ -366,12 +366,6 @@ html.is-macos.is-fullscreen .app > .main {
   background: var(--hover);
 }
 
-.nav-glyph {
-  width: 18px;
-  height: 18px;
-  flex: none;
-}
-
 .nav-item > svg {
   width: 17px;
   height: 17px;
@@ -415,7 +409,8 @@ html.is-macos.is-fullscreen .app > .main {
    sidebar toggle's centre (y 28), New download shares its centre (y 72), the
    first nav row shares its centre (y 122), and the footer stays bottom-pinned
    with the same 6px foot. With no top padding the brand row sits 8px under
-   the 32px title strip. The inner layer swaps to this rail layout only after
+   the 32px title strip. Rail icons draw at 20px, centered in the 36px
+   controls. The inner layer swaps to this rail layout only after
    the expanded content fades, then the rail items slide in. */
 .rail-expand {
   display: none;
@@ -479,8 +474,8 @@ html.is-macos.is-fullscreen .app > .main {
 }
 
 .sidebar-inner.rail .new-task > svg {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
 }
 
 .sidebar-inner.rail .nav {
@@ -494,27 +489,26 @@ html.is-macos.is-fullscreen .app > .main {
 }
 
 .sidebar-inner.rail .nav-item {
+  position: relative;
   height: 36px;
   min-height: 36px;
+  padding: 0;
+  justify-content: center;
 }
 
 .sidebar-inner.rail .nav-item > svg {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
 }
 
 /* Rail: the text pill becomes a 6px dot on the icon button's top-right
    corner (the badge's title attribute carries the full state). The selector
    outranks the rail rule that hides every nav-item span. */
-.sidebar-inner.rail .nav-item {
-  position: relative;
-}
-
 .sidebar-inner.rail .nav-item > .nav-badge {
   display: block;
   position: absolute;
-  top: 7px;
-  right: 7px;
+  top: 4px;
+  right: 4px;
   width: 6px;
   height: 6px;
   margin: 0;

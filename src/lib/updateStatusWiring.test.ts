@@ -315,6 +315,8 @@ test("badge and overlay CSS keep their anchors, materials and stacking order", (
     shell.indexOf("}", shell.indexOf(".sidebar-inner.rail .nav-item > .nav-badge {")) + 1,
   );
   assert.match(railDot, /display: block;/);
+  assert.match(railDot, /top: 4px;/);
+  assert.match(railDot, /right: 4px;/);
   assert.match(railDot, /width: 6px;/);
   assert.match(railDot, /height: 6px;/);
   assert.match(railDot, /background: var\(--blue\);/);

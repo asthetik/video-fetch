@@ -154,6 +154,42 @@ test("sidebar collapse phases the fade, rail swap and 300ms slide", () => {
   const rail = cssBlock(css, ".sidebar-inner.rail");
   assert.match(rail, /width:\s*var\(--sidebar-rail-w\);/);
   assert.match(rail, /padding:\s*0 10px 6px;/);
+  for (const selector of [
+    ".sidebar-inner.rail .new-task > svg",
+    ".sidebar-inner.rail .nav-item > svg",
+  ]) {
+    assert.match(
+      cssBlock(css, selector),
+      /width:\s*20px;\s*height:\s*20px;/,
+      `${selector} draws 20px icons inside the 36px rail controls`,
+    );
+  }
+  const railItem = cssBlock(css, ".sidebar-inner.rail .nav-item");
+  assert.match(railItem, /padding:\s*0;/);
+  assert.match(
+    railItem,
+    /justify-content:\s*center;/,
+    "rail nav rows clear the expanded padding so 20px icons center in the 36px control",
+  );
+  const railIconSizing = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(
+      ([, selector, body]) =>
+        selector.includes(".sidebar-inner.rail") &&
+        /\bsvg\b|\.nav-glyph/.test(selector) &&
+        /(?:^|;)\s*(?:width|height)\s*:/.test(body),
+    )
+    .map(([, selector]) => selector.trim())
+    .sort();
+  assert.deepEqual(
+    railIconSizing,
+    [".sidebar-inner.rail .nav-item > svg", ".sidebar-inner.rail .new-task > svg"],
+    "rail icon sizes come only from these two rules",
+  );
+  assert.match(
+    cssBlock(css, ".nav-item > svg"),
+    /width:\s*17px;\s*height:\s*17px;/,
+    "expanded nav icons keep their 17px size",
+  );
   assert.match(
     cssBlock(css, ".sidebar-inner.rail-in > *"),
     /animation:\s*rail-in 150ms/,
@@ -206,6 +242,13 @@ test("Sidebar swaps to the rail layout at the 150ms fade settle", () => {
   );
   assert.match(sidebar, /return \(\) => window\.clearTimeout\(timer\);/);
   assert.match(sidebar, /const animateRail = useRef\(!collapsed\);/);
+  const railExpandAt = sidebar.indexOf('className="rail-expand"');
+  assert.notEqual(railExpandAt, -1, "Sidebar.tsx lost the rail expand button");
+  assert.match(
+    sidebar.slice(railExpandAt, sidebar.indexOf("</button>", railExpandAt)),
+    /<PanelLeft size=\{20\}/,
+    "the rail expand toggle draws the same 20px icon as the other rail controls",
+  );
 });
 
 test("sidebar paints its fill from --sidebar-fill, not a hardcoded layer", () => {
