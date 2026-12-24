@@ -35,6 +35,7 @@
 - 依赖：新增 `tauri-plugin-updater` 2.14.1（应用内更新）；移除 `tracing-appender`，活动日志随应用内更新改为同步写入（避免预安装 flush 后日志失效，并消除日志锁重入死锁）。随包 sidecar 在本周期内未再升级：yt-dlp 维持 2026.12.12、ffmpeg 维持 BtbN 9.1 快照 `n9.1-34-g0cad0744d7`（autobuild 2026-12-12）与 macOS martin-riedl `1795207104_9.1`（新增的 Deno v2.9.9 见上）；截至 2026-12-22 上游已发布 Deno v2.9.10 与 BtbN `n9.1-55-g7b14643730` 快照，尚未随包。
 - CI：删除五平台的 `release-smoke` 任务（release 档构建、ARM 目标、完整 Tauri CLI 与 glibc 2.34 检查只在 tag 触发的 `release.yml` 中运行）；顶层 `concurrency` 取消同一 PR / 分支上被取代的在途运行；新增 `changes` 任务，仅改前端或文档（不含 Rust 测试解析的 `src/types.contract.json`）的 PR 跳过 `lint`、`unit`、`soak`，push 仍全量运行，`frontend` 与 `scripts` 始终运行，与 PR 基线比较失败时回退到全量任务集。
 - 测试基建：新增上一版本与部分迁移数据库的迁移测试、队列分组与 feed 归约的纯函数和接线测试、侧栏几何与 rail-in 守卫、收藏集与 YouTube 平台隔离测试；混合平台重启恢复测试改为等待恢复任务完成，不再瞬时采样 `Pending`；清除两条 CodeQL 告警（测试代码，无产品行为变化）。
+- 「设置 → 关于」的「自动更新」行不再常驻显示说明文字：说明移入「自动更新」标题旁的图标提示，鼠标悬停或键盘聚焦图标时显示。
 
 ### Fixed
 
