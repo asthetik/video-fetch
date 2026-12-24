@@ -53,7 +53,7 @@ test("bottom-anchored controls lift above the update prompt card", () => {
   );
   assert.match(
     pagesCss,
-    /\.logs-jump-bottom\s*\{[^}]*bottom:\s*calc\(0\.75rem \+ var\(--update-prompt-offset, 0px\)\);/,
+    /\.logs-jump-bottom\s*\{[^}]*bottom:\s*max\(0\.75rem, var\(--update-prompt-offset, 0px\)\);/,
   );
   assert.match(
     pagesCss,
@@ -61,7 +61,7 @@ test("bottom-anchored controls lift above the update prompt card", () => {
   );
   assert.match(
     pagesCss,
-    /\.sel-bar\s*\{[^}]*bottom:\s*calc\(14px \+ var\(--update-prompt-offset, 0px\)\);/,
+    /\.sel-bar\s*\{[^}]*bottom:\s*max\(14px, var\(--update-prompt-offset, 0px\)\);/,
   );
   assert.match(
     pagesCss,

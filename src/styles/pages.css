@@ -1771,7 +1771,7 @@
 .logs-jump-bottom {
   position: absolute;
   right: 0.75rem;
-  bottom: calc(0.75rem + var(--update-prompt-offset, 0px));
+  bottom: max(0.75rem, var(--update-prompt-offset, 0px));
   box-shadow: var(--elev-panel);
 }
 
@@ -3037,7 +3037,7 @@
 
 .sel-bar {
   position: sticky;
-  bottom: calc(14px + var(--update-prompt-offset, 0px));
+  bottom: max(14px, var(--update-prompt-offset, 0px));
   z-index: 20;
   align-self: center;
   display: flex;

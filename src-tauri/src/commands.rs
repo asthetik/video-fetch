@@ -212,11 +212,16 @@ async fn claim_request_and_sweep(
             id
         }
     };
-    let Some(sweep_before) = claim_sweep_bound(active, request_id, crate::ytdlp::meta_seq_snapshot)
-    else {
+    // Publish the mirror before taking the sweep snapshot: a stale probe that
+    // passed its guard just before this claim must either register below the
+    // snapshot (and be swept) or see the new mirror at its post-registration
+    // check; noting after the snapshot leaves a window where neither happens.
+    let Some(sweep_before) = claim_sweep_bound(active, request_id, || {
+        children.note_active_request(platform, request_id);
+        crate::ytdlp::meta_seq_snapshot()
+    }) else {
         return Err(cancelled_request(message));
     };
-    children.note_active_request(platform, request_id);
     crate::ytdlp::kill_stale_resolves(children, Some(platform), Some(sweep_before)).await;
     // A claim preempted while the sweep was awaited must not go on to answer
     // from cache or issue its primary request; the newer claim owns the flow.
@@ -4080,12 +4085,15 @@ mod tests {
         let note_pos = body
             .find("children.note_active_request(platform, request_id);")
             .expect("the claim must publish the registry mirror");
+        let snapshot_pos = body
+            .find("crate::ytdlp::meta_seq_snapshot()")
+            .expect("the sweep snapshot must be taken");
         let sweep_pos = body
             .find("kill_stale_resolves(children, Some(platform), Some(sweep_before)).await;")
             .expect("the sweep must be awaited");
         assert!(
-            note_pos < sweep_pos,
-            "the mirror must be updated before the awaited sweep"
+            note_pos < snapshot_pos && snapshot_pos < sweep_pos,
+            "the mirror must be published before the snapshot and the awaited sweep"
         );
         let after_sweep = &body[sweep_pos..];
         assert!(
@@ -4317,9 +4325,10 @@ mod tests {
             .split_once("crate::ytdlp::kill_stale_resolves(")
             .expect("the stale-resolve sweep call is present");
         assert!(
-            before_sweep
-                .contains("claim_sweep_bound(active, request_id, crate::ytdlp::meta_seq_snapshot)"),
-            "the sweep must be armed by the post-claim is_current recheck"
+            before_sweep.contains("claim_sweep_bound(active, request_id, || {")
+                && before_sweep.contains("children.note_active_request(platform, request_id);")
+                && before_sweep.contains("crate::ytdlp::meta_seq_snapshot()"),
+            "the sweep must be armed by the post-claim recheck, noting the mirror before the snapshot"
         );
         let call_args = after_sweep
             .split(".await;")

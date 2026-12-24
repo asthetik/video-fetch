@@ -1250,6 +1250,10 @@ pub async fn resolve_meta(
     if !cfg.yt_dlp_path.exists() {
         return Err(AppError::Message(missing_yt_dlp_message()));
     }
+    // Snapshot the owned claim mirror at entry: a claim landing while this
+    // resolve awaits must not re-anchor the expected request to the newer id
+    // and let stale probes believe they are still current.
+    let probe_request = children.active_request(platform.as_str());
     if platform == Platform::YouTube {
         ensure_js_runtime_ready(cfg).await?;
     }
@@ -1312,8 +1316,15 @@ pub async fn resolve_meta(
                 "解析已取消（有更新的请求）",
             ));
         }
-        enrich_multi_page_formats_by_sampling(children, cfg, cookies_path, &mut meta, platform)
-            .await?;
+        enrich_multi_page_formats_by_sampling(
+            children,
+            cfg,
+            cookies_path,
+            &mut meta,
+            platform,
+            probe_request,
+        )
+        .await?;
         if !is_current() {
             return Err(AppError::with_kind(
                 crate::error::ErrorKind::Cancelled,
@@ -1519,27 +1530,27 @@ async fn enrich_multi_page_formats_by_sampling(
     cookies_path: Option<&Path>,
     meta: &mut VideoMeta,
     platform: Platform,
+    expected_request: u64,
 ) -> AppResult<()> {
     let kids = Arc::clone(children);
     let cfg = cfg.clone();
     let cookies = cookies_path.map(Path::to_path_buf);
     let guard_platform = platform.as_str();
     // The probe tasks are spawned (`'static`): they compare the registry's
-    // owned mirror of the active claim against the claim current when the
-    // fan-out started. A newer claim (resolve or Bilibili space list) turns
-    // this false, so queued probes skip spawning and a probe overtaken
+    // owned mirror of the active claim against the request id this resolve
+    // captured at entry. A newer claim (resolve or Bilibili space list)
+    // turns this false, so queued probes skip spawning and a probe overtaken
     // between its checks retires at the post-registration guard.
-    let expected_request = children.active_request(guard_platform);
     enrich_with_probe(meta, move |page_url: String| {
         let kids = Arc::clone(&kids);
         let cfg = cfg.clone();
         let cookies = cookies.clone();
         async move {
             if kids.active_request(guard_platform) != expected_request {
-                return None;
+                return Some(Vec::new());
             }
             let is_current = || kids.active_request(guard_platform) == expected_request;
-            fetch_formats_for_url(
+            let result = fetch_formats_for_url(
                 &kids,
                 &cfg,
                 &page_url,
@@ -1547,7 +1558,15 @@ async fn enrich_multi_page_formats_by_sampling(
                 platform,
                 Some(&is_current),
             )
-            .await
+            .await;
+            if result.is_none() && kids.active_request(guard_platform) != expected_request {
+                // Superseded while probing: report an empty success so the
+                // fan-out neither logs a failure nor turns cancellation into
+                // "清晰度列表获取失败"; resolve_meta's post-enrich claim check
+                // returns Cancelled right after.
+                return Some(Vec::new());
+            }
+            result
         }
     })
     .await
@@ -4741,10 +4760,26 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
     }
 
     /// DR-1: multi-P probe tasks check the registry's active-request mirror
-    /// before spawning and pass the guard into the child output runner.
+    /// against the request id captured when the resolve entered (not a re-read
+    /// of the mirror after an await) before spawning, and pass the guard into
+    /// the child output runner.
     #[test]
-    fn probe_fanout_uses_the_registry_mirror_and_guards_probe_children() {
+    fn probe_fanout_uses_the_entry_request_snapshot_and_guards_probe_children() {
         let src = include_str!("ytdlp.rs").replace("\r\n", "\n");
+        let resolve = src
+            .split("pub async fn resolve_meta(")
+            .nth(1)
+            .expect("resolve_meta present");
+        let snap_pos = resolve
+            .find("let probe_request = children.active_request(platform.as_str());")
+            .expect("the entry snapshot must exist");
+        let runtime_pos = resolve
+            .find("ensure_js_runtime_ready(cfg).await?")
+            .expect("the runtime gate must exist");
+        assert!(
+            snap_pos < runtime_pos,
+            "the probe request id must be captured before any awaited gate"
+        );
         let enrich = src
             .split("async fn enrich_multi_page_formats_by_sampling(")
             .nth(1)
@@ -4752,9 +4787,17 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             .split("\n}\n")
             .next()
             .expect("enrich body");
-        assert!(enrich.contains("let expected_request = children.active_request(guard_platform);"));
-        assert!(enrich.contains("if kids.active_request(guard_platform) != expected_request"));
+        assert!(enrich.contains("expected_request: u64,"));
+        assert!(
+            enrich.matches("if kids.active_request(guard_platform) != expected_request {\n                return Some(Vec::new());").count() >= 1
+                && enrich.contains("result.is_none() && kids.active_request(guard_platform) != expected_request"),
+            "skipped or superseded probes must report empty success, not a failed probe"
+        );
         assert!(enrich.contains("Some(&is_current)"));
+        assert!(
+            !enrich.contains("children.active_request("),
+            "the fan-out must not re-read the mirror as its own request id"
+        );
         let fetch = src
             .split("async fn fetch_json_for_url(")
             .nth(1)
