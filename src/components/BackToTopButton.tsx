@@ -2,6 +2,17 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowUpToLine } from "lucide-react";
 import { liftedBottomPx, shouldShowBackTop } from "../lib/backTop";
 
+const VIEW_SCOPE_SELECTOR = ".space-list-block, .bilibili-workbench";
+const BATCH_BAR_SELECTOR = ".space-batch-bar, .bili-batch-bar";
+
+function batchBarFor(button: HTMLButtonElement): HTMLElement | null {
+  return (
+    button
+      .closest(VIEW_SCOPE_SELECTOR)
+      ?.querySelector<HTMLElement>(BATCH_BAR_SELECTOR) ?? null
+  );
+}
+
 /**
  * Floating「回到顶部」button for a scrolling `.main` view, using the same
  * button anatomy as the logs page's「回到底部」. It resolves the scroller from
@@ -34,9 +45,7 @@ export function BackToTopButton({
       return;
     }
     const update = () => {
-      const bar = button
-        .closest(".space-list-block")
-        ?.querySelector<HTMLElement>(".space-batch-bar");
+      const bar = batchBarFor(button);
       button.style.bottom = bar
         ? `${liftedBottomPx(window.innerHeight, bar.getBoundingClientRect().top)}px`
         : "";
@@ -50,9 +59,7 @@ export function BackToTopButton({
     observer?.observe(scroller);
     // The bar can grow or wrap while the button stays lifted (selecting more
     // items does not re-run this effect), so observe its box too.
-    const bar = button
-      .closest(".space-list-block")
-      ?.querySelector<HTMLElement>(".space-batch-bar");
+    const bar = batchBarFor(button);
     if (bar) {
       observer?.observe(bar);
     }
@@ -78,7 +85,7 @@ export function BackToTopButton({
       ref={buttonRef}
       type="button"
       className={`btn btn-sm back-top${lifted ? " lifted" : ""}`}
-      data-action="youtube-back-top"
+      data-action="back-top"
       aria-label="回到顶部"
       hidden={!visible}
       onClick={scrollToTop}

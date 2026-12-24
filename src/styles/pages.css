@@ -2356,36 +2356,6 @@
   flex: none;
 }
 
-.bili-top-btn {
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--ink-2);
-  display: inline-grid;
-  place-items: center;
-  cursor: pointer;
-  visibility: hidden;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--micro-ms) var(--ease),
-    background-color var(--micro-ms) var(--ease),
-    color var(--micro-ms) var(--ease);
-}
-
-.bili-wb-head.is-stuck .bili-top-btn {
-  visibility: visible;
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.bili-top-btn:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
 .bili-wb-toolbar {
   margin: 10px 0 8px;
   flex: none;
@@ -2505,8 +2475,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bili-wb-head,
-  .bili-top-btn {
+  .bili-wb-head {
     transition: none;
   }
 }

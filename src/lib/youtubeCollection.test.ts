@@ -145,7 +145,15 @@ test("back-to-top appears past the threshold and clears the measured batch bar",
   assert.match(backTop, /button\?\.closest<HTMLElement>\("\.main"\)/);
   assert.match(
     backTop,
-    /button\s*\.closest\("\.space-list-block"\)\s*\?\.querySelector<HTMLElement>\("\.space-batch-bar"\)/,
+    /const VIEW_SCOPE_SELECTOR = "\.space-list-block, \.bilibili-workbench";/,
+  );
+  assert.match(
+    backTop,
+    /const BATCH_BAR_SELECTOR = "\.space-batch-bar, \.bili-batch-bar";/,
+  );
+  assert.match(
+    backTop,
+    /button\s*\.closest\(VIEW_SCOPE_SELECTOR\)\s*\?\.querySelector<HTMLElement>\(BATCH_BAR_SELECTOR\)/,
   );
   assert.match(
     backTop,
