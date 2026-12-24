@@ -226,7 +226,7 @@ export function Sidebar({
             aria-expanded={!collapsed}
             onClick={() => toggle(false)}
           >
-            <PanelLeft size={18} strokeWidth={1.75} aria-hidden="true" />
+            <PanelLeft size={20} strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
 

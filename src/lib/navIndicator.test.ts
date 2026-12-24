@@ -154,6 +154,16 @@ test("sidebar collapse phases the fade, rail swap and 300ms slide", () => {
   const rail = cssBlock(css, ".sidebar-inner.rail");
   assert.match(rail, /width:\s*var\(--sidebar-rail-w\);/);
   assert.match(rail, /padding:\s*0 10px 6px;/);
+  for (const selector of [
+    ".sidebar-inner.rail .new-task > svg",
+    ".sidebar-inner.rail .nav-item > svg",
+  ]) {
+    assert.match(
+      cssBlock(css, selector),
+      /width:\s*20px;\s*height:\s*20px;/,
+      `${selector} draws 20px icons inside the 36px rail controls`,
+    );
+  }
   assert.match(
     cssBlock(css, ".sidebar-inner.rail-in > *"),
     /animation:\s*rail-in 150ms/,
@@ -206,6 +216,11 @@ test("Sidebar swaps to the rail layout at the 150ms fade settle", () => {
   );
   assert.match(sidebar, /return \(\) => window\.clearTimeout\(timer\);/);
   assert.match(sidebar, /const animateRail = useRef\(!collapsed\);/);
+  assert.match(
+    sidebar,
+    /className="rail-expand"[\s\S]*?<PanelLeft size=\{20\}/,
+    "the rail expand toggle draws the same 20px icon as the other rail controls",
+  );
 });
 
 test("sidebar paints its fill from --sidebar-fill, not a hardcoded layer", () => {
