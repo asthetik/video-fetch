@@ -96,16 +96,45 @@ function dayLabel(day: Date, days: number): string {
 }
 
 /**
+ * True for collection enqueues (space / favorites / watch-later / YouTube
+ * lists), whose rows are distinct videos however a batch shrinks. Source
+ * prefixes mark Bilibili collections and platform marks YouTube lists.
+ */
+function isCollectionBatch(
+  job: Pick<DownloadJob, "batch_id" | "platform">,
+): boolean {
+  if (job.platform === "youtube") {
+    return true;
+  }
+  const batchId = job.batch_id ?? "";
+  return (
+    batchId.startsWith("batch-favorites-") ||
+    batchId.startsWith("batch-watchlater-") ||
+    batchId.startsWith("batch-space-")
+  );
+}
+
+/**
  * True when every kid is a page of the same video (multi-P enqueue). Batch ids
  * are also minted for collection enqueues (space / favorites / watch-later /
- * YouTube lists), where every kid is a different video with page_index 1.
+ * YouTube lists), where every kid is a different video with page_index 1;
+ * those stay collections even when one video repeats in the list and even
+ * when only one row of a multi-P batch survives.
  */
 export function historyBatchIsMultiPage(kids: DownloadJob[]): boolean {
-  if (kids.length < 2) {
+  if (kids.length === 0) {
     return false;
   }
   const first = kids[0];
-  return kids.every((job) => job.video_id === first.video_id);
+  if (first.batch_id === null || isCollectionBatch(first)) {
+    return false;
+  }
+  if (!kids.every((job) => job.video_id === first.video_id)) {
+    return false;
+  }
+  // Pages of one video are distinct; repeated rows of one video are a
+  // collection that happens to list it twice.
+  return new Set(kids.map((job) => job.page_index)).size === kids.length;
 }
 
 function collectionBatchLabel(platform: string, batchId: string): string {

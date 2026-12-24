@@ -312,9 +312,11 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     [finished, renderLimit],
   );
   const hiddenCount = finished.length - shownFinished.length;
+  // Pass the raw list (paused rows included): batch classification reads
+  // every row of a batch, while summaries and children filter paused out.
   const groups = useMemo(
-    () => groupHistoryByDate(shownFinished, { allJobs: visibleJobs }),
-    [shownFinished, visibleJobs],
+    () => groupHistoryByDate(shownFinished, { allJobs }),
+    [shownFinished, allJobs],
   );
   const showActive = activeJobs.length > 0 && statusFilter === "all";
   // History never lists paused rows (see historyVisibleJobs), so a cancellable

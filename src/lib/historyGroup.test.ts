@@ -284,6 +284,69 @@ test("collection batches label their source and keep children newest first", () 
   );
 });
 
+test("a multi-P batch keeps its video identity when one page survives", () => {
+  const onlyFirst = [
+    job("p1", stampAt(12, 24, 9), {
+      batch_id: "batch-123",
+      page_index: 1,
+      video_id: "BV1",
+      title: "同一视频",
+    }),
+  ];
+  const onlyLater = [
+    job("p3", stampAt(12, 24, 9), {
+      batch_id: "batch-123",
+      page_index: 3,
+      video_id: "BV1",
+      title: "同一视频",
+    }),
+  ];
+  assert.equal(historyBatchIsMultiPage(onlyFirst), true);
+  assert.equal(historyBatchIsMultiPage(onlyLater), true);
+  assert.equal(historyBatchTitle(onlyLater, "batch-123"), "同一视频");
+  const sections = groupHistoryByDate(onlyLater, { now: NOW });
+  const entity = sections[0].entities[0];
+  assert.equal(entity.kind, "batch");
+  if (entity.kind !== "batch") {
+    return;
+  }
+  assert.equal(entity.multiPage, true);
+  assert.equal(entity.title, "同一视频");
+});
+
+test("a collection listing the same video twice stays a collection", () => {
+  const yt = [
+    job("y1", stampAt(12, 24, 9), {
+      batch_id: "batch-x",
+      video_id: "YT1",
+      title: "重复",
+      platform: "youtube",
+    }),
+    job("y2", stampAt(12, 24, 10), {
+      batch_id: "batch-x",
+      video_id: "YT1",
+      title: "重复",
+      platform: "youtube",
+    }),
+  ];
+  assert.equal(historyBatchIsMultiPage(yt), false);
+  assert.equal(historyBatchTitle(yt, "batch-x"), "批量下载 · 2 项");
+  const fav = [
+    job("f1", stampAt(12, 24, 9), {
+      batch_id: "batch-favorites-1",
+      video_id: "BV1",
+      title: "重复",
+    }),
+    job("f2", stampAt(12, 24, 10), {
+      batch_id: "batch-favorites-1",
+      video_id: "BV1",
+      title: "重复",
+    }),
+  ];
+  assert.equal(historyBatchIsMultiPage(fav), false);
+  assert.equal(historyBatchTitle(fav, "batch-favorites-1"), "收藏夹批量 · 2 项");
+});
+
 test("historyBatchTitle covers each collection source prefix", () => {
   const yt = [
     job("y1", stampAt(12, 24, 9), { batch_id: "batch-x", video_id: "YT1", platform: "youtube" }),

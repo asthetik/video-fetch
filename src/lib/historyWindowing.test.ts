@@ -27,8 +27,8 @@ test("the finished list renders in bounded batches", () => {
   );
   assert.match(
     page,
-    /groupHistoryByDate\(shownFinished, \{ allJobs: visibleJobs \}\)/,
-    "grouping must consume the windowed slice while batch aggregates read the full visible list",
+    /groupHistoryByDate\(shownFinished, \{ allJobs \}\)/,
+    "grouping must consume the windowed slice while batch aggregates and classification read the raw list (paused rows included)",
   );
   assert.match(
     page,
