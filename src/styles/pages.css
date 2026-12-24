@@ -1757,8 +1757,9 @@
 .log-view {
   margin: 0;
   padding: 6px 16px;
-  /* Room for the floating jump button over the tail lines. */
-  padding-bottom: 2.75rem;
+  /* Room for the floating jump button over the tail lines, including its
+     lift above the update prompt card. */
+  padding-bottom: calc(2.75rem + var(--update-prompt-offset, 0px));
   overflow: auto;
   flex: 1;
   min-height: 0;
@@ -1768,7 +1769,7 @@
 .logs-jump-bottom {
   position: absolute;
   right: 0.75rem;
-  bottom: 0.75rem;
+  bottom: calc(0.75rem + var(--update-prompt-offset, 0px));
   box-shadow: var(--elev-panel);
 }
 
@@ -2062,14 +2063,16 @@
   padding: 0;
 }
 
-/* Height matches .space-batch-bar so the last rows clear the sticky bar. */
+/* Height matches .space-batch-bar so the last rows clear the sticky bar.
+   Both grow by `--update-prompt-offset` while the ready prompt card occupies
+   the bottom-right corner. */
 .space-batch-spacer {
-  height: 57px;
+  height: calc(57px + var(--update-prompt-offset, 0px));
 }
 
 .space-batch-bar {
   position: sticky;
-  bottom: 0;
+  bottom: var(--update-prompt-offset, 0px);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2543,14 +2546,15 @@
 
 /* Height matches .bili-batch-bar so the last rows clear the sticky bar. */
 .bili-batch-spacer {
-  height: 57px;
+  height: calc(57px + var(--update-prompt-offset, 0px));
 }
 
 .bili-batch-bar {
   /* Sticks to the viewport bottom while the list scrolls: the primary
-     action stays reachable from anywhere in a 300-item collection. */
+     action stays reachable from anywhere in a 300-item collection; lifts
+     above the update prompt card while it occupies the same corner. */
   position: sticky;
-  bottom: 0;
+  bottom: var(--update-prompt-offset, 0px);
   z-index: 2;
   flex: none;
   margin-top: 10px;

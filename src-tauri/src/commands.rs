@@ -179,6 +179,47 @@ fn claim_sweep_bound(
     is_resolve_current(active.load(Ordering::SeqCst), request_id).then_some(before)
 }
 
+fn cancelled_request(message: &str) -> AppError {
+    AppError::with_kind(crate::error::ErrorKind::Cancelled, message)
+}
+
+/// Claim `request_id` (or allocate one) on the platform's active bucket and
+/// sweep that platform's stale metadata children, bounded by a snapshot taken
+/// before any newer request can register its child. A claim preempted since
+/// its CAS neither sweeps nor runs. Shared by resolve, YouTube list and
+/// Bilibili space list so a newer request of any of these supersedes the
+/// older one within its platform.
+async fn claim_request_and_sweep(
+    children: &crate::ytdlp::DownloadChildren,
+    active: &AtomicU64,
+    seq: &AtomicU64,
+    platform: &str,
+    request_id: Option<u64>,
+    message: &str,
+) -> AppResult<u64> {
+    let request_id = match request_id {
+        Some(id) => {
+            if !claim_resolve_id(active, seq, id) {
+                return Err(cancelled_request(message));
+            }
+            id
+        }
+        None => {
+            let id = allocate_resolve_id(seq);
+            if !claim_resolve_id(active, seq, id) {
+                return Err(cancelled_request(message));
+            }
+            id
+        }
+    };
+    let Some(sweep_before) = claim_sweep_bound(active, request_id, crate::ytdlp::meta_seq_snapshot)
+    else {
+        return Err(cancelled_request(message));
+    };
+    crate::ytdlp::kill_stale_resolves(children, Some(platform), Some(sweep_before)).await;
+    Ok(request_id)
+}
+
 /// Event contract for `resolve_url`: once formats are known, the request must
 /// not return without a terminal `complete` or `formats_failed` emission for
 /// its request_id. The cache-write failure path used to `?` out raw — Err with
@@ -728,29 +769,7 @@ async fn run_resolve(task: ResolveTask<'_>) -> AppResult<VideoMeta> {
     // authed).
     // Claim before the cache lookup too: a superseded/forged supplied id must
     // be cancelled even when a fresh cache entry could have answered it.
-    let request_id = match request_id {
-        Some(id) => {
-            if !claim_resolve_id(active, seq, id) {
-                return Err(AppError::with_kind(
-                    crate::error::ErrorKind::Cancelled,
-                    "解析已取消（有更新的请求）",
-                ));
-            }
-            id
-        }
-        None => {
-            let id = allocate_resolve_id(seq);
-            if !claim_resolve_id(active, seq, id) {
-                return Err(AppError::with_kind(
-                    crate::error::ErrorKind::Cancelled,
-                    "解析已取消（有更新的请求）",
-                ));
-            }
-            id
-        }
-    };
-
-    // A new resolve supersedes the in-flight one: claim already marked it
+    // A new request supersedes the in-flight one: claim already marked it
     // stale, so kill its full yt-dlp parse (and platform list fallbacks)
     // before any cache lookup — a cache hit returns early and must not leave
     // an orphaned parse running to completion for a result that can no
@@ -759,19 +778,15 @@ async fn run_resolve(task: ResolveTask<'_>) -> AppResult<VideoMeta> {
     // a newer request's children must survive an older claim resuming late.
     // (The fast view/playurl path is HTTP-only and cheap; the is_current
     // guards already discard its stale results.)
-    let Some(sweep_before) = claim_sweep_bound(active, request_id, crate::ytdlp::meta_seq_snapshot)
-    else {
-        return Err(AppError::with_kind(
-            crate::error::ErrorKind::Cancelled,
-            "解析已取消（有更新的请求）",
-        ));
-    };
-    crate::ytdlp::kill_stale_resolves(
+    let request_id = claim_request_and_sweep(
         downloads.child_registry(),
-        Some(kind.as_str()),
-        Some(sweep_before),
+        active,
+        seq,
+        kind.as_str(),
+        request_id,
+        "解析已取消（有更新的请求）",
     )
-    .await;
+    .await?;
 
     let scope = platform.cache_scope(cookies_path.is_some());
 
@@ -896,6 +911,7 @@ pub async fn space_list_videos(
     pn: u32,
     keyword: Option<String>,
     order: Option<String>,
+    request_id: Option<u64>,
 ) -> AppResult<models::SpacePage> {
     let pn = pn.max(1);
     let order = order
@@ -903,6 +919,18 @@ pub async fn space_list_videos(
         .and_then(crate::space::SpaceOrder::parse)
         .unwrap_or(crate::space::SpaceOrder::Pubdate);
     let keyword = keyword.unwrap_or_default();
+
+    let active = &state.active_resolve_id;
+    let request_id = claim_request_and_sweep(
+        state.downloads.child_registry(),
+        active,
+        &state.resolve_seq,
+        "bilibili",
+        request_id,
+        "请求已取消（有更新的请求）",
+    )
+    .await?;
+    let is_current = || is_resolve_current(active.load(Ordering::SeqCst), request_id);
 
     let stored_cookies = state.auth.usable_cookies()?;
     let cookie_header = stored_cookies
@@ -941,6 +969,11 @@ pub async fn space_list_videos(
                 primary_err
             );
             state.platform.wbi().invalidate();
+            // A newer request (resolve or another list page) owns the flow
+            // now: do not materialize or spawn the 30s fallback for it.
+            if !is_current() {
+                return Err(cancelled_request("请求已取消（有更新的请求）"));
+            }
             if !crate::space::fallback_allowed(&keyword, order) {
                 return Err(crate::space::degraded_reject_error(&keyword));
             }
@@ -959,6 +992,7 @@ pub async fn space_list_videos(
                 start,
                 end,
                 cookies_path.as_deref(),
+                &is_current,
             )
             .await
         }
@@ -973,14 +1007,16 @@ pub async fn youtube_list_videos(
     state: State<'_, AppState>,
     url: String,
     page: u32,
+    request_id: Option<u64>,
 ) -> AppResult<models::YoutubeListPage> {
-    youtube_list_videos_impl(&state, &url, page).await
+    youtube_list_videos_impl(&state, &url, page, request_id).await
 }
 
 async fn youtube_list_videos_impl(
     state: &AppState,
     url: &str,
     page: u32,
+    request_id: Option<u64>,
 ) -> AppResult<models::YoutubeListPage> {
     let collection = platform::canonicalize_collection_url(url)
         .map_err(|e| AppError::Message(e.message().into()))?;
@@ -991,12 +1027,24 @@ async fn youtube_list_videos_impl(
     }
     let canonical = collection.canonical_url();
     let (start, end) = crate::youtube_list::page_window(page)?;
+    let active = &state.active_youtube_resolve_id;
+    let request_id = claim_request_and_sweep(
+        state.downloads.child_registry(),
+        active,
+        &state.resolve_seq,
+        "youtube",
+        request_id,
+        "列表请求已取消（有更新的请求）",
+    )
+    .await?;
+    let is_current = || is_resolve_current(active.load(Ordering::SeqCst), request_id);
     crate::youtube_list::fetch_collection_via_ytdlp(
         state.downloads.child_registry(),
         &state.ytdlp,
         &canonical,
         start,
         end,
+        &is_current,
     )
     .await
 }
@@ -1009,14 +1057,16 @@ pub async fn youtube_list_playlists(
     state: State<'_, AppState>,
     url: String,
     page: u32,
+    request_id: Option<u64>,
 ) -> AppResult<models::YoutubePlaylistPage> {
-    youtube_list_playlists_impl(&state, &url, page).await
+    youtube_list_playlists_impl(&state, &url, page, request_id).await
 }
 
 async fn youtube_list_playlists_impl(
     state: &AppState,
     url: &str,
     page: u32,
+    request_id: Option<u64>,
 ) -> AppResult<models::YoutubePlaylistPage> {
     let collection = platform::canonicalize_collection_url(url)
         .map_err(|e| AppError::Message(e.message().into()))?;
@@ -1029,12 +1079,24 @@ async fn youtube_list_playlists_impl(
     }
     let canonical = collection.canonical_url();
     let (start, end) = crate::youtube_list::page_window(page)?;
+    let active = &state.active_youtube_resolve_id;
+    let request_id = claim_request_and_sweep(
+        state.downloads.child_registry(),
+        active,
+        &state.resolve_seq,
+        "youtube",
+        request_id,
+        "列表请求已取消（有更新的请求）",
+    )
+    .await?;
+    let is_current = || is_resolve_current(active.load(Ordering::SeqCst), request_id);
     crate::youtube_list::fetch_playlists_via_ytdlp(
         state.downloads.child_registry(),
         &state.ytdlp,
         &canonical,
         start,
         end,
+        &is_current,
     )
     .await
 }
@@ -3547,8 +3609,8 @@ mod tests {
         }
         assert_async3(bilibili_enqueue_batch);
         assert_async3(youtube_enqueue_batch);
-        assert_async3(youtube_list_videos);
-        assert_async3(youtube_list_playlists);
+        assert_async4(youtube_list_videos);
+        assert_async4(youtube_list_playlists);
         assert_async2(bilibili_favorites_folders);
         assert_async6(bilibili_favorite_videos);
         assert_async4(bilibili_watchlater);
@@ -3993,6 +4055,73 @@ mod tests {
         assert!(
             preempted.is_none(),
             "a claim preempted during the snapshot must not sweep"
+        );
+    }
+
+    /// RR-2: a request whose id is older than the bucket's active id must
+    /// not claim, sweep, or cancel the newer request's registered child,
+    /// regardless of task scheduling order.
+    #[tokio::test]
+    async fn stale_list_claim_cannot_sweep_a_newer_requests_child() {
+        let children: crate::ytdlp::DownloadChildren =
+            std::sync::Arc::new(crate::ytdlp::ChildRegistry::new());
+        let active = AtomicU64::new(0);
+        let seq = AtomicU64::new(0);
+        let old_id = allocate_resolve_id(&seq);
+        let new_id = allocate_resolve_id(&seq);
+        assert!(old_id < new_id);
+        // The newer request is polled first and owns the bucket.
+        assert_eq!(
+            claim_request_and_sweep(
+                &children,
+                &active,
+                &seq,
+                "youtube",
+                Some(new_id),
+                "列表请求已取消（有更新的请求）"
+            )
+            .await
+            .unwrap(),
+            new_id
+        );
+        let child = tokio::process::Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        crate::ytdlp::register_child(&children, "meta:list:youtube:999", 0, child).unwrap();
+
+        let err = claim_request_and_sweep(
+            &children,
+            &active,
+            &seq,
+            "youtube",
+            Some(old_id),
+            "列表请求已取消（有更新的请求）",
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AppError::Ipc {
+                    kind: crate::error::ErrorKind::Cancelled,
+                    ..
+                }
+            ),
+            "a stale list claim must be cancelled, got: {err:?}"
+        );
+        assert_eq!(
+            active.load(Ordering::SeqCst),
+            new_id,
+            "a late older claim must not lower the bucket"
+        );
+        assert!(
+            children
+                .lock()
+                .unwrap()
+                .contains_key("meta:list:youtube:999"),
+            "a stale claim must not sweep the newer request's child"
         );
     }
 
@@ -5178,6 +5307,7 @@ mod space_batch_tests {
             &state,
             "https://www.youtube.com/playlist?list=PL123&si=abc",
             2,
+            None,
         )
         .await
         .unwrap();
@@ -5201,25 +5331,148 @@ mod space_batch_tests {
             "YouTube list fetch must not materialize Bilibili cookies"
         );
 
-        let err =
-            youtube_list_videos_impl(&state, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", 1)
-                .await
-                .unwrap_err()
-                .to_string();
+        let err = youtube_list_videos_impl(
+            &state,
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            1,
+            None,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("播放列表"), "got: {err}");
-        let err =
-            youtube_list_videos_impl(&state, "https://www.youtube.com/playlist?list=PL123", 0)
-                .await
-                .unwrap_err()
-                .to_string();
+        let err = youtube_list_videos_impl(
+            &state,
+            "https://www.youtube.com/playlist?list=PL123",
+            0,
+            None,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("页码"), "got: {err}");
-        let err = youtube_list_videos_impl(&state, "https://www.youtube.com/@someone/playlists", 1)
-            .await
-            .unwrap_err()
-            .to_string();
+        let err = youtube_list_videos_impl(
+            &state,
+            "https://www.youtube.com/@someone/playlists",
+            1,
+            None,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(
             err.contains("播放列表"),
             "the playlists tab is a playlist listing, not a video list: {err}"
+        );
+    }
+
+    /// RR-1 / RR-2: a newer list request supersedes the in-flight YouTube
+    /// list child (even one waiting on the runtime gate or sleeping in
+    /// yt-dlp), and an older request id arriving late is cancelled without
+    /// touching it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn newer_list_request_supersedes_the_in_flight_list_child() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+
+        let (root, mut state) =
+            super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let script = root.path().join("fake-yt-dlp");
+        let deno = root.path().join("deno");
+        std::fs::write(&deno, b"x").unwrap();
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n\
+             d=$(dirname \"$0\")\n\
+             n=0\n\
+             while [ -e \"$d/spawn-$n.done\" ]; do n=$((n+1)); done\n\
+             : > \"$d/spawn-$n.done\"\n\
+             if [ \"$n\" = \"0\" ]; then sleep 30; fi\n\
+             printf '%s' '{\"title\":\"demo\",\"uploader\":\"up\",\"entries\":[]}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        state.ytdlp.yt_dlp_path = script;
+        state.ytdlp.deno_path = Some(deno);
+        let state = Arc::new(state);
+        let old_id = allocate_resolve_id(&state.resolve_seq);
+        let new_id = allocate_resolve_id(&state.resolve_seq);
+
+        let first_state = Arc::clone(&state);
+        let first = tokio::spawn(async move {
+            youtube_list_videos_impl(
+                &first_state,
+                "https://www.youtube.com/playlist?list=PL123",
+                1,
+                Some(old_id),
+            )
+            .await
+        });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let first_started = root.path().join("spawn-0.done");
+        while !first_started.exists()
+            || !state
+                .downloads
+                .child_registry()
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|key| key.starts_with("meta:list:youtube:"))
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the first list fetch never registered its yt-dlp child"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        let second = youtube_list_videos_impl(
+            &state,
+            "https://www.youtube.com/playlist?list=PL456",
+            1,
+            Some(new_id),
+        )
+        .await
+        .unwrap();
+        assert!(second.items.is_empty());
+
+        let first_err = tokio::time::timeout(std::time::Duration::from_secs(5), first)
+            .await
+            .expect("the superseded list child must be killed promptly, not sleep 30s")
+            .expect("join the first list fetch")
+            .unwrap_err();
+        let first_text = first_err.to_string();
+        assert!(
+            first_text.contains("回收") || first_text.contains("取消"),
+            "the superseded request must end cancelled/reaped: {first_text}"
+        );
+        assert!(
+            state.downloads.child_registry().lock().unwrap().is_empty(),
+            "no list child may remain registered"
+        );
+
+        let late = youtube_list_videos_impl(
+            &state,
+            "https://www.youtube.com/playlist?list=PL789",
+            1,
+            Some(old_id),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(
+                late,
+                AppError::Ipc {
+                    kind: crate::error::ErrorKind::Cancelled,
+                    ..
+                }
+            ),
+            "an older request id arriving after the newer claim must be cancelled: {late:?}"
+        );
+        assert!(
+            state.downloads.child_registry().lock().unwrap().is_empty(),
+            "the stale request must not spawn or replace a child"
         );
     }
 
@@ -5250,6 +5503,7 @@ mod space_batch_tests {
             &state,
             "https://www.youtube.com/@someone/playlists?si=abc",
             1,
+            None,
         )
         .await
         .unwrap();
@@ -5274,17 +5528,21 @@ mod space_batch_tests {
             "https://www.youtube.com/playlist?list=PL123",
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
         ] {
-            let err = youtube_list_playlists_impl(&state, url, 1)
+            let err = youtube_list_playlists_impl(&state, url, 1, None)
                 .await
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("不支持"), "got: {err} for {url}");
         }
-        let err =
-            youtube_list_playlists_impl(&state, "https://www.youtube.com/@someone/playlists", 0)
-                .await
-                .unwrap_err()
-                .to_string();
+        let err = youtube_list_playlists_impl(
+            &state,
+            "https://www.youtube.com/@someone/playlists",
+            0,
+            None,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("页码"), "got: {err}");
     }
 
@@ -7183,5 +7441,23 @@ mod bilibili_favorites_command_tests {
                 "{signature} must stay on the in-memory cookie header path"
             );
         }
+    }
+
+    #[test]
+    fn resolve_url_binds_the_cookie_jar_and_header_to_one_locked_read() {
+        let src = include_str!("commands.rs").replace("\r\n", "\n");
+        let body = src
+            .split("\npub async fn resolve_url(")
+            .nth(1)
+            .expect("resolve_url present")
+            .split("\n}\n")
+            .next()
+            .expect("resolve_url body");
+        assert!(
+            body.contains("state.auth.materialize_cookies_with_header()?"),
+            "resolve must take jar and header from the single locked session read"
+        );
+        assert!(!body.contains("usable_cookies"));
+        assert!(!body.contains("materialize_cookies_file_from"));
     }
 }

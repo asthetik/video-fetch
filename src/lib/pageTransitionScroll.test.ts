@@ -30,7 +30,7 @@ test("page switches fade only and remember each page's scroll offset", () => {
   );
   assert.match(
     pageTransition,
-    /useLayoutEffect\(\(\) => \{\s*const main = shellRef\.current\?\.closest<HTMLElement>\("\.main"\);\s*if \(!main\) \{\s*return;\s*\}\s*const target = savedScrollRef\.current\.get\(displayed\) \?\? 0;\s*pendingScrollRef\.current = null;\s*main\.scrollTop = target;\s*if \(target > 0 && main\.scrollHeight - main\.clientHeight < target\) \{\s*pendingScrollRef\.current = \{ page: displayed, top: target \};\s*\}\s*\}, \[displayed\]\);/,
+    /useLayoutEffect\(\(\) => \{[\s\S]{0,320}?const target = savedScrollRef\.current\.get\(displayed\) \?\? 0;[\s\S]{0,240}?main\.scrollTop = target;[\s\S]{0,420}?if \(\s*target > 0 &&\s*!sourceDisplayed &&\s*main\.scrollHeight - main\.clientHeight < target,?\s*\) \{\s*pendingScrollRef\.current = \{ page: displayed, top: target \};\s*\}\s*\}, \[displayed, sourceDisplayed\]\);/,
     "the incoming page must restore its own scroll offset before paint",
   );
   assert.match(
@@ -60,8 +60,13 @@ test("a scroll restore clamped by a short first frame waits for the page's conte
   );
   assert.match(
     pageTransition,
-    /if \(target > 0 && main\.scrollHeight - main\.clientHeight < target\) \{\s*pendingScrollRef\.current = \{ page: displayed, top: target \};\s*\}/,
-    "only a target beyond the first frame's scroll range stays pending",
+    /if \(\s*target > 0 &&\s*!sourceDisplayed &&\s*main\.scrollHeight - main\.clientHeight < target,?\s*\) \{\s*pendingScrollRef\.current = \{ page: displayed, top: target \};\s*\}/,
+    "only a target beyond a ready-signalling page's first frame stays pending",
+  );
+  assert.match(
+    pageTransition,
+    /!sourceDisplayed &&\s*main\.scrollHeight - main\.clientHeight < target/,
+    "source pages that never report readiness must not arm a pending restore",
   );
   assert.match(
     pageTransition,

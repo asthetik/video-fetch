@@ -99,13 +99,17 @@ export function YoutubeVideoPanel({
         setLoading(true);
       }
       try {
-        const result = await api.youtubeListVideos(url, page);
+        const backendRequestId = await api.nextResolveId();
+        if (requestIdRef.current !== requestId) return;
+        const result = await api.youtubeListVideos(url, page, backendRequestId);
         if (requestIdRef.current !== requestId) return;
         pageRef.current = page;
         setError(null);
         setTitle(result.title);
-        setUploader(result.uploader);
+        // An appended page may omit the channel header; keep the name the
+        // first page resolved so the header and batch uploader stay usable.
         if (result.uploader) {
+          setUploader(result.uploader);
           onUploaderRef.current?.(result.uploader);
         }
         setTotal(result.total);

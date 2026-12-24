@@ -345,6 +345,12 @@ test("update progress stays above a bounded, keyboard-scrollable notes region", 
     -1,
     "the progress bar must not sit below the notes block",
   );
+  const notesScroll = cssBlock(".update-notes-scroll");
+  assert.equal(lastValue(notesScroll, "max-height"), "152px");
+  assert.equal(lastValue(notesScroll, "overflow-y"), "auto");
+  assert.equal(lastValue(notesScroll, "overscroll-behavior"), "contain");
+  const notesScrollFocus = cssBlock(".update-notes-scroll:focus-visible");
+  assert.match(lastValue(notesScrollFocus, "outline") ?? "", /var\(--blue\)/);
 });
 
 test("update card CSS uses the settings card materials and tokens", () => {

@@ -1278,8 +1278,15 @@ pub async fn resolve_meta(
     arg_url(&mut cmd, &url);
 
     let purpose = format!("resolve:{}", platform.as_str());
-    let output =
-        run_registered_output(children, &purpose, cmd, METADATA_TIMEOUT, WAIT_EXIT_GRACE).await?;
+    let output = run_registered_output_checked(
+        children,
+        &purpose,
+        cmd,
+        METADATA_TIMEOUT,
+        WAIT_EXIT_GRACE,
+        Some(is_current),
+    )
+    .await?;
 
     if !output.status.success() {
         if platform == Platform::YouTube {
@@ -1307,6 +1314,12 @@ pub async fn resolve_meta(
         }
         enrich_multi_page_formats_by_sampling(children, cfg, cookies_path, &mut meta, platform)
             .await?;
+        if !is_current() {
+            return Err(AppError::with_kind(
+                crate::error::ErrorKind::Cancelled,
+                "解析已取消（有更新的请求）",
+            ));
+        }
     }
     Ok(meta)
 }
@@ -1639,9 +1652,25 @@ pub(crate) fn meta_seq_snapshot() -> u64 {
 pub(crate) async fn run_registered_output(
     children: &DownloadChildren,
     purpose: &str,
+    cmd: Command,
+    timeout: std::time::Duration,
+    wait_grace: std::time::Duration,
+) -> AppResult<std::process::Output> {
+    run_registered_output_checked(children, purpose, cmd, timeout, wait_grace, None).await
+}
+
+/// [`run_registered_output`] with an optional current-request predicate,
+/// checked once after the child is registered. A request superseded between
+/// its pre-spawn check and registration is covered by no claim-time sweep (its
+/// sequence is newer than the sweep bound), so it retires its own child here
+/// and returns Cancelled instead of running to completion.
+pub(crate) async fn run_registered_output_checked(
+    children: &DownloadChildren,
+    purpose: &str,
     mut cmd: Command,
     timeout: std::time::Duration,
     wait_grace: std::time::Duration,
+    is_current: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> AppResult<std::process::Output> {
     use tokio::io::AsyncReadExt as _;
 
@@ -1668,6 +1697,15 @@ pub(crate) async fn run_registered_output(
     // Token 0: only the timeout path and the exit sweep remove this entry,
     // both by key, so no other run can ever claim it.
     register_child(children, &key, 0, child)?;
+    if is_current.is_some_and(|is_current| !is_current()) {
+        if let Ok(mut retired) = take_child(children, &key, 0) {
+            let _ = kill_child_process_tree(&mut retired);
+        }
+        return Err(AppError::with_kind(
+            crate::error::ErrorKind::Cancelled,
+            "请求已取消（有更新的请求）",
+        ));
+    }
 
     let mut out_buf = Vec::new();
     let mut err_buf = Vec::new();
@@ -2545,10 +2583,6 @@ pub struct RegisteredChild {
 pub struct ChildRegistry {
     map: Mutex<HashMap<String, RegisteredChild>>,
     sealed: std::sync::atomic::AtomicBool,
-    /// Generation of the latest list fetch sharing this registry. A newer
-    /// list request supersedes any in-flight one instead of stacking 180s
-    /// extractions; keeping it per registry isolates independent states.
-    list_fetch_generation: std::sync::atomic::AtomicU64,
 }
 
 impl ChildRegistry {
@@ -2556,21 +2590,7 @@ impl ChildRegistry {
         Self {
             map: Mutex::new(HashMap::new()),
             sealed: std::sync::atomic::AtomicBool::new(false),
-            list_fetch_generation: std::sync::atomic::AtomicU64::new(0),
         }
-    }
-
-    /// Reserve the next list-fetch generation for this registry.
-    pub(crate) fn begin_list_fetch(&self) -> u64 {
-        self.list_fetch_generation
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            + 1
-    }
-
-    /// Latest list-fetch generation reserved in this registry.
-    pub(crate) fn latest_list_fetch(&self) -> u64 {
-        self.list_fetch_generation
-            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Same shape as `Mutex::lock`, so every call site reads unchanged.
@@ -2698,19 +2718,6 @@ pub(crate) async fn kill_stale_resolves(
         Some(name) => platform_meta_prefixes(name),
         None => vec!["meta:".to_string()],
     };
-    kill_meta_children(&prefixes, children, before_seq).await
-}
-
-/// Kill in-flight `meta:list:<platform>:*` extractions: a newer page/tab
-/// fetch owns the listing and the previous run must not keep waiting out its
-/// 180s timeout beside it. `before_seq` keeps the sweep from reaping a child
-/// a still newer fetch registered after the snapshot.
-pub(crate) async fn kill_stale_list_fetches(
-    children: &DownloadChildren,
-    platform: &str,
-    before_seq: Option<u64>,
-) -> usize {
-    let prefixes = [format!("meta:list:{platform}:")];
     kill_meta_children(&prefixes, children, before_seq).await
 }
 
@@ -3947,7 +3954,9 @@ mod tests {
             deno_path: None,
         };
         let checks = std::sync::atomic::AtomicUsize::new(0);
-        let is_current = || checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        // Calls 1-2 are the pre-spawn check and the post-registration guard;
+        // the third lands after the `-J` result and supersedes the fan-out.
+        let is_current = || checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2;
         let err = resolve_meta(
             &children,
             &cfg,
@@ -4662,6 +4671,82 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         assert!(children.lock().unwrap().is_empty());
     }
 
+    /// RR-1: a metadata child registered after its request was superseded
+    /// is retired immediately instead of running to completion.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn checked_output_retires_a_child_superseded_at_registration() {
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let mut cmd = tokio::process::Command::new("sleep");
+        cmd.arg("30");
+        let started = std::time::Instant::now();
+        let superseded = || false;
+        let err = run_registered_output_checked(
+            &children,
+            "test",
+            cmd,
+            std::time::Duration::from_secs(30),
+            WAIT_EXIT_GRACE,
+            Some(&superseded),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AppError::Ipc {
+                    kind: crate::error::ErrorKind::Cancelled,
+                    ..
+                }
+            ),
+            "a stale registration must be cancelled, got: {err:?}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "the retired child must not wait out the 30s timeout"
+        );
+        assert!(
+            children.lock().unwrap().is_empty(),
+            "the retired child must leave the registry"
+        );
+    }
+
+    #[test]
+    fn resolve_meta_checks_the_claim_after_the_runtime_gate_and_guards_the_child() {
+        let src = include_str!("ytdlp.rs").replace("\r\n", "\n");
+        let body = src
+            .split("pub async fn resolve_meta(")
+            .nth(1)
+            .expect("resolve_meta present")
+            .split("\n}\n")
+            .next()
+            .expect("resolve_meta body");
+        let runtime_pos = body
+            .find("ensure_js_runtime_ready(cfg).await?")
+            .expect("the YouTube runtime gate must be awaited");
+        let claim_pos = body
+            .find("if !is_current()")
+            .expect("the post-gate claim check must run");
+        let spawn_pos = body
+            .find("run_registered_output_checked(")
+            .expect("the yt-dlp spawn must exist");
+        assert!(
+            runtime_pos < claim_pos && claim_pos < spawn_pos,
+            "the claim must be re-checked after the awaited runtime gate and before spawning"
+        );
+        assert!(
+            body.contains("Some(is_current)"),
+            "the spawned child must carry the claim guard for the post-registration check"
+        );
+        let enrich_pos = body
+            .find("enrich_multi_page_formats_by_sampling(")
+            .expect("the multi-P enrich call must exist");
+        assert!(
+            body[enrich_pos..].contains("if !is_current()"),
+            "a superseded probe fan-out must not return Ok"
+        );
+    }
+
     /// B18: a group kill that lands reports the whole tree confirmed.
     /// B12: a superseding resolve kills every in-flight `meta:*` resolve
     /// registration (resolve and probe alike) — as a full TREE (the
@@ -4851,11 +4936,12 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         );
     }
 
-    /// R1-5: superseding a list fetch reaps only older `meta:list:<platform>:*`
-    /// children; a newer list fetch's child and other purposes stay put.
+    /// R1-5: a YouTube claim sweep reaps older list extractions together
+    /// with resolve/probe children, bounded by the snapshot sequence; a
+    /// newer list child and other platforms stay put.
     #[cfg(unix)]
     #[tokio::test]
-    async fn kill_stale_list_fetches_reaps_only_older_list_children() {
+    async fn kill_stale_resolves_reaps_older_youtube_list_children() {
         let children: DownloadChildren = Arc::new(ChildRegistry::new());
         let spawn = || {
             tokio::process::Command::new("sleep")
@@ -4868,18 +4954,21 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             "meta:list:youtube:4",
             "meta:list:youtube:9",
             "meta:resolve:youtube:4",
-            "meta:list:other:4",
+            "meta:list:bilibili:4",
         ] {
             register_child(&children, key, 0, spawn()).expect("registration");
         }
 
-        let killed = kill_stale_list_fetches(&children, "youtube", Some(8)).await;
-        assert_eq!(killed, 1, "only the older YouTube list child is reaped");
+        let killed = kill_stale_resolves(&children, Some("youtube"), Some(8)).await;
+        assert_eq!(
+            killed, 2,
+            "older YouTube list and resolve children are reaped"
+        );
         let remaining: Vec<String> = children.lock().unwrap().keys().cloned().collect();
         assert!(remaining.contains(&"meta:list:youtube:9".to_string()));
-        assert!(remaining.contains(&"meta:resolve:youtube:4".to_string()));
-        assert!(remaining.contains(&"meta:list:other:4".to_string()));
+        assert!(remaining.contains(&"meta:list:bilibili:4".to_string()));
         assert!(!remaining.contains(&"meta:list:youtube:4".to_string()));
+        assert!(!remaining.contains(&"meta:resolve:youtube:4".to_string()));
     }
 
     /// B18: a group kill that lands reports the whole tree confirmed.

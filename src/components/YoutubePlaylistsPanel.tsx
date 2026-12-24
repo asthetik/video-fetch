@@ -59,9 +59,12 @@ export function YoutubePlaylistsPanel({
         setLoading(true);
       }
       try {
+        const backendRequestId = await api.nextResolveId();
+        if (requestIdRef.current !== requestId) return;
         const result = await api.youtubeListPlaylists(
           channelTabUrl(channel, "playlists"),
           page,
+          backendRequestId,
         );
         if (requestIdRef.current !== requestId) return;
         pageRef.current = page;

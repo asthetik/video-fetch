@@ -216,6 +216,7 @@ pub async fn fetch_via_ytdlp(
     start: u64,
     end: u64,
     cookies_path: Option<&std::path::Path>,
+    is_current: &(dyn Fn() -> bool + Send + Sync),
 ) -> AppResult<SpacePage> {
     let mut cmd = crate::ytdlp::base_command(ytdlp_path, cookies_path);
     cmd.arg("--flat-playlist")
@@ -223,12 +224,13 @@ pub async fn fetch_via_ytdlp(
         .arg("--playlist-items")
         .arg(format!("{start}:{end}"));
     crate::ytdlp::arg_url(&mut cmd, &format!("https://space.bilibili.com/{mid}/video"));
-    let out = crate::ytdlp::run_registered_output(
+    let out = crate::ytdlp::run_registered_output_checked(
         children,
         "space",
         cmd,
         crate::ytdlp::SAMPLE_TIMEOUT,
         crate::ytdlp::WAIT_EXIT_GRACE,
+        Some(is_current),
     )
     .await?;
     if !out.status.success() {

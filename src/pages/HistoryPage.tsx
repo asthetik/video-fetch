@@ -165,6 +165,10 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
   const invalidateInFlightLoad = useCallback(() => {
     loadSeqRef.current += 1;
     invalidateJobListLoader();
+    // The discarded load's finally will not clear the spinner (its seq is
+    // stale), so settle loading here: a retry interrupted by a row action
+    // must not leave the page on「加载中…」 forever.
+    setLoading(false);
   }, []);
 
   // The first history frame is only the loading line; the container's scroll

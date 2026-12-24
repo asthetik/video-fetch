@@ -346,17 +346,12 @@ impl<S: AuthStore> AuthManager<S> {
     }
 
     /// Materialize the jar and derive the Bilibili request Cookie header from
-    /// the same authoritative session state under one state lock, so a
-    /// concurrent logout or login cannot pair a stale header with the jar the
-    /// request will read.
+    /// the same store read under one state lock, so a concurrent logout or
+    /// login cannot pair a stale header with the jar the request will read.
     pub fn materialize_cookies_with_header(&self) -> AppResult<(Option<PathBuf>, Option<String>)> {
         let _guard = self.lock_state();
-        let jar = self.materialize_cookies_locked()?;
-        if jar.is_none() {
-            return Ok((None, None));
-        }
-        let header = self
-            .load_cookies()?
+        let (jar, cookies) = self.materialize_cookies_state_locked()?;
+        let header = cookies
             .as_deref()
             .map(cookies::cookie_header_for_bilibili)
             .filter(|header| !header.is_empty());
@@ -364,24 +359,36 @@ impl<S: AuthStore> AuthManager<S> {
     }
 
     fn materialize_cookies_locked(&self) -> AppResult<Option<PathBuf>> {
+        Ok(self.materialize_cookies_state_locked()?.0)
+    }
+
+    /// Read the store once under `state_lock`, publish the jar when the
+    /// session is logged in, and return the same cookies the jar was written
+    /// from so jar and request header cannot straddle revisions.
+    fn materialize_cookies_state_locked(
+        &self,
+    ) -> AppResult<(Option<PathBuf>, Option<Vec<Cookie>>)> {
         let cookies = self.load_cookies()?;
-        match cookies.as_deref() {
+        match cookies {
             Some(cookies)
-                if evaluate_auth_status(Some(cookies)) == AuthStatus::LoggedIn
-                    && !self.marker_matches(cookies) =>
+                if evaluate_auth_status(Some(&cookies)) == AuthStatus::LoggedIn
+                    && !self.marker_matches(&cookies) =>
             {
                 fs::create_dir_all(&self.cache_dir)?;
                 let path = self.cookies_file_path();
-                cookies::write_netscape_file(&path, cookies)?;
+                cookies::write_netscape_file(&path, &cookies)?;
                 // A fixup for a jar left by an earlier version: a fresh file
                 // already arrives at 0600 from its creation mode, but create
                 // on an existing path keeps whatever mode was there.
                 if let Err(e) = restrict_private_file_perms(&path) {
                     warn_unrestricted(&path, &e);
                 }
-                Ok(Some(path))
+                Ok((Some(path), Some(cookies)))
             }
-            _ => self.remove_materialized_cookies_locked(),
+            _ => {
+                self.remove_materialized_cookies_locked()?;
+                Ok((None, None))
+            }
         }
     }
 
@@ -664,19 +671,62 @@ mod tests {
         assert!(!path.exists());
     }
 
-    /// The jar and the request Cookie header come from one locked read of the
-    /// authoritative store: logout deletes the jar and returns no header, and
-    /// a later login's cookies (not any earlier snapshot) own both.
+    /// The jar and the request Cookie header come from one store read under
+    /// the state lock: logout deletes the jar and returns no header, the
+    /// possibly-expired marker suppresses both, and a later login's cookies
+    /// (not any earlier snapshot) own both.
     #[test]
     fn materialize_with_header_uses_the_authoritative_session_only() {
+        struct CountingStore {
+            inner: Mutex<Option<String>>,
+            gets: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl AuthStore for CountingStore {
+            fn get(&self) -> AppResult<Option<String>> {
+                self.gets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(self.inner.lock().unwrap().clone())
+            }
+            fn set(&self, value: &str) -> AppResult<()> {
+                *self.inner.lock().unwrap() = Some(value.to_string());
+                Ok(())
+            }
+            fn delete(&self) -> AppResult<()> {
+                *self.inner.lock().unwrap() = None;
+                Ok(())
+            }
+        }
+
         let dir = tempfile::tempdir().unwrap();
-        let mgr = AuthManager::with_store(MemoryStore::new(), dir.path().to_path_buf());
+        let gets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mgr = AuthManager::with_store(
+            CountingStore {
+                inner: Mutex::new(None),
+                gets: std::sync::Arc::clone(&gets),
+            },
+            dir.path().to_path_buf(),
+        );
         mgr.import_cookies_text(SAMPLE).unwrap();
         let jar = dir.path().join("cookies.txt");
+        gets.store(0, std::sync::atomic::Ordering::SeqCst);
         let (path, header) = mgr.materialize_cookies_with_header().unwrap();
+        assert_eq!(
+            gets.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "jar and header must come from one store read"
+        );
         assert_eq!(path.as_deref(), Some(jar.as_path()));
         assert!(header.as_deref().is_some_and(|h| h.contains("abc123")));
         assert!(jar.is_file());
+
+        // The possibly-expired marker suppresses both outputs and removes the
+        // jar, matching what a fresh page load would do.
+        let revision = mgr.session_revision();
+        assert!(mgr.mark_possibly_expired(revision));
+        assert_eq!(mgr.materialize_cookies_with_header().unwrap(), (None, None));
+        assert!(
+            !jar.exists(),
+            "a possibly-expired session must drop its jar"
+        );
 
         // Logout: even a leftover jar file is removed and no header is handed
         // out for the cleared session.

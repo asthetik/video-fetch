@@ -357,7 +357,7 @@ test("manual discard is offered only for an auto-off in-flight or ready update",
       `${phase} offers no discard action`,
     );
   }
-  for (const errorKind of ["check", "download", "install", null] as const) {
+  for (const errorKind of ["check", "download", null] as const) {
     assert.equal(
       discardUpdateAction(
         status({ phase: "error", errorKind, autoUpdateEnabled: false, ...NEW }),
@@ -366,6 +366,15 @@ test("manual discard is offered only for an auto-off in-flight or ready update",
       null,
     );
   }
+  // A failed install still holds its downloaded package: the manual path can
+  // discard it just like a ready package.
+  assert.equal(
+    discardUpdateAction(
+      status({ phase: "error", errorKind: "install", autoUpdateEnabled: false, ...NEW }),
+      false,
+    ),
+    "discard",
+  );
 });
 
 test("manual discard labels distinguish an in-flight cancel from a ready discard", () => {

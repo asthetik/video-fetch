@@ -118,7 +118,8 @@ test("playlist drill-in and return hand focus to the replaced panel instead of b
 test("playlists tab lists playlist references through youtube_list_playlists", () => {
   assert.match(
     playlists,
-    /api\.youtubeListPlaylists\(\s*channelTabUrl\(channel, "playlists"\),\s*page,\s*\)/,
+    /const backendRequestId = await api\.nextResolveId\(\);\s*if \(requestIdRef\.current !== requestId\) return;\s*const result = await api\.youtubeListPlaylists\(\s*channelTabUrl\(channel, "playlists"\),\s*page,\s*backendRequestId,\s*\);/,
+    "playlist pages must carry the backend request id allocated before dispatch",
   );
   assert.match(playlists, /data-action="youtube-playlist-row"/);
   assert.match(playlists, /key=\{item\.list_id\}/);
@@ -199,14 +200,15 @@ test("load-more failures render at the load-more position, not above the list", 
 });
 
 test("video panel loads and enqueues through the backend APIs", () => {
-  assert.match(view, /api\.youtubeListVideos\(url, page\)/);
+  assert.match(view, /api\.youtubeListVideos\(url, page, backendRequestId\)/);
   assert.match(view, /api\.youtubeEnqueueBatch\(\{/);
   assert.match(view, /video_id: item\.video_id/);
   assert.match(view, /if \(requestIdRef\.current !== requestId\) return;/);
   assert.match(view, /requestIdRef\.current \+= 1;/);
   assert.match(
     view,
-    /api\.youtubeListVideos\(url, page\);\s*if \(requestIdRef\.current !== requestId\) return;\s*pageRef\.current = page;\s*setError\(null\);/,
+    /const backendRequestId = await api\.nextResolveId\(\);\s*if \(requestIdRef\.current !== requestId\) return;\s*const result = await api\.youtubeListVideos\(url, page, backendRequestId\);\s*if \(requestIdRef\.current !== requestId\) return;\s*pageRef\.current = page;\s*setError\(null\);/,
+    "list pages must allocate the backend request id before dispatch",
   );
   const submit = /async function handleBatchSubmit[\s\S]*?\n  }/.exec(view)?.[0] ?? "";
   assert.match(submit, /setEnqueueError\(toErrorMessage\(err\)\)/);
@@ -325,10 +327,17 @@ test("frontend and backend batch caps stay in sync at 500", () => {
 });
 
 test("API bindings expose the new commands and YouTube placeholder mentions lists", () => {
-  assert.match(api, /invoke<YoutubeListPage>\("youtube_list_videos", \{ url, page \}\)/);
   assert.match(
     api,
-    /invoke<YoutubePlaylistPage>\("youtube_list_playlists", \{ url, page \}\)/,
+    /invoke<YoutubeListPage>\("youtube_list_videos", \{ url, page, requestId \}\)/,
+  );
+  assert.match(
+    api,
+    /invoke<YoutubePlaylistPage>\("youtube_list_playlists", \{\s*url,\s*page,\s*requestId,\s*\}\)/,
+  );
+  assert.match(
+    api,
+    /invoke<SpacePage>\("space_list_videos", \{\s*mid,\s*pn,\s*keyword,\s*order,\s*requestId,\s*\}\)/,
   );
   assert.match(
     api,

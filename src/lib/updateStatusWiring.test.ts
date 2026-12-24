@@ -147,6 +147,11 @@ test("About offers a manual cancel/discard action while auto-update is off", () 
   const start = about.indexOf("function discardUpdate() {");
   assert.ok(start > 0, "discardUpdate handler missing");
   const end = about.indexOf("\n  }", start);
+  assert.match(
+    about,
+    /data-action="discard-update"[\s\S]{0,160}?onClick=\{discardUpdate\}/,
+    "the discard button must be wired to its handler",
+  );
   const block = about.slice(start, end);
   assert.match(
     block,
@@ -301,6 +306,20 @@ test("prompt card and installing overlay render their pinned copy and actions", 
   assert.match(
     prompt,
     /window\.dispatchEvent\(\s*new CustomEvent<boolean>\(UPDATE_PROMPT_CHANGE_EVENT, \{ detail: false \}\),?\s*\);/,
+  );
+  assert.match(
+    prompt,
+    /className="update-prompt"\s+ref=\{cardRef\}/,
+    "the measured card must be the rendered prompt element",
+  );
+  assert.match(
+    prompt,
+    /root\.style\.setProperty\("--update-prompt-offset", `\$\{height \+ 12\}px`\);/,
+    "the prompt publishes its measured height so bottom controls can clear it",
+  );
+  assert.match(
+    prompt,
+    /root\.style\.removeProperty\("--update-prompt-offset"\);/,
   );
   assert.match(prompt, /新版本 v\{version\} 已下载/);
   assert.match(prompt, /重启应用以完成更新。/);

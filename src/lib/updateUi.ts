@@ -229,6 +229,11 @@ export function discardUpdateAction(
   if (status.phase === "ready") {
     return "discard";
   }
+  // A failed install keeps its downloaded package pending for retry; the
+  // manual path can drop that package too.
+  if (status.phase === "error" && status.errorKind === "install") {
+    return "discard";
+  }
   return null;
 }
 

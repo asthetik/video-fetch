@@ -113,10 +113,17 @@ export function PageTransition({
     const target = savedScrollRef.current.get(displayed) ?? 0;
     pendingScrollRef.current = null;
     main.scrollTop = target;
-    if (target > 0 && main.scrollHeight - main.clientHeight < target) {
+    // Only the global pages (history/logs) report content readiness; a
+    // source page never signals, so arming a pending restore there would
+    // freeze its captured offset instead of ever applying it.
+    if (
+      target > 0 &&
+      !sourceDisplayed &&
+      main.scrollHeight - main.clientHeight < target
+    ) {
       pendingScrollRef.current = { page: displayed, top: target };
     }
-  }, [displayed]);
+  }, [displayed, sourceDisplayed]);
 
   const contentReady = useCallback(() => {
     const pending = pendingScrollRef.current;

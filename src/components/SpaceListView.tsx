@@ -61,7 +61,15 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
         setLoading(true);
       }
       try {
-        const page: SpacePage = await api.spaceListVideos(mid, pn, kw, ord);
+        const backendRequestId = await api.nextResolveId();
+        if (requestIdRef.current !== requestId) return;
+        const page: SpacePage = await api.spaceListVideos(
+          mid,
+          pn,
+          kw,
+          ord,
+          backendRequestId,
+        );
         if (requestIdRef.current !== requestId) return;
         pageRef.current = pn;
         setItems((prev) => (append ? [...prev, ...page.items] : page.items));

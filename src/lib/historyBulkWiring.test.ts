@@ -143,8 +143,8 @@ test("terminal events and mutations drop in-flight pre-change snapshots", () => 
   );
   assert.match(
     invalidate,
-    /loadSeqRef\.current \+= 1;\s*invalidateJobListLoader\(\);/,
-    "invalidating drops the generation and the loader slot together",
+    /loadSeqRef\.current \+= 1;\s*invalidateJobListLoader\(\);[\s\S]{0,240}?setLoading\(false\);/,
+    "invalidating drops the generation, the loader slot and any stuck spinner together",
   );
   const progress = sliceBetween(
     'void listen<DownloadProgressPayload>("download://progress"',

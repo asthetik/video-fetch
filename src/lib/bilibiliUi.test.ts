@@ -300,7 +300,7 @@ test("D workbench grows with the page: one scroll region, sticky rail and batch 
   // The primary action stays reachable from anywhere in a 300-item list.
   assert.match(
     pagesCss,
-    /\.bili-batch-bar\s*\{[^}]*position: sticky;[^}]*bottom: 0;/,
+    /\.bili-batch-bar\s*\{[^}]*position: sticky;[^}]*bottom: var\(--update-prompt-offset, 0px\);/,
   );
   assert.match(collections, /className="bili-batch-spacer"/);
   assert.match(
