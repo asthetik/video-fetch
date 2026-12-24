@@ -545,6 +545,17 @@ export function DownloadQueue({
               {platform ? "取消当前来源" : "全部取消"}
             </button>
           )}
+          {doneJobs.length + failedTotal > 0 && (
+            <button
+              type="button"
+              className="btn btn-ghost danger"
+              data-action="clear-finished"
+              disabled={bulkBusy}
+              onClick={() => setConfirmClearDone(true)}
+            >
+              清空记录
+            </button>
+          )}
           <IconButton
             icon={HistoryIcon}
             label="查看历史"
@@ -594,7 +605,6 @@ export function DownloadQueue({
           actions={rowActions}
           groupActions={groupActions}
           onOpenHistory={onOpenHistory}
-          onClearFinished={() => setConfirmClearDone(true)}
           busy={bulkBusy}
         />
       )}

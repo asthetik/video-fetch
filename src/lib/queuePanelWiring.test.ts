@@ -148,14 +148,19 @@ test("clear-finished confirms and warns that history done/failed rows are cleare
     "clear-finished must run the backend clear and force a reload",
   );
   assert.match(
-    footer,
-    /data-action="clear-finished"[\s\S]{0,120}?清空记录/,
-    "the done footer must expose the clear-finished button",
+    queue,
+    /\{doneJobs\.length \+ failedTotal > 0 && \(\s*<button\s+type="button"\s+className="btn btn-ghost danger"\s+data-action="clear-finished"\s+disabled=\{bulkBusy\}\s+onClick=\{\(\) => setConfirmClearDone\(true\)\}\s*>\s*清空记录\s*<\/button>\s*\)\}\s*<IconButton\s+icon=\{HistoryIcon\}/,
+    "the queue header exposes the danger clear-finished button directly left of the history icon, only when finished records exist",
   );
-  assert.match(
+  assert.doesNotMatch(
+    footer,
+    /clear-finished|清空记录|onClear/,
+    "the done footer keeps only the summary and expand toggle",
+  );
+  assert.doesNotMatch(
     panel,
-    /doneJobs\.length === 0 && \([\s\S]{0,260}?data-action="clear-finished"[\s\S]{0,120}?清空记录/,
-    "failed-only source scopes still need a scoped clear action",
+    /clear-finished|清空记录|onClearFinished/,
+    "the queue list panel no longer hosts a clear action in either state",
   );
 });
 

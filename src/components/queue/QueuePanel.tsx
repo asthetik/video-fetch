@@ -16,7 +16,6 @@ interface QueuePanelProps {
   actions: QueueRowActions;
   groupActions: QueueGroupActions;
   onOpenHistory: () => void;
-  onClearFinished: () => void;
   busy: boolean;
 }
 
@@ -40,7 +39,6 @@ export function QueuePanel({
   actions,
   groupActions,
   onOpenHistory,
-  onClearFinished,
   busy,
 }: QueuePanelProps) {
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
@@ -141,26 +139,13 @@ export function QueuePanel({
       <>
         <div className="queue-section-heading">
           <p className="queue-section-label">最近失败</p>
-          <div className="queue-section-actions">
-            {doneJobs.length === 0 && (
-              <button
-                type="button"
-                className="btn-text queue-section-link"
-                data-action="clear-finished"
-                disabled={busy}
-                onClick={onClearFinished}
-              >
-                清空记录
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn-text queue-section-link"
-              onClick={onOpenHistory}
-            >
-              共 {failedTotal} 条 · 在历史查看
-            </button>
-          </div>
+          <button
+            type="button"
+            className="btn-text queue-section-link"
+            onClick={onOpenHistory}
+          >
+            共 {failedTotal} 条 · 在历史查看
+          </button>
         </div>
         <AnimatePresence initial={false}>
           {failed.map(renderTask)}
@@ -228,7 +213,6 @@ export function QueuePanel({
           doneJobs={doneJobs}
           expanded={doneExpanded}
           onToggle={() => setDoneExpanded((value) => !value)}
-          onClear={onClearFinished}
           busy={busy}
           actions={actions}
         />
