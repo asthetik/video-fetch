@@ -11,6 +11,8 @@ interface QueueDoneFooterProps {
   doneJobs: DownloadJob[];
   /** Owned by the panel so the idle preview above hides while expanded. */
   expanded: boolean;
+  /** Whether the summary shows the toggle; false when the folded preview already lists every done row. */
+  showToggle: boolean;
   onToggle: () => void;
   busy: boolean;
   actions: QueueRowActions;
@@ -18,7 +20,8 @@ interface QueueDoneFooterProps {
 
 /**
  * Sticky bottom of the queue panel: completed count, known total size and a
- * toggle that expands the completed rows (windowed).
+ * toggle that expands the completed rows (windowed) when the folded preview
+ * does not already show all of them.
  * The panel owns `expanded` so the idle recent-completions preview and this
  * expanded list stay mutually exclusive; the render window stays local and
  * resets when the footer unmounts with an empty done list.
@@ -26,6 +29,7 @@ interface QueueDoneFooterProps {
 export function QueueDoneFooter({
   doneJobs,
   expanded,
+  showToggle,
   onToggle,
   busy,
   actions,
@@ -87,18 +91,22 @@ export function QueueDoneFooter({
           )}
         </div>
       )}
-      <div className="done-summary">
-        <button
-          type="button"
-          className="icon-btn done-toggle"
-          aria-expanded={expanded}
-          aria-controls={expanded ? "queue-done-children" : undefined}
-          aria-label={`${expanded ? "收起已完成" : "展开已完成"} ${doneJobs.length} 项`}
-          title={expanded ? "收起已完成" : "展开已完成"}
-          onClick={onToggle}
-        >
-          <ChevronRight size={14} strokeWidth={2} />
-        </button>
+      <div
+        className={`done-summary${showToggle ? "" : " done-summary-static"}`}
+      >
+        {showToggle && (
+          <button
+            type="button"
+            className="icon-btn done-toggle"
+            aria-expanded={expanded}
+            aria-controls={expanded ? "queue-done-children" : undefined}
+            aria-label={`${expanded ? "收起已完成" : "展开已完成"} ${doneJobs.length} 项`}
+            title={expanded ? "收起已完成" : "展开已完成"}
+            onClick={onToggle}
+          >
+            <ChevronRight size={14} strokeWidth={2} />
+          </button>
+        )}
         <span className="done-label">已完成 {doneJobs.length} 项</span>
         {totalBytes > 0 && (
           <span className="done-bytes">共 {formatBytes(totalBytes)}</span>

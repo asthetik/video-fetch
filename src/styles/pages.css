@@ -567,6 +567,13 @@
   box-shadow: var(--sticky-shadow);
 }
 
+/* Reserve the toggle's slot so the count does not shift as the toggle appears. */
+.done-summary-static::before {
+  content: "";
+  flex: none;
+  width: 28px;
+}
+
 .done-label {
   font-size: 13px;
   line-height: 20px;

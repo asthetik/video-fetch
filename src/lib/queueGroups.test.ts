@@ -6,6 +6,7 @@ import {
   RECENT_FAILED_LIMIT,
   groupQueueTasks,
   partitionQueueTasks,
+  showDoneToggle,
 } from "./queueGroups.ts";
 
 function job(
@@ -565,5 +566,30 @@ describe("partitionQueueTasks", () => {
       true,
       "a legacy second-precision stamp sorts as the start of its second",
     );
+  });
+});
+
+describe("showDoneToggle", () => {
+  function part(activeCount: number, doneCount: number) {
+    return partitionQueueTasks(
+      groupQueueTasks([
+        ...Array.from({ length: activeCount }, (_, i) =>
+          job(`r${i}`, "running"),
+        ),
+        ...Array.from({ length: doneCount }, (_, i) => job(`d${i}`, "done")),
+      ]),
+    );
+  }
+
+  it("hides the toggle only while the idle preview lists every done row", () => {
+    assert.equal(showDoneToggle(false, part(0, 0)), false);
+    assert.equal(showDoneToggle(false, part(0, 8)), false);
+    assert.equal(showDoneToggle(false, part(0, 9)), true);
+    assert.equal(showDoneToggle(false, part(1, 2)), true);
+  });
+
+  it("keeps the toggle while expanded so the list can fold back", () => {
+    assert.equal(showDoneToggle(true, part(0, 2)), true);
+    assert.equal(showDoneToggle(true, part(0, 8)), true);
   });
 });
