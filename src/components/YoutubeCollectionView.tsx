@@ -101,7 +101,7 @@ export function YoutubeCollectionView({
   return (
     <section className="space-list-block" ref={rootRef}>
       <div className="yt-channel-head">
-        <h2 className="page-title">{channelName || channel || ""}</h2>
+        <h2 className="page-title" tabIndex={-1}>{channelName || channel || ""}</h2>
         <div className="segmented" role="group" aria-label="频道栏目">
           {YOUTUBE_CHANNEL_TABS.map(({ id, label }) => (
             <button

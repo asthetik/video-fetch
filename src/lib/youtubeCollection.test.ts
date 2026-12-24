@@ -140,26 +140,36 @@ test("video panel loads and enqueues through the backend APIs", () => {
 test("back-to-top appears past the threshold and clears the measured batch bar", () => {
   assert.match(
     backTop,
-    /import \{ liftedBottomPx, shouldShowBackTop \} from "\.\.\/lib\/backTop";/,
+    /import \{ batchBarFor, liftedBottomPx, shouldShowBackTop \} from "\.\.\/lib\/backTop";/,
   );
   assert.match(backTop, /button\?\.closest<HTMLElement>\("\.main"\)/);
-  assert.match(
-    backTop,
-    /const VIEW_SCOPE_SELECTOR = "\.space-list-block, \.bilibili-workbench";/,
-  );
-  assert.match(
-    backTop,
-    /const BATCH_BAR_SELECTOR = "\.space-batch-bar, \.bili-batch-bar";/,
-  );
-  assert.match(
-    backTop,
-    /button\s*\.closest\(VIEW_SCOPE_SELECTOR\)\s*\?\.querySelector<HTMLElement>\(BATCH_BAR_SELECTOR\)/,
-  );
+  assert.match(backTop, /const bar = batchBarFor\(button\);/);
   assert.match(
     backTop,
     /liftedBottomPx\(window\.innerHeight, bar\.getBoundingClientRect\(\)\.top\)/,
   );
-  assert.match(backTop, /shouldShowBackTop\(scroller\.scrollTop\)/);
+  assert.match(backTop, /const nextVisible = shouldShowBackTop\(scroller\.scrollTop\);/);
+  assert.match(
+    backTop,
+    /if \(!nextVisible && document\.activeElement === button\) \{\s*focusViewHeading\(button\);\s*\}/,
+  );
+  assert.match(
+    backTop,
+    /\.closest<HTMLElement>\(\s*"\.bilibili-workbench, \.space-list-block",?\s*\)/,
+  );
+  assert.match(
+    backTop,
+    /\.querySelector<HTMLElement>\(\s*"\.bili-wb-title, \.space-header \.page-title",?\s*\)/,
+  );
+  assert.match(backTop, /heading\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(
+    backTop,
+    /scroller\.scrollTo\(\{ top: 0, behavior: reduce \? "auto" : "smooth" \}\)/,
+  );
+  // Headings that receive the handoff focus must accept programmatic focus.
+  assert.match(container, /<h2 className="page-title" tabIndex=\{-1\}>/);
+  assert.match(playlists, /<h2 className="page-title" tabIndex=\{-1\}>/);
+  assert.match(view, /<h2 className="page-title" tabIndex=\{-1\}>/);
   assert.match(
     backTop,
     /button\.style\.bottom = bar\s*\?\s*`\$\{liftedBottomPx\(window\.innerHeight, bar\.getBoundingClientRect\(\)\.top\)\}px`\s*:\s*"";/,

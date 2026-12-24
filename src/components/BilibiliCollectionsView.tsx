@@ -8,7 +8,6 @@ import {
   isImeComposing,
   isWorkbenchHeadStuck,
   pageShellTransformOffset,
-  scrollElementToTop,
   shouldCloseWorkbenchOnEscape,
   workbenchOffsetTop,
 } from "../lib/bilibiliScroll";
@@ -618,7 +617,7 @@ export function BilibiliCollectionsView({
     setRestoreMinHeight(null);
     const main = rootRef.current?.closest<HTMLElement>(".main") ?? null;
     if (main) {
-      scrollElementToTop(main, 0, false, true);
+      main.scrollTop = 0;
       pageScrollRef.current = 0;
       scheduleScrollUi();
     }

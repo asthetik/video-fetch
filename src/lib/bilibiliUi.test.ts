@@ -371,7 +371,6 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
   assert.match(collections, /isEscapeBlockedTarget/);
   assert.match(collections, /isImeComposing/);
   assert.match(collections, /isWorkbenchHeadStuck/);
-  assert.match(collections, /scrollElementToTop/);
   assert.match(collections, /shouldCloseWorkbenchOnEscape/);
   assert.match(collections, /workbenchOffsetTop/);
   assert.match(collections, /const \[headStuck, setHeadStuck\] = useState\(false\);/);
@@ -569,7 +568,7 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
   );
   assert.match(
     collections,
-    /pendingScrollTopRef\.current = null;\s*pendingRestoreRef\.current = null;[\s\S]{0,200}scrollElementToTop\(main, 0, false, true\);\s*pageScrollRef\.current = 0;/,
+    /pendingScrollTopRef\.current = null;\s*pendingRestoreRef\.current = null;[\s\S]{0,200}main\.scrollTop = 0;\s*pageScrollRef\.current = 0;/,
   );
   const loadMore =
     /function loadMore\(\) \{[\s\S]*?\n  \}/.exec(collections)?.[0] ?? "";

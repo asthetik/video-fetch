@@ -11,6 +11,23 @@ export function shouldShowBackTop(scrollTop: number): boolean {
 }
 
 /**
+ * Sticky batch bar belonging to the view that owns `button`. Each view kind
+ * resolves only its own bar class so a nested list block cannot hand the
+ * workbench the wrong bar.
+ */
+export function batchBarFor(button: Element): HTMLElement | null {
+  const scope = button.closest(".bilibili-workbench, .space-list-block");
+  if (!scope) {
+    return null;
+  }
+  return scope.querySelector<HTMLElement>(
+    scope.matches(".bilibili-workbench")
+      ? ".bili-batch-bar"
+      : ".space-batch-bar",
+  );
+}
+
+/**
  * Fixed-position `bottom` (px) that parks the button `BATCH_BAR_GAP_PX`
  * above a sticky batch bar's measured top edge. The bar's height and top edge
  * vary with wrapping and scroller padding, so the offset is measured rather
