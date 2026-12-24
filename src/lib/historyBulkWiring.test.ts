@@ -131,6 +131,106 @@ test("history reloads drop stale responses that settle after a newer reload", ()
   );
 });
 
+test("terminal events and mutations drop in-flight pre-change snapshots", () => {
+  assert.match(
+    src,
+    /import \{\s*invalidateJobListLoader,\s*loadJobsFromStore,\s*\} from "\.\.\/lib\/jobListLoader";/,
+    "history uses the shared loader's invalidation seam",
+  );
+  const invalidate = sliceBetween(
+    "const invalidateInFlightLoad = useCallback(",
+    "// The first history frame",
+  );
+  assert.match(
+    invalidate,
+    /loadSeqRef\.current \+= 1;\s*invalidateJobListLoader\(\);[\s\S]{0,240}?setLoading\(false\);/,
+    "invalidating drops the generation, the loader slot and any stuck spinner together",
+  );
+  const progress = sliceBetween(
+    'void listen<DownloadProgressPayload>("download://progress"',
+    "// An undo on one surface must refresh the other",
+  );
+  assert.match(
+    progress,
+    /if \(patch\.status === "done" \|\| patch\.status === "failed"\) \{[\s\S]{0,180}?void loadJobs\(\{ force: true \}\);/,
+    "a terminal patch must force a fresh list instead of attaching to a pre-terminal snapshot",
+  );
+  const pause = sliceBetween("async function handlePause(", "async function handleCancel(");
+  assert.match(
+    pause,
+    /const updated = await api\.pauseJob\(job\.id\);\s*invalidateInFlightLoad\(\);/,
+  );
+  const cancel = sliceBetween("async function handleCancel(", "async function handleRetry(");
+  assert.match(
+    cancel,
+    /const updated = await api\.cancelJob\(id\);\s*invalidateInFlightLoad\(\);/,
+  );
+  const retry = sliceBetween("async function handleRetry(", "function clearConfirmMessage(");
+  assert.match(
+    retry,
+    /const updated = await api\.retryJob\(job\.id\);\s*invalidateInFlightLoad\(\);/,
+  );
+  const singleDelete = sliceBetween("async function applyDelete(", "async function undoDelete(");
+  assert.match(
+    singleDelete,
+    /await api\.deleteJob\(job\.id, choice === "record_and_file"\);\s*invalidateInFlightLoad\(\);/,
+  );
+  const batchDelete = sliceBetween(
+    "async function applyDeleteBatch(",
+    "async function applyDeleteSelected(",
+  );
+  assert.match(
+    batchDelete,
+    /if \(succeeded\.length > 0\) \{[\s\S]{0,200}?invalidateInFlightLoad\(\);\s*setExpanded\(/,
+    "a batch delete that removed rows must invalidate before its optimistic filter",
+  );
+  const selectedDelete = sliceBetween(
+    "async function applyDeleteSelected(",
+    "function renderByLine(",
+  );
+  assert.match(
+    selectedDelete,
+    /if \(succeeded\.length > 0\) \{[\s\S]{0,200}?invalidateInFlightLoad\(\);\s*setSelected\(/,
+    "a multi-select delete that removed rows must invalidate before its optimistic filter",
+  );
+});
+
+test("batch children format their time against the batch's section anchor", () => {
+  const batch = sliceBetween("function renderBatch(", "const pendingBatchFolder");
+  assert.match(
+    batch,
+    /renderRow\(job, false, timeJob\)/,
+    "expanded children must receive the anchor day the section label names",
+  );
+  assert.match(
+    src,
+    /function renderMeta\(\s*job: DownloadJob,\s*active: boolean,\s*sectionAnchor: DownloadJob \| null = null,\s*\) \{/,
+  );
+  assert.match(
+    src,
+    /<span>\{formatHistoryTime\(job, undefined, sectionAnchor\)\}<\/span>/,
+    "row time formatting must compare the row's day with the section anchor",
+  );
+  assert.match(
+    src,
+    /function renderRow\(\s*job: DownloadJob,\s*active: boolean,\s*sectionAnchor: DownloadJob \| null = null,\s*\) \{/,
+  );
+});
+
+test("closing the clear-records confirmation restores focus to the toolbar trigger", () => {
+  assert.match(src, /const clearButtonRef = useRef<HTMLButtonElement>\(null\);/);
+  assert.match(
+    src,
+    /data-action="clear-finished"[\s\S]{0,120}?ref=\{clearButtonRef\}/,
+    "the menu trigger must hold the ref used as the dialog opener",
+  );
+  assert.match(
+    src,
+    /<ConfirmDialog\s+open=\{confirmClear !== null\}\s+opener=\{clearButtonRef\.current\}/,
+    "the clear dialog needs the explicit opener because its focused menuitem unmounts with the menu",
+  );
+});
+
 test("the chosen clear scope reaches the backend and forces a fresh reload", () => {
   const clear = sliceBetween(
     "async function handleClearFinished(",
@@ -162,8 +262,8 @@ test("batch checkbox drives indeterminate state and toggles the whole terminal b
   assert.match(batch, /data-check="batch"/);
   assert.match(
     batch,
-    /renderRow\(job, false\)/,
-    "children carry no batch flag; the shared multi-P set decides their P badge",
+    /renderRow\(job, false, timeJob\)/,
+    "children carry no batch flag; the shared multi-P set decides their P badge, and the batch anchor keeps cross-day child times dated",
   );
   assert.match(
     batch,

@@ -198,6 +198,15 @@ impl<S: AuthStore> AuthManager<S> {
         self.cache_dir.join(EXPIRED_MARKER_FILENAME)
     }
 
+    /// Unique sibling for the marker write. Creating it with `create_new` and
+    /// renaming it over the fixed marker name means a pre-planted symlink at
+    /// either name is replaced, never followed.
+    fn expired_marker_temp_path(&self) -> PathBuf {
+        let mut name = std::ffi::OsString::from(EXPIRED_MARKER_FILENAME);
+        name.push(format!(".{}.tmp", staging_suffix()));
+        self.cache_dir.join(name)
+    }
+
     fn clear_expired_marker(&self) -> AppResult<()> {
         match fs::remove_file(self.expired_marker_path()) {
             Ok(()) => Ok(()),
@@ -250,19 +259,31 @@ impl<S: AuthStore> AuthManager<S> {
         {
             return true;
         }
-        let Some(parent) = path.parent() else {
-            return false;
-        };
-        if fs::create_dir_all(parent).is_err() {
+        if fs::create_dir_all(&self.cache_dir).is_err() {
             return false;
         }
-        match fs::write(&path, fingerprint) {
-            Ok(()) => {
-                let _ = restrict_private_file_perms(&path);
-                true
+        let tmp = self.expired_marker_temp_path();
+        let write = (|| -> std::io::Result<()> {
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
             }
-            Err(_) => false,
+            let mut file = opts.open(&tmp)?;
+            restrict_private_file_perms(&tmp)?;
+            file.write_all(fingerprint.as_bytes())?;
+            file.sync_all()?;
+            fs::rename(&tmp, &path)?;
+            sync_parent_dir(&path);
+            Ok(())
+        })();
+        if write.is_err() {
+            let _ = fs::remove_file(&tmp);
+            return false;
         }
+        true
     }
 
     pub fn import_cookies_text(&self, text: &str) -> AppResult<AuthStatus> {
@@ -320,43 +341,63 @@ impl<S: AuthStore> AuthManager<S> {
     }
 
     pub fn materialize_cookies_file(&self) -> AppResult<Option<PathBuf>> {
-        let cookies = self.load_cookies()?;
-        self.materialize_cookies_file_from(cookies.as_deref())
+        let _guard = self.lock_state();
+        self.materialize_cookies_locked()
     }
 
-    /// Write `cookies` to the Netscape file (or remove a stale file) without a
-    /// second cookie-file read; callers that already loaded cookies via
-    /// [`Self::cookies`] should use this to avoid reading the store twice.
-    pub fn materialize_cookies_file_from(
-        &self,
-        cookies: Option<&[Cookie]>,
-    ) -> AppResult<Option<PathBuf>> {
+    /// Materialize the jar and derive the Bilibili request Cookie header from
+    /// the same store read under one state lock, so a concurrent logout or
+    /// login cannot pair a stale header with the jar the request will read.
+    pub fn materialize_cookies_with_header(&self) -> AppResult<(Option<PathBuf>, Option<String>)> {
         let _guard = self.lock_state();
+        let (jar, cookies) = self.materialize_cookies_state_locked()?;
+        let header = cookies
+            .as_deref()
+            .map(cookies::cookie_header_for_bilibili)
+            .filter(|header| !header.is_empty());
+        Ok((jar, header))
+    }
+
+    fn materialize_cookies_locked(&self) -> AppResult<Option<PathBuf>> {
+        Ok(self.materialize_cookies_state_locked()?.0)
+    }
+
+    /// Read the store once under `state_lock`, publish the jar when the
+    /// session is logged in, and return the same cookies the jar was written
+    /// from so jar and request header cannot straddle revisions.
+    fn materialize_cookies_state_locked(
+        &self,
+    ) -> AppResult<(Option<PathBuf>, Option<Vec<Cookie>>)> {
+        let cookies = self.load_cookies()?;
         match cookies {
             Some(cookies)
-                if evaluate_auth_status(Some(cookies)) == AuthStatus::LoggedIn
-                    && !self.marker_matches(cookies) =>
+                if evaluate_auth_status(Some(&cookies)) == AuthStatus::LoggedIn
+                    && !self.marker_matches(&cookies) =>
             {
                 fs::create_dir_all(&self.cache_dir)?;
                 let path = self.cookies_file_path();
-                cookies::write_netscape_file(&path, cookies)?;
+                cookies::write_netscape_file(&path, &cookies)?;
                 // A fixup for a jar left by an earlier version: a fresh file
                 // already arrives at 0600 from its creation mode, but create
                 // on an existing path keeps whatever mode was there.
                 if let Err(e) = restrict_private_file_perms(&path) {
                     warn_unrestricted(&path, &e);
                 }
-                Ok(Some(path))
+                Ok((Some(path), Some(cookies)))
             }
             _ => {
-                // Keep resolve/download cookie usage aligned: non-LoggedIn must not
-                // leave a stale Netscape file for yt-dlp to pick up — nor a
-                // stranded staging sibling holding SESSDATA. Serialized with
-                // the writers, same as logout.
-                cookies::remove_jar_and_stranded(&self.cookies_file_path())?;
-                Ok(None)
+                self.remove_materialized_cookies_locked()?;
+                Ok((None, None))
             }
         }
+    }
+
+    /// Keep resolve/download cookie usage aligned: non-LoggedIn must not leave
+    /// a stale Netscape file for yt-dlp to pick up — nor a stranded staging
+    /// sibling holding SESSDATA. Serialized with the writers, same as logout.
+    fn remove_materialized_cookies_locked(&self) -> AppResult<Option<PathBuf>> {
+        cookies::remove_jar_and_stranded(&self.cookies_file_path())?;
+        Ok(None)
     }
 
     pub fn save_cookies_from_webview(&self, cookies: Vec<Cookie>) -> AppResult<AuthStatus> {
@@ -628,6 +669,147 @@ mod tests {
         fs::write(&path, "stale").unwrap();
         assert!(mgr.materialize_cookies_file().unwrap().is_none());
         assert!(!path.exists());
+    }
+
+    /// RR-3/DR-4: the with-header materialization must take the state lock
+    /// before its single read/write helper, or clear_auth could delete the jar
+    /// between the read and the write.
+    #[test]
+    fn materialize_with_header_holds_the_state_lock_across_the_read_and_write() {
+        let src = include_str!("auth.rs").replace("\r\n", "\n");
+        let body = src
+            .split("pub fn materialize_cookies_with_header(")
+            .nth(1)
+            .expect("materialize_cookies_with_header present")
+            .split("\n    }\n")
+            .next()
+            .expect("materialize_cookies_with_header body");
+        let lock_pos = body
+            .find("let _guard = self.lock_state();")
+            .expect("the state lock must be taken");
+        let helper_pos = body
+            .find("self.materialize_cookies_state_locked()")
+            .expect("the single read/write helper must run under the lock");
+        assert!(lock_pos < helper_pos);
+        assert_eq!(
+            body.matches("materialize_cookies_state_locked()").count(),
+            1,
+            "one helper call = one store read for both jar and header"
+        );
+        assert_eq!(
+            body.matches("load_cookies()").count(),
+            0,
+            "the header must reuse the helper's cookies, not reload the store"
+        );
+    }
+
+    /// The jar and the request Cookie header come from one store read under
+    /// the state lock: logout deletes the jar and returns no header, the
+    /// possibly-expired marker suppresses both, and a later login's cookies
+    /// (not any earlier snapshot) own both.
+    #[test]
+    fn materialize_with_header_uses_the_authoritative_session_only() {
+        struct CountingStore {
+            inner: Mutex<Option<String>>,
+            gets: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl AuthStore for CountingStore {
+            fn get(&self) -> AppResult<Option<String>> {
+                self.gets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(self.inner.lock().unwrap().clone())
+            }
+            fn set(&self, value: &str) -> AppResult<()> {
+                *self.inner.lock().unwrap() = Some(value.to_string());
+                Ok(())
+            }
+            fn delete(&self) -> AppResult<()> {
+                *self.inner.lock().unwrap() = None;
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let gets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mgr = AuthManager::with_store(
+            CountingStore {
+                inner: Mutex::new(None),
+                gets: std::sync::Arc::clone(&gets),
+            },
+            dir.path().to_path_buf(),
+        );
+        mgr.import_cookies_text(SAMPLE).unwrap();
+        let jar = dir.path().join("cookies.txt");
+        gets.store(0, std::sync::atomic::Ordering::SeqCst);
+        let (path, header) = mgr.materialize_cookies_with_header().unwrap();
+        assert_eq!(
+            gets.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "jar and header must come from one store read"
+        );
+        assert_eq!(path.as_deref(), Some(jar.as_path()));
+        assert!(header.as_deref().is_some_and(|h| h.contains("abc123")));
+        assert!(jar.is_file());
+
+        // The possibly-expired marker suppresses both outputs and removes the
+        // jar, matching what a fresh page load would do.
+        let revision = mgr.session_revision();
+        assert!(mgr.mark_possibly_expired(revision));
+        assert_eq!(mgr.materialize_cookies_with_header().unwrap(), (None, None));
+        assert!(
+            !jar.exists(),
+            "a possibly-expired session must drop its jar"
+        );
+
+        // Logout: even a leftover jar file is removed and no header is handed
+        // out for the cleared session.
+        mgr.clear_auth().unwrap();
+        fs::write(&jar, "stale").unwrap();
+        assert_eq!(mgr.materialize_cookies_with_header().unwrap(), (None, None));
+        assert!(!jar.exists(), "a logged-out session must not keep a jar");
+
+        // A fresh login after logout: the new cookies own both the jar and the
+        // header; the earlier session's values cannot resurface.
+        let newer = SAMPLE.replace("abc123", "newer456");
+        mgr.import_cookies_text(&newer).unwrap();
+        let (path, header) = mgr.materialize_cookies_with_header().unwrap();
+        let path = path.expect("the current session materializes");
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("newer456"), "jar must hold the new login");
+        assert!(!text.contains("abc123"), "old cookies must not win");
+        let header = header.expect("logged-in session yields a header");
+        assert!(header.contains("newer456"));
+        assert!(!header.contains("abc123"));
+    }
+
+    /// The marker write must not follow a symlink planted at its fixed name:
+    /// create_new on a unique sibling plus rename replaces the link instead of
+    /// truncating its target.
+    #[cfg(unix)]
+    #[test]
+    fn expired_marker_write_does_not_follow_a_planted_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim.txt");
+        fs::write(&victim, b"victim content").unwrap();
+        let mgr = AuthManager::new(dir.path().to_path_buf());
+        mgr.import_cookies_text(SAMPLE).unwrap();
+        let revision = mgr.session_revision();
+        let marker = dir.path().join(EXPIRED_MARKER_FILENAME);
+        std::os::unix::fs::symlink(&victim, &marker).unwrap();
+
+        assert!(mgr.mark_possibly_expired(revision));
+        assert_eq!(
+            fs::read(&victim).unwrap(),
+            b"victim content",
+            "the planted link's target must never be written"
+        );
+        let meta = fs::symlink_metadata(&marker).unwrap();
+        assert!(
+            meta.file_type().is_file(),
+            "the marker path must become a regular file, replacing the link"
+        );
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(mgr.auth_status(), AuthStatus::PossiblyExpired);
     }
 
     #[test]

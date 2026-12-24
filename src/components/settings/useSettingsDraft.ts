@@ -7,6 +7,7 @@ import {
   type LoadState,
 } from "../../lib/asyncAction";
 import { mergeSettingsPatch } from "../../lib/settingsDraft";
+import { validateFilenameTemplate } from "../../lib/namingTemplate";
 import type { AppSettings } from "../../types";
 import type { SettingsPatch, SettingsPatchOptions } from "./types";
 
@@ -135,6 +136,14 @@ export function useSettingsDraft(): SettingsDraftController {
   }, []);
 
   function patch(partial: Partial<AppSettings>, options?: SettingsPatchOptions) {
+    if (
+      partial.filename_template !== undefined &&
+      validateFilenameTemplate(partial.filename_template) !== null
+    ) {
+      // Invalid intermediate templates must stay out of the draft and the
+      // save queue: save_settings rejects them and toasts on every pause.
+      return;
+    }
     const current = draftRef.current;
     if (!current) {
       return;

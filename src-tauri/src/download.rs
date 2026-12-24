@@ -574,6 +574,22 @@ impl DownloadManager {
             if existing_output {
                 return Ok(EnqueueKind::AlreadyExists);
             }
+            // A template without the video identity token can predict a path
+            // another same-title video's file already holds. Reserve the next
+            // copy suffix now so this job's work product and recorded output
+            // name match instead of relocating onto that file.
+            if !naming::template_has_video_identity(&job.output_template) {
+                let next_template = naming::next_available_output_template(
+                    &save_dir,
+                    &job.output_template,
+                    &job.title,
+                    &job.video_id,
+                    &job.uploader,
+                    job.page_index,
+                    job.audio_format.as_deref(),
+                );
+                job.output_template = next_template;
+            }
 
             if job.id.is_empty() {
                 job.id = new_job_id();
@@ -1761,13 +1777,32 @@ impl DownloadManager {
         }) {
             return Err("下载相对路径非法，已拒绝写出保存目录外".into());
         }
-        let dest = save_dir.join(&rel);
+        let mut dest = save_dir.join(&rel);
+        // A template without the video identity token can name two different
+        // videos the same; land a later same-title product under the next copy
+        // suffix instead of failing on the first one's file.
+        let suffixable = !naming::template_has_video_identity(&running.output_template);
+        let mut attempt = 0u32;
+        let relocated = loop {
+            match fsutil::relocate_file(work_path, &dest) {
+                Ok(()) => break Ok(()),
+                Err(e)
+                    if suffixable
+                        && e.kind() == std::io::ErrorKind::AlreadyExists
+                        && attempt < 10_000 =>
+                {
+                    attempt += 1;
+                    dest = save_dir.join(copy_numbered_rel(&rel, attempt));
+                }
+                Err(e) => break Err(e),
+            }
+        };
         // Name both ends when the move cannot land. The destination is what the
         // user has to deal with; the work dir is where the finished download
         // stays until they do, and the UI never shows that path — a bare
         // "destination exists" leaves them with an undeliverable download and
         // no way to find it.
-        fsutil::relocate_file(work_path, &dest).map_err(|e| {
+        relocated.map_err(|e| {
             format!(
                 "搬迁到保存目录失败: {e}；下载好的文件仍在 {}",
                 work_path.display()
@@ -2130,6 +2165,10 @@ fn recorded_output_exists(recorded_paths: &[String], audio_format: Option<&str>)
 /// title, uploader and page inputs, so the pre-check and the enqueue check can
 /// never disagree with each other (the predicted name may still differ from
 /// yt-dlp's final name, e.g. after title sanitization).
+///
+/// Only an identity-bearing template can attribute the predicted path to this
+/// video: a title-only template predicts one path for every same-title video,
+/// so an existing file there belongs to someone else and proves nothing.
 fn local_output_exists(
     save_dir: &Path,
     template: &str,
@@ -2139,6 +2178,9 @@ fn local_output_exists(
     page_index: u32,
     audio_format: Option<&str>,
 ) -> bool {
+    if !naming::template_has_video_identity(template) {
+        return false;
+    }
     for ext in naming::conflict_exts(audio_format) {
         let relative =
             naming::preview_filename(template, title, video_id, uploader, ext, page_index);
@@ -2147,6 +2189,31 @@ fn local_output_exists(
         }
     }
     false
+}
+
+/// `rel` with ` (n)` inserted before its extension (or appended when there is
+/// none), matching [`naming::with_copy_suffix`]'s save-as-copy names.
+fn copy_numbered_rel(rel: &Path, n: u32) -> PathBuf {
+    let Some(name) = rel.file_name() else {
+        return rel.to_path_buf();
+    };
+    let mut numbered = std::ffi::OsString::new();
+    match (rel.file_stem(), rel.extension()) {
+        (Some(stem), Some(ext)) => {
+            numbered.push(stem);
+            numbered.push(format!(" ({n})"));
+            numbered.push(".");
+            numbered.push(ext);
+        }
+        _ => {
+            numbered.push(name);
+            numbered.push(format!(" ({n})"));
+        }
+    }
+    match rel.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(numbered),
+        _ => PathBuf::from(numbered),
+    }
 }
 
 pub fn cleanup_orphan_work_dirs(work_root: &Path, keep_job_ids: &[String]) -> usize {
@@ -2338,6 +2405,39 @@ mod tests {
             let path = work.join("demo.mp4");
             std::fs::write(&path, b"video").map_err(|e| e.to_string())?;
             Ok(self.reported_path.clone().unwrap_or(path))
+        }
+    }
+
+    /// Mimics yt-dlp's output path: expands the job template inside its work
+    /// dir so relocation sees the real relative product path.
+    struct WorkTemplateDownloader {
+        work_root: PathBuf,
+    }
+
+    #[async_trait]
+    impl Downloader for WorkTemplateDownloader {
+        async fn run(
+            &self,
+            job: &DownloadJob,
+            _token: u64,
+            _on_progress: Box<dyn Fn(ProgressUpdate) + Send>,
+        ) -> Result<PathBuf, String> {
+            let work = fsutil::work_dir_for(&self.work_root, &job.id);
+            std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+            let rel = naming::preview_filename(
+                &job.output_template,
+                &job.title,
+                &job.video_id,
+                &job.uploader,
+                "mp4",
+                job.page_index,
+            );
+            let path = work.join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&path, b"new video").map_err(|e| e.to_string())?;
+            Ok(path)
         }
     }
 
@@ -3904,6 +4004,272 @@ mod tests {
             .enqueue(sample_job("job-dedupe"), false)
             .unwrap_err();
         assert!(err.to_string().contains("已跳过"));
+    }
+
+    /// A title-only template (the fresh-install default) predicts one path for
+    /// every video sharing a title. A different video id must not inherit a
+    /// same-title file's existence, and enqueueing it must reserve the next
+    /// copy suffix instead of colliding at relocation.
+    #[tokio::test]
+    async fn title_only_template_does_not_skip_a_different_video_with_the_same_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let template = "%(title)s.%(ext)s";
+        std::fs::write(dir.path().join("demo.mp4"), b"video A").unwrap();
+
+        let (manager, _rx) = test_manager(
+            dir.path(),
+            &dir.path().join("work"),
+            Arc::new(ParkForeverDownloader),
+        );
+
+        let conflict = manager
+            .check_conflict("bilibili", "BV1B", &[1], "80", None, "demo", "", template)
+            .unwrap();
+        assert!(
+            !conflict.file_exists,
+            "a same-title file belongs to another video id, not this one"
+        );
+        assert!(!conflict.exists && !conflict.downloading);
+
+        let mut job = sample_job("job-same-title");
+        job.video_id = "BV1B".into();
+        job.output_template = template.into();
+        assert_eq!(
+            manager.enqueue_classified(&mut job, false).unwrap(),
+            EnqueueKind::Enqueued
+        );
+        assert_eq!(
+            job.output_template, "%(title)s (1).%(ext)s",
+            "enqueue must reserve the next copy suffix for a non-unique template"
+        );
+    }
+
+    /// The video-id-keyed done record remains the authority for a title-only
+    /// template: the same video still skips, while a different id sharing the
+    /// title does not.
+    #[tokio::test]
+    async fn title_only_template_still_skips_the_same_video_recorded_as_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let template = "%(title)s.%(ext)s";
+        let file_path = dir.path().join("demo.mp4");
+        std::fs::write(&file_path, b"video A").unwrap();
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        let mut done = sample_job("done-title");
+        done.video_id = "BV1A".into();
+        done.status = JobStatus::Done;
+        done.progress = 1.0;
+        done.output_template = template.into();
+        done.output_path = Some(file_path.to_string_lossy().into());
+        db.insert_job(&done).unwrap();
+
+        let (manager, _rx) = test_manager(
+            dir.path(),
+            &dir.path().join("work"),
+            Arc::new(ParkForeverDownloader),
+        );
+        let conflict = manager
+            .check_conflict("bilibili", "BV1A", &[1], "80", None, "demo", "", template)
+            .unwrap();
+        assert!(conflict.exists);
+        assert!(
+            conflict.file_exists,
+            "the recorded done path still proves the same video exists"
+        );
+
+        let mut job = sample_job("job-title-dedupe");
+        job.video_id = "BV1A".into();
+        job.output_template = template.into();
+        assert_eq!(
+            manager.enqueue_classified(&mut job, false).unwrap(),
+            EnqueueKind::AlreadyExists
+        );
+    }
+
+    /// Templates carrying `%(id)s` keep the filename-prediction check: the same
+    /// video's file counts as existing, another id's does not.
+    #[tokio::test]
+    async fn id_template_still_distinguishes_videos_by_predicted_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let template = "%(title)s [%(id)s].%(ext)s";
+        std::fs::write(dir.path().join("demo [BV1A].mp4"), b"video A").unwrap();
+
+        let (manager, _rx) = test_manager(
+            dir.path(),
+            &dir.path().join("work"),
+            Arc::new(ParkForeverDownloader),
+        );
+        let same = manager
+            .check_conflict("bilibili", "BV1A", &[1], "80", None, "demo", "", template)
+            .unwrap();
+        assert!(same.file_exists);
+        let other = manager
+            .check_conflict("bilibili", "BV1B", &[1], "80", None, "demo", "", template)
+            .unwrap();
+        assert!(!other.file_exists);
+
+        let mut same_job = sample_job("job-id-same");
+        same_job.video_id = "BV1A".into();
+        same_job.output_template = template.into();
+        assert_eq!(
+            manager.enqueue_classified(&mut same_job, false).unwrap(),
+            EnqueueKind::AlreadyExists
+        );
+        let mut other_job = sample_job("job-id-other");
+        other_job.video_id = "BV1B".into();
+        other_job.output_template = template.into();
+        assert_eq!(
+            manager.enqueue_classified(&mut other_job, false).unwrap(),
+            EnqueueKind::Enqueued
+        );
+        assert_eq!(
+            other_job.output_template, template,
+            "an identity template keeps its pinned name"
+        );
+    }
+
+    #[tokio::test]
+    async fn title_only_download_of_same_title_different_video_lands_as_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let work_root = dir.path().join("work");
+        let template = "%(title)s.%(ext)s";
+        std::fs::write(dir.path().join("demo.mp4"), b"video A").unwrap();
+
+        let (manager, _rx) = test_manager(
+            dir.path(),
+            &work_root,
+            Arc::new(WorkTemplateDownloader {
+                work_root: work_root.clone(),
+            }),
+        );
+        let mut job = sample_job("job-title-b");
+        job.video_id = "BV1B".into();
+        job.output_template = template.into();
+        let enqueued = manager.enqueue(job, false).unwrap();
+        assert_eq!(enqueued.output_template, "%(title)s (1).%(ext)s");
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let terminal = loop {
+            let listed = manager.list().unwrap();
+            let cur = listed.into_iter().find(|j| j.id == enqueued.id).unwrap();
+            if matches!(cur.status, JobStatus::Done | JobStatus::Failed) {
+                break cur;
+            }
+            assert!(Instant::now() < deadline, "job must reach a terminal state");
+            sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(
+            (terminal.status.clone(), terminal.error.clone()),
+            (JobStatus::Done, None)
+        );
+        let delivered = dir.path().join("demo (1).mp4");
+        assert_eq!(
+            terminal.output_path,
+            Some(delivered.to_string_lossy().into_owned())
+        );
+        assert_eq!(std::fs::read(&delivered).unwrap(), b"new video");
+        assert_eq!(
+            std::fs::read(dir.path().join("demo.mp4")).unwrap(),
+            b"video A",
+            "the first video's file must stay untouched"
+        );
+    }
+
+    /// Relocation is the race backstop for non-unique templates: a file that
+    /// appeared between enqueue and completion takes the next copy suffix,
+    /// while an identity template keeps reporting the real collision.
+    #[test]
+    fn relocation_copy_suffixes_only_templates_without_video_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let save_dir = dir.path().join("videos");
+        let work_root = dir.path().join("work");
+        std::fs::create_dir_all(&save_dir).unwrap();
+        let (manager, _rx) = test_manager(&save_dir, &work_root, Arc::new(ParkForeverDownloader));
+        std::fs::write(save_dir.join("demo.mp4"), b"video A").unwrap();
+
+        let mut job = sample_job("job-title-reloc");
+        job.status = JobStatus::Running;
+        job.video_id = "BV1B".into();
+        job.output_template = "%(title)s.%(ext)s".into();
+        manager.db.lock().unwrap().insert_job(&job).unwrap();
+        let token = manager.mint_runner_token("job-title-reloc");
+        let work = fsutil::work_dir_for(&work_root, "job-title-reloc");
+        std::fs::create_dir_all(&work).unwrap();
+        let product = work.join("demo.mp4");
+        std::fs::write(&product, b"video B").unwrap();
+
+        manager
+            .complete_relocation("job-title-reloc", token, &job, &product, &save_dir)
+            .unwrap();
+        assert_eq!(
+            std::fs::read(save_dir.join("demo.mp4")).unwrap(),
+            b"video A"
+        );
+        assert_eq!(
+            std::fs::read(save_dir.join("demo (1).mp4")).unwrap(),
+            b"video B"
+        );
+        let row = manager
+            .db
+            .lock()
+            .unwrap()
+            .get_job("job-title-reloc")
+            .unwrap();
+        assert_eq!(row.status, JobStatus::Done);
+        assert_eq!(
+            row.output_path,
+            Some(save_dir.join("demo (1).mp4").to_string_lossy().into_owned())
+        );
+
+        let mut second = sample_job("job-title-reloc-2");
+        second.status = JobStatus::Running;
+        second.video_id = "BV1C".into();
+        second.output_template = "%(title)s.%(ext)s".into();
+        manager.db.lock().unwrap().insert_job(&second).unwrap();
+        let second_token = manager.mint_runner_token("job-title-reloc-2");
+        let second_work = fsutil::work_dir_for(&work_root, "job-title-reloc-2");
+        std::fs::create_dir_all(&second_work).unwrap();
+        let second_product = second_work.join("demo.mp4");
+        std::fs::write(&second_product, b"video C").unwrap();
+        manager
+            .complete_relocation(
+                "job-title-reloc-2",
+                second_token,
+                &second,
+                &second_product,
+                &save_dir,
+            )
+            .unwrap();
+        assert_eq!(
+            std::fs::read(save_dir.join("demo (2).mp4")).unwrap(),
+            b"video C",
+            "occupied copy suffixes must advance to the next free number"
+        );
+
+        let mut id_job = sample_job("job-id-reloc");
+        id_job.status = JobStatus::Running;
+        id_job.video_id = "BV1B".into();
+        id_job.output_template = "%(title)s [%(id)s].%(ext)s".into();
+        manager.db.lock().unwrap().insert_job(&id_job).unwrap();
+        let id_token = manager.mint_runner_token("job-id-reloc");
+        let id_work = fsutil::work_dir_for(&work_root, "job-id-reloc");
+        std::fs::create_dir_all(&id_work).unwrap();
+        let id_product = id_work.join("demo [BV1B].mp4");
+        std::fs::write(&id_product, b"new id copy").unwrap();
+        std::fs::write(save_dir.join("demo [BV1B].mp4"), b"existing id copy").unwrap();
+        let err = manager
+            .complete_relocation("job-id-reloc", id_token, &id_job, &id_product, &save_dir)
+            .unwrap_err();
+        assert!(
+            err.contains("destination exists"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            std::fs::read(save_dir.join("demo [BV1B].mp4")).unwrap(),
+            b"existing id copy"
+        );
+        assert!(!save_dir.join("demo [BV1B] (1).mp4").exists());
     }
 
     /// Regression: the enqueue dedup must predict the output path with the same

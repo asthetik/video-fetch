@@ -4,6 +4,8 @@ import {
   UPDATE_DISMISSED_KEY,
   UPDATE_STATUS_EVENT,
   describeUpdate,
+  discardUpdateAction,
+  discardUpdateLabel,
   installableUpdate,
   promptJobsWarning,
   promptVisible,
@@ -274,15 +276,110 @@ test("overlay focus restore rejects body, detached and unrendered openers", () =
   assert.equal(pick(null), about);
 });
 
-test("unsupported install hint only mentions a new version when one is known", () => {
+test("unsupported install hint gives manual update paths without inventing a version", () => {
   assert.equal(
-    unsupportedUpdateHint({ availableVersion: null }),
-    "当前安装方式不支持应用内自动更新（开发模式或该安装格式）。",
+    unsupportedUpdateHint({ availableVersion: null }, true),
+    "当前为开发模式，不支持应用内自动更新。",
   );
   assert.equal(
-    unsupportedUpdateHint({ availableVersion: "1.2.3" }),
+    unsupportedUpdateHint({ availableVersion: "1.2.3" }, true),
+    "当前为开发模式，不支持应用内自动更新。",
+  );
+  assert.equal(
+    unsupportedUpdateHint({ availableVersion: null }, false),
+    "当前安装方式不支持应用内自动更新，请前往 GitHub Releases 手动下载安装包，或使用系统包管理器更新。",
+  );
+  assert.doesNotMatch(
+    unsupportedUpdateHint({ availableVersion: null }, false),
+    /新版本/,
+    "an unsupported check never knows a version, so the copy must not claim one",
+  );
+  assert.equal(
+    unsupportedUpdateHint({ availableVersion: "1.2.3" }, false),
     "当前安装方式不支持应用内自动更新，请前往 GitHub Releases 下载新版本，或使用系统包管理器更新。",
   );
+  // Node has no Vite DEV flag, matching a packaged release build.
+  assert.equal(
+    unsupportedUpdateHint({ availableVersion: null }),
+    "当前安装方式不支持应用内自动更新，请前往 GitHub Releases 手动下载安装包，或使用系统包管理器更新。",
+  );
+});
+
+test("manual discard is offered only for an auto-off in-flight or ready update", () => {
+  const downloadingOff = status({
+    phase: "downloading",
+    autoUpdateEnabled: false,
+    ...NEW,
+  });
+  const readyOff = status({ phase: "ready", autoUpdateEnabled: false, ...NEW });
+  assert.equal(discardUpdateAction(downloadingOff, false), "cancel");
+  assert.equal(discardUpdateAction(readyOff, false), "discard");
+  // Auto-update on: turning the switch off already cancels and discards.
+  assert.equal(
+    discardUpdateAction(
+      status({ phase: "downloading", autoUpdateEnabled: true, ...NEW }),
+      true,
+    ),
+    null,
+  );
+  assert.equal(
+    discardUpdateAction(
+      status({ phase: "ready", autoUpdateEnabled: true, ...NEW }),
+      true,
+    ),
+    null,
+  );
+  // Both the rendered settings draft and the backend snapshot must say off.
+  assert.equal(discardUpdateAction(downloadingOff, null), null);
+  assert.equal(discardUpdateAction(downloadingOff, true), null);
+  assert.equal(
+    discardUpdateAction(
+      status({ phase: "ready", autoUpdateEnabled: true, ...NEW }),
+      false,
+    ),
+    null,
+  );
+  assert.equal(
+    discardUpdateAction(status({ phase: "ready", supported: false, ...NEW }), false),
+    null,
+  );
+  assert.equal(discardUpdateAction(null, false), null);
+  for (const phase of [
+    "idle",
+    "checking",
+    "up_to_date",
+    "available",
+    "installing",
+  ] as const) {
+    assert.equal(
+      discardUpdateAction(status({ phase, autoUpdateEnabled: false, ...NEW }), false),
+      null,
+      `${phase} offers no discard action`,
+    );
+  }
+  for (const errorKind of ["check", "download", null] as const) {
+    assert.equal(
+      discardUpdateAction(
+        status({ phase: "error", errorKind, autoUpdateEnabled: false, ...NEW }),
+        false,
+      ),
+      null,
+    );
+  }
+  // A failed install still holds its downloaded package: the manual path can
+  // discard it just like a ready package.
+  assert.equal(
+    discardUpdateAction(
+      status({ phase: "error", errorKind: "install", autoUpdateEnabled: false, ...NEW }),
+      false,
+    ),
+    "discard",
+  );
+});
+
+test("manual discard labels distinguish an in-flight cancel from a ready discard", () => {
+  assert.equal(discardUpdateLabel("cancel"), "取消下载");
+  assert.equal(discardUpdateLabel("discard"), "丢弃更新包");
 });
 
 test("prompt warning and restart confirmation copy handle singular and plural", () => {

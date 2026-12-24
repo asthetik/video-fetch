@@ -71,3 +71,55 @@ test("cancelPendingSignal records the scheduling signal and uses the pure cancel
     "cancelling a debounce must re-evaluate the gate for the current input",
   );
 });
+
+test("the pending URL reaches the gate on the debounced path too", () => {
+  const schedule =
+    /const scheduleResolve = useCallback\(([\s\S]*?)\n    \[cancelDebounce/.exec(
+      src,
+    )?.[1] ?? "";
+  assert.match(
+    schedule,
+    /gateInputChange\(\s*gateRef\.current,\s*nextUrl,\s*pendingRef\.current,?\s*\)/,
+    "an input change back to the URL already resolving must not restart it",
+  );
+});
+
+test("clearing a debounce timer nulls its refs through one helper", () => {
+  const helper =
+    /const cancelDebounce = useCallback\(\(\) => \{([\s\S]*?)\n  \}, \[\]\);/.exec(
+      src,
+    )?.[1] ?? "";
+  assert.match(helper, /clearTimeout\(debounceRef\.current\)/);
+  assert.match(helper, /debounceRef\.current = null;/);
+  assert.match(helper, /debounceCancelSignalRef\.current = undefined;/);
+  assert.match(
+    src,
+    /lastResetRef\.current = resetSignal;\s*cancelDebounce\(\);/,
+    "reset must clear through the helper",
+  );
+  assert.match(
+    src,
+    /useEffect\(\(\) => \{\s*return cancelDebounce;\s*\}, \[cancelDebounce\]\);/,
+    "unmount cleanup must clear through the helper",
+  );
+});
+
+test("retry and submit clear the debounce through the ref-nulling helper", () => {
+  for (const [name, body] of [
+    ["handleRetry", /function handleRetry\(\) \{([\s\S]*?)\n  \}/.exec(src)?.[1] ?? ""],
+    ["handleSubmit", /function handleSubmit\(\) \{([\s\S]*?)\n  \}/.exec(src)?.[1] ?? ""],
+  ] as const) {
+    assert.match(body, /cancelDebounce\(\);/, `${name} must clear through cancelDebounce`);
+    assert.doesNotMatch(
+      body,
+      /clearTimeout\(/,
+      `${name} must not clear the timer while leaving its stale ref behind`,
+    );
+  }
+  const schedule =
+    /const scheduleResolve = useCallback\(([\s\S]*?)\n    \[cancelDebounce/.exec(
+      src,
+    )?.[1] ?? "";
+  assert.match(schedule, /cancelDebounce\(\);/);
+  assert.doesNotMatch(schedule, /clearTimeout\(/);
+});

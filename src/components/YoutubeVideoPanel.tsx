@@ -59,6 +59,7 @@ export function YoutubeVideoPanel({
   const [loading, setLoading] = useState(true);
   const [moreLoading, setMoreLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [moreError, setMoreError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Map<string, YoutubeVideoItem>>(
     new Map(),
   );
@@ -81,7 +82,6 @@ export function YoutubeVideoPanel({
   const selectAllRef = useRef<HTMLInputElement>(null);
   const summaryRef = useRef<HTMLParagraphElement>(null);
   const enqueueErrorRef = useRef<HTMLParagraphElement>(null);
-  const selectionNoticeRef = useRef<HTMLParagraphElement>(null);
   const onUploaderRef = useRef(onUploader);
   onUploaderRef.current = onUploader;
 
@@ -92,19 +92,24 @@ export function YoutubeVideoPanel({
       const requestId = requestIdRef.current + 1;
       requestIdRef.current = requestId;
       setError(null);
+      setMoreError(null);
       if (append) {
         setMoreLoading(true);
       } else {
         setLoading(true);
       }
       try {
-        const result = await api.youtubeListVideos(url, page);
+        const backendRequestId = await api.nextResolveId();
+        if (requestIdRef.current !== requestId) return;
+        const result = await api.youtubeListVideos(url, page, backendRequestId);
         if (requestIdRef.current !== requestId) return;
         pageRef.current = page;
         setError(null);
         setTitle(result.title);
-        setUploader(result.uploader);
+        // An appended page may omit the channel header; keep the name the
+        // first page resolved so the header and batch uploader stay usable.
         if (result.uploader) {
+          setUploader(result.uploader);
           onUploaderRef.current?.(result.uploader);
         }
         setTotal(result.total);
@@ -120,7 +125,12 @@ export function YoutubeVideoPanel({
       } catch (err) {
         if (requestIdRef.current !== requestId) return;
         failedReqRef.current = { page, append };
-        setError(toErrorMessage(err));
+        const message = toErrorMessage(err);
+        if (append) {
+          setMoreError(message);
+        } else {
+          setError(message);
+        }
       } finally {
         if (requestIdRef.current === requestId) {
           inFlightRef.current = false;
@@ -149,6 +159,7 @@ export function YoutubeVideoPanel({
     setTotal(null);
     setHasMore(false);
     setError(null);
+    setMoreError(null);
     setEnqueueError(null);
     setSelectionNotice(null);
     selectedRef.current = new Map();
@@ -226,10 +237,8 @@ export function YoutubeVideoPanel({
   }, [summary]);
 
   useEffect(() => {
-    for (const node of [enqueueErrorRef.current, selectionNoticeRef.current]) {
-      node?.scrollIntoView({ block: "nearest" });
-    }
-  }, [enqueueError, selectionNotice]);
+    enqueueErrorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [enqueueError]);
 
   useEffect(() => {
     if (selectAllRef.current) {
@@ -251,6 +260,11 @@ export function YoutubeVideoPanel({
   ]
     .filter(Boolean)
     .join(" · ");
+
+  function retryFailedRequest() {
+    const failed = failedReqRef.current;
+    void loadPage(failed.page, failed.append);
+  }
 
   return (
     <>
@@ -294,10 +308,7 @@ export function YoutubeVideoPanel({
             type="button"
             className="btn btn-sm"
             style={{ marginLeft: "0.5rem" }}
-            onClick={() => {
-              const failed = failedReqRef.current;
-              void loadPage(failed.page, failed.append);
-            }}
+            onClick={retryFailedRequest}
           >
             重试
           </button>
@@ -353,7 +364,7 @@ export function YoutubeVideoPanel({
         </ul>
       )}
 
-      {!loading && !error && hasMore && (
+      {!loading && !error && !moreError && hasMore && (
         <div className="space-more">
           <button
             type="button"
@@ -370,11 +381,32 @@ export function YoutubeVideoPanel({
         </div>
       )}
 
+      {!loading && moreError && (
+        <div className="space-more">
+          <p className="url-hint error" role="alert">
+            {moreError}
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ marginLeft: "0.5rem" }}
+              onClick={retryFailedRequest}
+            >
+              重试
+            </button>
+          </p>
+        </div>
+      )}
+
       {selected.size > 0 && (
         <>
           <div className="space-batch-spacer" />
           <div className="space-batch-bar">
             <span>已选 {selected.size} 个</span>
+            {selectionNotice && (
+              <p className="url-hint error" role="alert">
+                {selectionNotice}
+              </p>
+            )}
             <div className="space-batch-actions">
               <button
                 type="button"
@@ -396,11 +428,6 @@ export function YoutubeVideoPanel({
         </>
       )}
 
-      {selectionNotice && (
-        <p className="url-hint error" role="alert" ref={selectionNoticeRef}>
-          {selectionNotice}
-        </p>
-      )}
       {enqueueError && (
         <p className="url-hint error" role="alert" ref={enqueueErrorRef}>
           {enqueueError}

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   formatHistoryTime,
   groupHistoryByDate,
@@ -488,6 +489,84 @@ test("formatHistoryTime shows HH:MM for today/yesterday, MM-DD HH:MM older, — 
     "11-28 20:15",
   );
   assert.equal(formatHistoryTime(job("d", null), NOW), "—");
+});
+
+test("formatHistoryTime keeps the date for a batch child from another day than its section anchor", () => {
+  // A batch straddling midnight renders under the newest child's section
+  // (今天 · 12月24日): its 12-23 child must not read as today's 23:50.
+  const anchor = job("newest", stampAt(12, 24, 0, 10));
+  const child = job("older-child", stampAt(12, 23, 23, 50));
+  assert.equal(formatHistoryTime(child, NOW, anchor), "12-23 23:50");
+  assert.equal(formatHistoryTime(anchor, NOW, anchor), "00:10");
+  assert.equal(
+    formatHistoryTime(job("same-day", stampAt(12, 24, 0, 5)), NOW, anchor),
+    "00:05",
+  );
+  assert.equal(
+    formatHistoryTime(job("two-days", stampAt(12, 22, 8, 5)), NOW, anchor),
+    "12-22 08:05",
+  );
+  assert.equal(formatHistoryTime(job("none", null), NOW, anchor), "—");
+});
+
+test("day buckets and row times use calendar days across a DST spring-forward", () => {
+  // Run in a zone with a 23-hour spring-forward day (Europe/Berlin,
+  // 2026-03-29) regardless of the host timezone: local-midnight millisecond
+  // math floors 2026-03-29 to 0 days ago and 2026-03-23 to 6 days ago.
+  const moduleUrl = new URL("./historyGroup.ts", import.meta.url).href;
+  const script = `
+    import assert from "node:assert/strict";
+    import {
+      formatHistoryTime,
+      groupHistoryByDate,
+    } from ${JSON.stringify(moduleUrl)};
+    const NOW = new Date(2026, 2, 30, 12, 0, 0);
+    const stampAt = (day, hour, minute = 0) =>
+      new Date(2026, 2, day, hour, minute).toISOString().slice(0, 19).replace("T", " ");
+    const job = (id, createdAt) => ({
+      id,
+      url: "u",
+      video_id: "v",
+      page_index: 1,
+      format_id: "f",
+      title: id,
+      uploader: "",
+      output_template: "t",
+      status: "done",
+      progress: 1,
+      created_at: createdAt,
+      batch_id: null,
+      platform: "bilibili",
+    });
+    const sections = groupHistoryByDate(
+      [
+        job("today", stampAt(30, 9)),
+        job("yesterday", stampAt(29, 22)),
+        job("week-ago", stampAt(23, 8)),
+      ],
+      { now: NOW },
+    );
+    assert.deepEqual(
+      sections.map((s) => s.label),
+      ["今天 · 3月30日", "昨天 · 3月29日", "2026年3月"],
+    );
+    assert.equal(formatHistoryTime(job("yesterday", stampAt(29, 22)), NOW), "22:00");
+    assert.equal(
+      formatHistoryTime(job("two-days-back", stampAt(28, 22)), NOW),
+      "03-28 22:00",
+    );
+    console.log("ok");
+  `;
+  const output = execFileSync(
+    process.execPath,
+    ["--input-type=module", "-e", script],
+    {
+      env: { ...process.env, TZ: "Europe/Berlin" },
+      encoding: "utf8",
+      timeout: 30_000,
+    },
+  );
+  assert.equal(output.trim(), "ok");
 });
 
 test("empty input yields no sections", () => {

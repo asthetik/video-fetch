@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { SourceGlyph } from "./SourceGlyph";
 import {
   EMPTY_RESOLVE_GATE,
@@ -9,6 +9,7 @@ import {
   type ResolveGate,
 } from "../lib/resolveGate";
 import { isRetryVisible } from "../lib/retryButton";
+import { isImeComposing } from "../lib/bilibiliScroll";
 
 interface UrlBarProps {
   url: string;
@@ -70,6 +71,18 @@ export function UrlBar({
   const cancelledUrlRef = useRef<string | null>(null);
   const lastCollectionsOpenRef = useRef(collectionsOpen);
   const lastFocusRef = useRef(focusToken ?? 0);
+  const urlInputId = `video-url-${useId()}`;
+
+  // Clearing a timer must also drop the ref it was stored in: the cancel
+  // layout effect treats a non-null ref as an armed debounce, so a stale one
+  // lets a later collections toggle cancel nothing and re-run its URL.
+  const cancelDebounce = useCallback(() => {
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+    }
+    debounceRef.current = null;
+    debounceCancelSignalRef.current = undefined;
+  }, []);
 
   const runResolve = useCallback(
     (trimmed: string) => {
@@ -120,10 +133,12 @@ export function UrlBar({
 
   const scheduleResolve = useCallback(
     (nextUrl: string) => {
-      if (debounceRef.current) {
-        clearTimeout(debounceRef.current);
-      }
-      const { schedule, gate } = gateInputChange(gateRef.current, nextUrl);
+      cancelDebounce();
+      const { schedule, gate } = gateInputChange(
+        gateRef.current,
+        nextUrl,
+        pendingRef.current,
+      );
       gateRef.current = gate;
       if (schedule) {
         debounceCancelSignalRef.current = cancelSignalRef.current;
@@ -136,16 +151,12 @@ export function UrlBar({
       }
       handleSkippedSchedule(nextUrl);
     },
-    [handleSkippedSchedule, runResolve],
+    [cancelDebounce, handleSkippedSchedule, runResolve],
   );
 
   useEffect(() => {
-    return () => {
-      if (debounceRef.current) {
-        clearTimeout(debounceRef.current);
-      }
-    };
-  }, []);
+    return cancelDebounce;
+  }, [cancelDebounce]);
 
   // 新建下载: a fresh composer must not remember the previous link as already
   // resolved, nor let a pending debounce fire into the cleared input.
@@ -154,17 +165,13 @@ export function UrlBar({
       return;
     }
     lastResetRef.current = resetSignal;
-    if (debounceRef.current) {
-      clearTimeout(debounceRef.current);
-      debounceRef.current = null;
-      debounceCancelSignalRef.current = undefined;
-    }
+    cancelDebounce();
     cancelledUrlRef.current = null;
     gateRef.current = EMPTY_RESOLVE_GATE;
     pendingRef.current = null;
     attemptRef.current += 1;
     resultShownRef.current = false;
-  }, [resetSignal]);
+  }, [cancelDebounce, resetSignal]);
 
   useLayoutEffect(() => {
     if (
@@ -222,9 +229,7 @@ export function UrlBar({
     if (!trimmed) {
       return;
     }
-    if (debounceRef.current) {
-      clearTimeout(debounceRef.current);
-    }
+    cancelDebounce();
     // Retry bypasses the dedup gate: an error state must always re-run.
     runResolve(trimmed);
   }
@@ -234,14 +239,16 @@ export function UrlBar({
     if (!trimmed || loading) {
       return;
     }
-    if (debounceRef.current) {
-      clearTimeout(debounceRef.current);
-      debounceRef.current = null;
-    }
+    cancelDebounce();
     // Same gate as the debounced path: Enter flushes a pending resolve now,
     // retries after a failure, and does nothing while the remembered URL's
-    // result is already on screen (resolving again would only blank the card).
-    const { schedule, gate } = gateInputChange(gateRef.current, trimmed);
+    // result is on screen or the same URL is still resolving (resolving
+    // again would only blank the card and supersede the in-flight work).
+    const { schedule, gate } = gateInputChange(
+      gateRef.current,
+      trimmed,
+      pendingRef.current,
+    );
     gateRef.current = gate;
     if (schedule) {
       runResolve(trimmed);
@@ -257,14 +264,14 @@ export function UrlBar({
           {icon ?? <SourceGlyph icon="bilibili" className="composer-glyph" />}
           <input
             ref={inputRef}
-            id="video-url"
+            id={urlInputId}
             aria-label="视频链接"
             type="url"
             placeholder={placeholder}
             value={url}
             onChange={(e) => handleChange(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              if (e.key === "Enter" && !isImeComposing(e.nativeEvent)) {
                 e.preventDefault();
                 handleSubmit();
               }

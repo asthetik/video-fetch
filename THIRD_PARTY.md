@@ -46,7 +46,7 @@ Video Fetch（影取）在发版包中捆绑以下独立可执行文件与字体
 | 常量 | 当前取值 |
 |------|---------|
 | `FFMPEG_VERSION` | `9.1` |
-| `FFMPEG_BTBN_TAG` | `autobuild-2026-12-12-12-49` |
+| `FFMPEG_BTBN_TAG` | `autobuild-2026-12-24-14-01` |
 | `FFMPEG_MACOS_BUILD` | `1795207104_9.1` |
 | `FFMPEG_MACOS_SIGNER` | `Martin Riedl` |
 | `FFMPEG_MACOS_TEAM_ID` | `KU3N25YGLU` |
@@ -64,7 +64,7 @@ BtbN 构建文件名含 `gpl`，表示包含 GPL 许可组件；若需严格 LGP
 
 | 项目 | 说明 |
 |------|------|
-| **JetBrains Mono** | **用途**：数据等宽字体（清晰度、体积、速度等数字）。<br>**上游**：https://www.jetbrains.com/lp/mono/<br>**许可证**：[SIL Open Font License 1.1](https://github.com/JetBrains/JetBrainsMono/blob/master/OFL.txt)<br>**本仓库获取方式**：npm 包 `@fontsource/jetbrains-mono`（400/500 字重，随构建打包）。 |
+| **JetBrains Mono** | **用途**：数据等宽字体（清晰度、体积、速度等数字）。<br>**上游**：https://www.jetbrains.com/lp/mono/<br>**许可证**：[SIL Open Font License 1.1](https://github.com/JetBrains/JetBrainsMono/blob/master/OFL.txt)<br>**本仓库获取方式**：npm 包 `@fontsource/jetbrains-mono`（400/500/600 字重，随构建打包）。 |
 
 界面正文使用系统字体栈（不随包分发界面字体）；仅数据等宽字体 JetBrains Mono 随构建打包。
 

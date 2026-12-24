@@ -35,6 +35,10 @@ test("IPC wrappers call the four update commands with the expected argument name
     tauri,
     /installUpdate: \(force: boolean\) =>\s*invoke<InstallOutcome>\("install_update", \{ force \}\)/,
   );
+  assert.match(
+    tauri,
+    /discardUpdate: \(\) => invoke<UpdateStatus>\("discard_update"\)/,
+  );
 });
 
 test("the update hook subscribes once through the listener bag and drops stale responses", () => {
@@ -131,6 +135,30 @@ test("About wires each update action to the controller and gates the switch on s
     /<p className="settings-hint">\s*\{unsupportedUpdateHint\(status\)\}\s*<\/p>/,
     "unsupported installs explain the disabled switch without implying a new version",
   );
+});
+
+test("About offers a manual cancel/discard action while auto-update is off", () => {
+  assert.match(
+    about,
+    /const discardAction = discardUpdateAction\(\s*status,\s*settings\?\.auto_update_enabled \?\? null,\s*\);/,
+  );
+  assert.match(about, /data-action="discard-update"/);
+  assert.match(about, /discardUpdateLabel\(discardAction\)/);
+  const start = about.indexOf("function discardUpdate() {");
+  assert.ok(start > 0, "discardUpdate handler missing");
+  const end = about.indexOf("\n  }", start);
+  assert.match(
+    about,
+    /data-action="discard-update"[\s\S]{0,160}?onClick=\{discardUpdate\}/,
+    "the discard button must be wired to its handler",
+  );
+  const block = about.slice(start, end);
+  assert.match(
+    block,
+    /void update\.discard\(\);/,
+    "discard must call the backend cancel/discard command without touching the switch",
+  );
+  assert.match(hook, /api\.discardUpdate\(\)/);
 });
 
 test("SettingsModal passes the draft and update controller into About", () => {
@@ -264,7 +292,35 @@ test("Sidebar renders the badge only on the 关于 row and keeps the row the sin
 });
 
 test("prompt card and installing overlay render their pinned copy and actions", () => {
-  assert.match(prompt, /if \(!status \|\| !promptVisible\(status, dismissedVersion\)\) \{\s*return null;/);
+  assert.match(
+    prompt,
+    /const visible = status !== null && promptVisible\(status, dismissedVersion\);/,
+  );
+  assert.match(prompt, /if \(!status \|\| !visible\) \{\s*return null;/);
+  // Mount/unmount is announced after commit so floating corner controls can
+  // re-measure around the card (see backTop.test.ts).
+  assert.match(
+    prompt,
+    /window\.dispatchEvent\(\s*new CustomEvent<boolean>\(UPDATE_PROMPT_CHANGE_EVENT, \{ detail: true \}\),?\s*\);/,
+  );
+  assert.match(
+    prompt,
+    /window\.dispatchEvent\(\s*new CustomEvent<boolean>\(UPDATE_PROMPT_CHANGE_EVENT, \{ detail: false \}\),?\s*\);/,
+  );
+  assert.match(
+    prompt,
+    /className="update-prompt"\s+ref=\{cardRef\}/,
+    "the measured card must be the rendered prompt element",
+  );
+  assert.match(
+    prompt,
+    /root\.style\.setProperty\("--update-prompt-offset", `\$\{height \+ 28\}px`\);/,
+    "the prompt publishes its measured height so bottom controls can clear it",
+  );
+  assert.match(
+    prompt,
+    /root\.style\.removeProperty\("--update-prompt-offset"\);/,
+  );
   assert.match(prompt, /新版本 v\{version\} 已下载/);
   assert.match(prompt, /重启应用以完成更新。/);
   assert.match(prompt, /onClick=\{\(\) => onLater\(version\)\}/);

@@ -62,8 +62,16 @@ function parseUtc(raw: string): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-function startOfDay(d: Date): number {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+/**
+ * Local calendar day ordinal (days since 1970-01-01) computed from the local
+ * Y/M/D fields. Day arithmetic on this ordinal is DST-proof; subtracting
+ * local midnight timestamps would see a spring-forward day as 23 hours and
+ * floor it into the wrong day bucket.
+ */
+function localDayOrdinal(d: Date): number {
+  return Math.floor(
+    Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000,
+  );
 }
 
 function createdMs(job: DownloadJob): number {
@@ -227,10 +235,14 @@ export function historyJobLabel(
 /**
  * Row time text: "HH:MM" for today/yesterday (the section label carries the
  * date), "MM-DD HH:MM" for older rows, and "—" for rows without created_at.
+ * `sectionAnchor` is the row whose day labels the surrounding section (a
+ * batch's newest row): a child from another local day keeps its MM-DD so it
+ * cannot read as a time inside the anchor's day.
  */
 export function formatHistoryTime(
   job: Pick<DownloadJob, "created_at">,
   now: Date = new Date(),
+  sectionAnchor: Pick<DownloadJob, "created_at"> | null = null,
 ): string {
   const d = job.created_at ? parseUtc(job.created_at) : null;
   if (!d) {
@@ -238,8 +250,13 @@ export function formatHistoryTime(
   }
   const hh = String(d.getHours()).padStart(2, "0");
   const mm = String(d.getMinutes()).padStart(2, "0");
-  const days = Math.floor((startOfDay(now) - startOfDay(d)) / 86_400_000);
-  if (days <= 1) {
+  const days = localDayOrdinal(now) - localDayOrdinal(d);
+  const anchor = sectionAnchor?.created_at
+    ? parseUtc(sectionAnchor.created_at)
+    : null;
+  const offAnchorDay =
+    anchor !== null && localDayOrdinal(anchor) !== localDayOrdinal(d);
+  if (days <= 1 && !offAnchorDay) {
     return `${hh}:${mm}`;
   }
   const month = String(d.getMonth() + 1).padStart(2, "0");
@@ -293,18 +310,18 @@ interface BucketMeta {
   label: string;
 }
 
-function bucketMetaFor(job: DownloadJob, nowDay: number): BucketMeta {
+function bucketMetaFor(job: DownloadJob, nowOrdinal: number): BucketMeta {
   const d = job.created_at ? parseUtc(job.created_at) : null;
   if (!d) {
     return { key: "unknown", category: 2, order: 0, label: "时间未知" };
   }
-  const dayStart = startOfDay(d);
-  const days = Math.floor((nowDay - dayStart) / 86_400_000);
+  const ordinal = localDayOrdinal(d);
+  const days = nowOrdinal - ordinal;
   if (days <= 6) {
     return {
-      key: `day:${dayStart}`,
+      key: `day:${ordinal}`,
       category: 0,
-      order: dayStart,
+      order: ordinal,
       label: dayLabel(d, days),
     };
   }
@@ -337,7 +354,7 @@ export function groupHistoryByDate(
   options: GroupHistoryOptions = {},
 ): HistorySection[] {
   const now = options.now ?? new Date();
-  const nowDay = startOfDay(now);
+  const nowOrdinal = localDayOrdinal(now);
   const pool = options.allJobs ?? jobs;
   const byBatch = new Map<string, DownloadJob[]>();
   for (const job of pool) {
@@ -370,7 +387,7 @@ export function groupHistoryByDate(
   >();
 
   for (const job of ordered) {
-    const meta = bucketMetaFor(job, nowDay);
+    const meta = bucketMetaFor(job, nowOrdinal);
     if (job.batch_id) {
       const existing = batches.get(job.batch_id);
       if (existing) {

@@ -13,6 +13,8 @@ import {
 import { api } from "../../lib/tauri";
 import {
   describeUpdate,
+  discardUpdateAction,
+  discardUpdateLabel,
   showUpdateNotes,
   unsupportedUpdateHint,
   type UpdateAction,
@@ -118,6 +120,10 @@ export function AboutSection({
   const autoUpdateOn =
     (settings?.auto_update_enabled ?? false) && status?.supported === true;
   const version = status?.availableVersion ?? null;
+  const discardAction = discardUpdateAction(
+    status,
+    settings?.auto_update_enabled ?? null,
+  );
 
   const runAction = useCallback(
     async (action: UpdateAction, opener?: HTMLElement) => {
@@ -154,6 +160,21 @@ export function AboutSection({
     // Patch is immediate (no debounce): the backend starts or discards the
     // background download when save_settings applies the new value.
     draft.patch({ auto_update_enabled: !settings.auto_update_enabled });
+  }
+
+  function discardUpdate() {
+    if (
+      !settings ||
+      !status?.supported ||
+      settings.auto_update_enabled ||
+      status.autoUpdateEnabled ||
+      !discardAction
+    ) {
+      return;
+    }
+    // Discards the in-flight download or ready package directly; the switch
+    // stays off and the returned snapshot updates the card.
+    void update.discard();
   }
 
   let actionButton = null;
@@ -242,8 +263,25 @@ export function AboutSection({
                 <div className="set-name">版本</div>
                 <div className="set-desc">{copy.desc}</div>
               </div>
-              <div className="set-control">{actionButton}</div>
+              <div className="set-control">
+                {discardAction ? (
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    data-action="discard-update"
+                    onClick={discardUpdate}
+                  >
+                    {discardUpdateLabel(discardAction)}
+                  </button>
+                ) : null}
+                {actionButton}
+              </div>
             </div>
+            {status?.phase === "downloading" && status.progress !== null ? (
+              <div className="progress">
+                <span style={{ width: `${status.progress}%` }} />
+              </div>
+            ) : null}
             {copy.hint ? <p className="settings-hint warn">{copy.hint}</p> : null}
             {status && !status.supported ? (
               <p className="settings-hint">
@@ -253,7 +291,14 @@ export function AboutSection({
             {status && version && showUpdateNotes(status) ? (
               <div className="update-notes">
                 {status.notes ? (
-                  <p className="update-notes-text">{status.notes}</p>
+                  <div
+                    className="update-notes-scroll"
+                    role="region"
+                    aria-label="更新说明"
+                    tabIndex={0}
+                  >
+                    <p className="update-notes-text">{status.notes}</p>
+                  </div>
                 ) : null}
                 <button
                   type="button"
@@ -263,11 +308,6 @@ export function AboutSection({
                   查看更新说明
                   <ExternalLink size={12} strokeWidth={2} aria-hidden="true" />
                 </button>
-              </div>
-            ) : null}
-            {status?.phase === "downloading" && status.progress !== null ? (
-              <div className="progress">
-                <span style={{ width: `${status.progress}%` }} />
               </div>
             ) : null}
           </div>

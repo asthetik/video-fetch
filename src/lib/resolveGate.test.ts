@@ -34,6 +34,24 @@ test("a repeat of the last successful resolve is not scheduled again", () => {
   assert.equal(repeat.schedule, false);
 });
 
+test("the URL already resolving is not scheduled again", () => {
+  // A partial result is already on screen while the resolve is in flight;
+  // a repeat Enter or input churn for the same URL must not restart it.
+  const first = gateInputChange(EMPTY_RESOLVE_GATE, URL_A);
+  assert.equal(first.schedule, true);
+  assert.equal(gateInputChange(first.gate, URL_A, URL_A).schedule, false);
+  assert.equal(
+    gateInputChange(first.gate, URL_A, URL_B).schedule,
+    true,
+    "another URL in flight does not suppress a new URL's resolve",
+  );
+  assert.deepEqual(
+    gateInputChange(EMPTY_RESOLVE_GATE, "  ", URL_A),
+    { schedule: false, gate: EMPTY_RESOLVE_GATE },
+    "clearing the input drops the gate even while a resolve is pending",
+  );
+});
+
 test("re-pasting the same URL after a failed resolve schedules a new attempt", () => {
   // A6 dead-end: paste while offline -> error -> network recovers -> re-paste
   // the same link must resolve again instead of doing absolutely nothing.

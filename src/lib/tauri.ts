@@ -107,6 +107,7 @@ export const api = {
   getUpdateStatus: () => invoke<UpdateStatus>("get_update_status"),
   checkUpdate: () => invoke<UpdateStatus>("check_update"),
   startUpdateDownload: () => invoke<UpdateStatus>("start_update_download"),
+  discardUpdate: () => invoke<UpdateStatus>("discard_update"),
   installUpdate: (force: boolean) =>
     invoke<InstallOutcome>("install_update", { force }),
   saveSettings: (settings: AppSettings) => invoke<void>("save_settings", { settings }),
@@ -136,8 +137,20 @@ export const api = {
   pickCookiesFile: () => invoke<string>("pick_cookies_file"),
   detectUrl: (url: string) => invoke<UrlKind>("detect_url", { url }),
   spaceInfo: (mid: number) => invoke<SpaceInfo>("space_info", { mid }),
-  spaceListVideos: (mid: number, pn: number, keyword: string, order: string) =>
-    invoke<SpacePage>("space_list_videos", { mid, pn, keyword, order }),
+  spaceListVideos: (
+    mid: number,
+    pn: number,
+    keyword: string,
+    order: string,
+    requestId: number,
+  ) =>
+    invoke<SpacePage>("space_list_videos", {
+      mid,
+      pn,
+      keyword,
+      order,
+      requestId,
+    }),
   bilibiliFavoritesFolders: () =>
     invoke<FavoriteFolder[]>("bilibili_favorites_folders"),
   bilibiliFavoriteVideos: (
@@ -163,10 +176,14 @@ export const api = {
     /** Queue label source; defaults to the space batch label. */
     source?: "space" | "favorites" | "watchlater";
   }) => invoke<BatchEnqueueResult>("bilibili_enqueue_batch", { args }),
-  youtubeListVideos: (url: string, page: number) =>
-    invoke<YoutubeListPage>("youtube_list_videos", { url, page }),
-  youtubeListPlaylists: (url: string, page: number) =>
-    invoke<YoutubePlaylistPage>("youtube_list_playlists", { url, page }),
+  youtubeListVideos: (url: string, page: number, requestId: number) =>
+    invoke<YoutubeListPage>("youtube_list_videos", { url, page, requestId }),
+  youtubeListPlaylists: (url: string, page: number, requestId: number) =>
+    invoke<YoutubePlaylistPage>("youtube_list_playlists", {
+      url,
+      page,
+      requestId,
+    }),
   youtubeEnqueueBatch: (args: {
     items: YoutubeBatchItem[];
     format_id: string;

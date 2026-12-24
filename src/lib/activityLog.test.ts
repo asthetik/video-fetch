@@ -6,11 +6,24 @@ import {
   type UiLogEvent,
 } from "./activityLog.ts";
 
-test("logTimeLabel trims RFC3339 and space-separated timestamps to HH:MM:SS", () => {
-  assert.equal(logTimeLabel("2026-12-15T22:41:08.123+08:00"), "22:41:08");
-  assert.equal(logTimeLabel("2026-12-15 22:41:08"), "22:41:08");
+test("logTimeLabel keeps the date with RFC3339 and space-separated timestamps", () => {
+  assert.equal(
+    logTimeLabel("2026-12-15T22:41:08.123+08:00"),
+    "12-15 22:41:08",
+  );
+  assert.equal(logTimeLabel("2026-12-15 22:41:08"), "12-15 22:41:08");
   assert.equal(logTimeLabel("22:41:08"), "22:41:08");
   assert.equal(logTimeLabel("opaque"), "opaque");
+});
+
+test("logTimeLabel disambiguates rotated-file rows from different days", () => {
+  // Size-rotated app.old.log can span days: identical clock times must not
+  // collapse to the same label.
+  const dayOne = logTimeLabel("2026-12-14T22:41:08.123+08:00");
+  const dayTwo = logTimeLabel("2026-12-15T22:41:08.123+08:00");
+  assert.notEqual(dayOne, dayTwo);
+  assert.equal(dayOne, "12-14 22:41:08");
+  assert.equal(dayTwo, "12-15 22:41:08");
 });
 
 test("logUi defaults to error level (whitelist-safe default)", async () => {

@@ -34,6 +34,7 @@ export function YoutubePlaylistsPanel({
   const [loading, setLoading] = useState(true);
   const [moreLoading, setMoreLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [moreError, setMoreError] = useState<string | null>(null);
   const requestIdRef = useRef(0);
   const inFlightRef = useRef(false);
   const pageRef = useRef(1);
@@ -51,15 +52,19 @@ export function YoutubePlaylistsPanel({
       const requestId = requestIdRef.current + 1;
       requestIdRef.current = requestId;
       setError(null);
+      setMoreError(null);
       if (append) {
         setMoreLoading(true);
       } else {
         setLoading(true);
       }
       try {
+        const backendRequestId = await api.nextResolveId();
+        if (requestIdRef.current !== requestId) return;
         const result = await api.youtubeListPlaylists(
           channelTabUrl(channel, "playlists"),
           page,
+          backendRequestId,
         );
         if (requestIdRef.current !== requestId) return;
         pageRef.current = page;
@@ -80,7 +85,12 @@ export function YoutubePlaylistsPanel({
       } catch (err) {
         if (requestIdRef.current !== requestId) return;
         failedReqRef.current = { page, append };
-        setError(toErrorMessage(err));
+        const message = toErrorMessage(err);
+        if (append) {
+          setMoreError(message);
+        } else {
+          setError(message);
+        }
       } finally {
         if (requestIdRef.current === requestId) {
           inFlightRef.current = false;
@@ -98,6 +108,7 @@ export function YoutubePlaylistsPanel({
     setTotal(null);
     setHasMore(false);
     setError(null);
+    setMoreError(null);
     inFlightRef.current = false;
     void loadPage(1, false);
     return () => {
@@ -107,15 +118,27 @@ export function YoutubePlaylistsPanel({
     };
   }, [loadPage]);
 
+  // First load must settle before showing a count: while the request is in
+  // flight or has failed, "已加载 0 个播放列表" would misread as an empty tab.
+  const showCount =
+    items.length > 0 || total !== null || (!loading && !error);
+
+  function retryFailedRequest() {
+    const failed = failedReqRef.current;
+    void loadPage(failed.page, failed.append);
+  }
+
   return (
     <>
-      <div className="space-header">
-        <h2 className="page-title" tabIndex={-1}>
-          {total !== null
-            ? `共 ${total} 个播放列表`
-            : `已加载 ${items.length} 个播放列表`}
-        </h2>
-      </div>
+      {showCount && (
+        <div className="space-header">
+          <h2 className="page-title" tabIndex={-1}>
+            {total !== null
+              ? `共 ${total} 个播放列表`
+              : `已加载 ${items.length} 个播放列表`}
+          </h2>
+        </div>
+      )}
 
       {loading && (
         <p className="loading-text" role="status">
@@ -129,10 +152,7 @@ export function YoutubePlaylistsPanel({
             type="button"
             className="btn btn-sm"
             style={{ marginLeft: "0.5rem" }}
-            onClick={() => {
-              const failed = failedReqRef.current;
-              void loadPage(failed.page, failed.append);
-            }}
+            onClick={retryFailedRequest}
           >
             重试
           </button>
@@ -168,7 +188,7 @@ export function YoutubePlaylistsPanel({
         </ul>
       )}
 
-      {!loading && !error && hasMore && (
+      {!loading && !error && !moreError && hasMore && (
         <div className="space-more">
           <button
             type="button"
@@ -182,6 +202,22 @@ export function YoutubePlaylistsPanel({
                   total !== null ? `/${total}` : ""
                 }）`}
           </button>
+        </div>
+      )}
+
+      {!loading && moreError && (
+        <div className="space-more">
+          <p className="url-hint error" role="alert">
+            {moreError}
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ marginLeft: "0.5rem" }}
+              onClick={retryFailedRequest}
+            >
+              重试
+            </button>
+          </p>
         </div>
       )}
 

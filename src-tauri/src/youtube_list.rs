@@ -230,18 +230,27 @@ pub fn parse_flat_playlists(v: &Value, start: u64, end: u64) -> AppResult<Youtub
 
 /// Run yt-dlp's `--flat-playlist -J` window extraction and return the parsed
 /// JSON. Uses the bundled Deno runtime and never reads or materializes
-/// Bilibili cookies.
+/// Bilibili cookies. `is_current` is the request's platform claim: checked
+/// after the awaited runtime gate and after the child registers, so a
+/// superseded list fetch neither spawns late nor keeps running.
 async fn fetch_flat_json(
     children: &DownloadChildren,
     cfg: &YtDlpConfig,
     canonical_url: &str,
     start: u64,
     end: u64,
+    is_current: &(dyn Fn() -> bool + Send + Sync),
 ) -> AppResult<Value> {
     if !cfg.yt_dlp_path.exists() {
         return Err(AppError::Message(crate::ytdlp::missing_yt_dlp_message()));
     }
     crate::ytdlp::ensure_js_runtime_ready(cfg).await?;
+    if !is_current() {
+        return Err(AppError::with_kind(
+            crate::error::ErrorKind::Cancelled,
+            "列表请求已取消（有更新的请求）",
+        ));
+    }
 
     let mut cmd = crate::ytdlp::cfg_command(cfg, None, true);
     cmd.arg("--flat-playlist")
@@ -250,12 +259,13 @@ async fn fetch_flat_json(
         .arg(format!("{start}:{end}"));
     crate::ytdlp::arg_url(&mut cmd, canonical_url);
 
-    let output = crate::ytdlp::run_registered_output(
+    let output = crate::ytdlp::run_registered_output_checked(
         children,
         "list:youtube",
         cmd,
         METADATA_TIMEOUT,
         WAIT_EXIT_GRACE,
+        Some(is_current),
     )
     .await?;
     if !output.status.success() {
@@ -282,8 +292,9 @@ pub async fn fetch_collection_via_ytdlp(
     canonical_url: &str,
     start: u64,
     end: u64,
+    is_current: &(dyn Fn() -> bool + Send + Sync),
 ) -> AppResult<YoutubeListPage> {
-    let value = fetch_flat_json(children, cfg, canonical_url, start, end).await?;
+    let value = fetch_flat_json(children, cfg, canonical_url, start, end, is_current).await?;
     parse_flat_playlist(&value, start, end)
 }
 
@@ -295,8 +306,9 @@ pub async fn fetch_playlists_via_ytdlp(
     canonical_url: &str,
     start: u64,
     end: u64,
+    is_current: &(dyn Fn() -> bool + Send + Sync),
 ) -> AppResult<YoutubePlaylistPage> {
-    let value = fetch_flat_json(children, cfg, canonical_url, start, end).await?;
+    let value = fetch_flat_json(children, cfg, canonical_url, start, end, is_current).await?;
     parse_flat_playlists(&value, start, end)
 }
 
@@ -611,6 +623,7 @@ mod tests {
             "https://www.youtube.com/@up/playlists",
             1,
             50,
+            &|| true,
         )
         .await
         .unwrap();
@@ -660,6 +673,7 @@ mod tests {
             "https://www.youtube.com/playlist?list=PL123",
             1,
             50,
+            &|| true,
         )
         .await
         .unwrap();
@@ -706,6 +720,7 @@ exit 1
             "https://www.youtube.com/playlist?list=PL123",
             1,
             50,
+            &|| true,
         )
         .await
         .unwrap_err()
@@ -724,6 +739,7 @@ exit 1
             "https://www.youtube.com/playlist?list=PL123",
             1,
             50,
+            &|| true,
         )
         .await
         .unwrap_err()
@@ -741,10 +757,102 @@ exit 1
             "https://www.youtube.com/playlist?list=PL123",
             1,
             50,
+            &|| true,
         )
         .await
         .unwrap_err()
         .to_string();
         assert!(err.contains("yt-dlp"), "got: {err}");
+    }
+
+    /// R1-4 / R1-6: list commands surface the channel guidance for a missing
+    /// playlists tab and the shared missing-channel-or-playlist copy, not the
+    /// generic list retry failure.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn list_fetch_maps_missing_tab_and_missing_collection() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp");
+        let deno = dir.path().join("deno");
+        std::fs::write(&deno, b"x").unwrap();
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho 'ERROR: This channel does not have a playlists tab' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let children: DownloadChildren = Arc::new(crate::ytdlp::ChildRegistry::new());
+        let cfg = YtDlpConfig {
+            yt_dlp_path: script.clone(),
+            ffmpeg_path: None,
+            deno_path: Some(deno),
+        };
+
+        let no_tab = fetch_playlists_via_ytdlp(
+            &children,
+            &cfg,
+            "https://www.youtube.com/@up/playlists",
+            1,
+            50,
+            &|| true,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(no_tab.contains("频道"), "got: {no_tab}");
+        assert!(!no_tab.contains("列表获取失败"), "got: {no_tab}");
+
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho 'ERROR: The channel/playlist does not exist and the URL redirected to youtube.com home page' >&2\nexit 1\n",
+        )
+        .unwrap();
+        let missing = fetch_collection_via_ytdlp(
+            &children,
+            &cfg,
+            "https://www.youtube.com/@typo",
+            1,
+            50,
+            &|| true,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(missing.contains("频道或播放列表"), "got: {missing}");
+        assert!(
+            !missing.contains("播放列表不可访问"),
+            "a missing channel must not get playlist-only copy: {missing}"
+        );
+    }
+
+    #[test]
+    fn the_list_fetch_claim_gate_runs_after_the_runtime_gate_and_guards_the_child() {
+        let src = include_str!("youtube_list.rs").replace("\r\n", "\n");
+        let body = src
+            .split("async fn fetch_flat_json(")
+            .nth(1)
+            .expect("fetch_flat_json present")
+            .split("\n}\n")
+            .next()
+            .expect("fetch_flat_json body");
+        let runtime_pos = body
+            .find("ensure_js_runtime_ready(cfg).await?")
+            .expect("the runtime digest gate must be awaited");
+        let check_pos = body
+            .find("if !is_current()")
+            .expect("the claim gate must run");
+        let spawn_pos = body
+            .find("run_registered_output_checked(")
+            .expect("the child spawn must exist");
+        assert!(
+            runtime_pos < check_pos && check_pos < spawn_pos,
+            "the claim gate must sit between the awaited runtime gate and the spawn"
+        );
+        assert!(
+            body.contains("Some(is_current)"),
+            "the spawned child must carry the claim guard for the post-registration check"
+        );
     }
 }

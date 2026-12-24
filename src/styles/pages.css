@@ -802,6 +802,8 @@
   display: flex;
   flex-direction: column;
   gap: 18px;
+  /* Keeps the last rows scrollable clear of the lifted selection bar. */
+  padding-bottom: var(--update-prompt-offset, 0px);
 }
 
 /* ─── settings / about modal (scheme C) ─── */
@@ -1035,6 +1037,15 @@
 
 .field-input:focus-visible {
   box-shadow: inset 0 0 0 1.5px var(--blue);
+}
+
+/* Safari 15.0-15.2 (the minimumSystemVersion 12.0 floor) has no
+   :focus-visible; the base rule's outline:none would otherwise leave this
+   input with no focus indicator at all. */
+@supports not selector(:focus-visible) {
+  .field-input:focus {
+    box-shadow: inset 0 0 0 1.5px var(--blue);
+  }
 }
 
 /* The save-dir field can hold the placeholder as its only content (empty
@@ -1502,6 +1513,22 @@
   overflow-wrap: anywhere;
 }
 
+/* Bound long release notes (the unreleased preview is ~14k chars) so the
+   progress bar and actions above stay reachable without scrolling past the
+   whole notes body. Focusable because it scrolls. */
+.update-notes-scroll {
+  max-height: 152px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.update-notes-scroll:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
 .update-notes-link {
   align-self: flex-start;
   display: inline-flex;
@@ -1732,8 +1759,9 @@
 .log-view {
   margin: 0;
   padding: 6px 16px;
-  /* Room for the floating jump button over the tail lines. */
-  padding-bottom: 2.75rem;
+  /* Room for the floating jump button over the tail lines, including its
+     lift above the update prompt card. */
+  padding-bottom: calc(2.75rem + var(--update-prompt-offset, 0px));
   overflow: auto;
   flex: 1;
   min-height: 0;
@@ -1743,7 +1771,7 @@
 .logs-jump-bottom {
   position: absolute;
   right: 0.75rem;
-  bottom: 0.75rem;
+  bottom: max(0.75rem, var(--update-prompt-offset, 0px));
   box-shadow: var(--elev-panel);
 }
 
@@ -2037,14 +2065,16 @@
   padding: 0;
 }
 
-/* Height matches .space-batch-bar so the last rows clear the sticky bar. */
+/* Height matches .space-batch-bar so the last rows clear the sticky bar.
+   Both grow by `--update-prompt-offset` while the ready prompt card occupies
+   the bottom-right corner. */
 .space-batch-spacer {
-  height: 57px;
+  height: calc(57px + var(--update-prompt-offset, 0px));
 }
 
 .space-batch-bar {
   position: sticky;
-  bottom: 0;
+  bottom: var(--update-prompt-offset, 0px);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2518,14 +2548,15 @@
 
 /* Height matches .bili-batch-bar so the last rows clear the sticky bar. */
 .bili-batch-spacer {
-  height: 57px;
+  height: calc(57px + var(--update-prompt-offset, 0px));
 }
 
 .bili-batch-bar {
   /* Sticks to the viewport bottom while the list scrolls: the primary
-     action stays reachable from anywhere in a 300-item collection. */
+     action stays reachable from anywhere in a 300-item collection; lifts
+     above the update prompt card while it occupies the same corner. */
   position: sticky;
-  bottom: 0;
+  bottom: var(--update-prompt-offset, 0px);
   z-index: 2;
   flex: none;
   margin-top: 10px;
@@ -3006,7 +3037,7 @@
 
 .sel-bar {
   position: sticky;
-  bottom: 14px;
+  bottom: max(14px, var(--update-prompt-offset, 0px));
   z-index: 20;
   align-self: center;
   display: flex;

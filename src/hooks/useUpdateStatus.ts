@@ -14,6 +14,8 @@ export interface UpdateController {
   check: () => Promise<void>;
   /** Start the background download (no-op while already downloading). */
   download: () => Promise<void>;
+  /** Cancel an in-flight download or drop a ready package. */
+  discard: () => Promise<void>;
   /** Request install and restart; resolves with the backend's gate outcome. */
   install: (force: boolean) => Promise<InstallOutcome>;
   /** Re-fetch the snapshot (used to refresh `activeJobs` while prompting). */
@@ -92,10 +94,19 @@ export function useUpdateStatus(): UpdateController {
     }
   }, [refresh, runAndApply]);
 
+  const discard = useCallback(async () => {
+    try {
+      await runAndApply(() => api.discardUpdate());
+    } catch (err) {
+      toast.error("取消更新失败", { description: toErrorMessage(err) });
+      void refresh();
+    }
+  }, [refresh, runAndApply]);
+
   const install = useCallback(
     (force: boolean) => api.installUpdate(force),
     [],
   );
 
-  return { status, check, download, install, refresh };
+  return { status, check, download, discard, install, refresh };
 }

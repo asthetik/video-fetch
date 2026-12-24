@@ -300,7 +300,7 @@ test("D workbench grows with the page: one scroll region, sticky rail and batch 
   // The primary action stays reachable from anywhere in a 300-item list.
   assert.match(
     pagesCss,
-    /\.bili-batch-bar\s*\{[^}]*position: sticky;[^}]*bottom: 0;/,
+    /\.bili-batch-bar\s*\{[^}]*position: sticky;[^}]*bottom: var\(--update-prompt-offset, 0px\);/,
   );
   assert.match(collections, /className="bili-batch-spacer"/);
   assert.match(
@@ -429,7 +429,7 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
   assert.match(watchLaterLoader, /failed = true;\s*setError\(message\);/);
   assert.match(
     folderLoader,
-    /failedReqRef\.current = \{ pn, append \};\s*failed = true;\s*setError\(message\);/,
+    /failedReqRef\.current = \{ pn, append \};\s*failed = true;\s*if \(append\) \{\s*setMoreError\(message\);\s*\} else \{\s*setError\(message\);\s*\}/,
   );
   const resetEffect =
     /useEffect\(\(\) => \{\s*const pendingTop[\s\S]*?\}, \[activeTarget, keyword, order\]\);/.exec(
@@ -555,7 +555,7 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
   );
   assert.match(
     collections,
-    /function selectOrder\(value: FavoriteOrder\) \{\s*if \(order === value\) return;\s*setOrder\(value\);\s*scrollToWorkbench\(\{ armPending: true \}\);\s*\}/,
+    /function selectOrder\(value: FavoriteOrder\) \{\s*if \(order === value\) return;\s*setOrder\(value\);\s*scrollToWorkbench\(\{ armPending: true, focusTitle: false \}\);\s*\}/,
   );
   assert.match(collections, /onClick=\{\(\) => selectOrder\(value\)\}/);
   assert.match(
@@ -701,6 +701,237 @@ test("workbench status wiring uses the shared helper and scoped rail role", () =
     /if \(foldersError\) return folderListErrorText\(foldersError\);/,
   );
   assert.doesNotMatch(collections, /bili-rail-status error" role="alert"/);
+});
+
+test("switching sort order keeps keyboard focus on the sort control", () => {
+  const selectOrder =
+    /function selectOrder\(value: FavoriteOrder\) \{[\s\S]*?\n  \}/.exec(
+      collections,
+    )?.[0] ?? "";
+  assert.ok(selectOrder, "selectOrder body present");
+  assert.match(
+    selectOrder,
+    /scrollToWorkbench\(\{ armPending: true, focusTitle: false \}\);/,
+    "sorting must not move focus from the segmented control to the title",
+  );
+  // The default focusTitle=true path stays reserved for folder/Watch Later
+  // switches, which announce the newly displayed collection heading.
+  assert.doesNotMatch(selectOrder, /scrollToWorkbench\(\{ armPending: true \}\)/);
+});
+
+test("batch enqueue replies only apply to the panel that submitted them", () => {
+  for (const live of [
+    "const activeTargetRef = useRef(activeTarget);\n  activeTargetRef.current = activeTarget;",
+    "const keywordRef = useRef(keyword);\n  keywordRef.current = keyword;",
+    "const orderRef = useRef(order);\n  orderRef.current = order;",
+  ]) {
+    assert.ok(
+      collections.includes(live),
+      `live panel ref missing: ${live.split("\n")[0]}`,
+    );
+  }
+  const submit =
+    /async function handleBatchSubmit\([\s\S]*?\n  \}/.exec(collections)?.[0] ??
+    "";
+  assert.ok(submit, "handleBatchSubmit missing");
+  // Everything the reply must compare against is captured before the await.
+  assert.match(
+    submit,
+    /const submittedItems = \[\.\.\.selectedRef\.current\.values\(\)\];/,
+  );
+  assert.match(
+    submit,
+    /const submittedBvids = submittedItems\.map\(\(item\) => item\.bvid\);/,
+  );
+  assert.match(submit, /const submittedTarget = activeTarget;/);
+  assert.match(submit, /const submittedKeyword = keyword;/);
+  assert.match(submit, /const submittedOrder = order;/);
+  assert.match(
+    submit,
+    /const stillShowingPanel = \(\) =>\s*activeTargetRef\.current === submittedTarget &&\s*keywordRef\.current === submittedKeyword &&\s*orderRef\.current === submittedOrder;/,
+    "reply must compare the submitted panel identity with the displayed one",
+  );
+  const replyBranch = submit.slice(submit.indexOf("const stillShowingPanel"));
+  assert.equal(
+    (replyBranch.match(/setSummary\(/g) ?? []).length,
+    1,
+    "summary written once",
+  );
+  assert.equal(
+    (replyBranch.match(/setFailedItems\(/g) ?? []).length,
+    1,
+    "failure detail written once",
+  );
+  const apply =
+    /\n      if \(stillShowingPanel\(\)\) \{\s*const failedNote =[\s\S]*?setFailedItems\(result\.failed\);\s*\}/.exec(
+      submit,
+    )?.[0] ?? "";
+  assert.ok(
+    apply,
+    "summary and failure detail must be gated on the same panel",
+  );
+  // Only the submitted rows leave the selection; the queue callback still
+  // reports the enqueued count after a panel switch.
+  assert.match(
+    submit,
+    /\n      clearSubmittedSelection\(submittedBvids\);\s*onEnqueued\(result\.enqueued\);/,
+  );
+  assert.doesNotMatch(submit, /clearSelection\(\)/);
+  const clear =
+    /function clearSubmittedSelection\(bvids: readonly string\[\]\) \{[\s\S]*?\n  \}/.exec(
+      collections,
+    )?.[0] ?? "";
+  assert.ok(clear, "clearSubmittedSelection missing");
+  assert.match(
+    clear,
+    /const current = selectedRef\.current;\s*if \(!bvids\.some\(\(bvid\) => current\.has\(bvid\)\)\) return;/,
+  );
+  assert.match(
+    clear,
+    /const next = new Map\(current\);\s*for \(const bvid of bvids\) next\.delete\(bvid\);\s*updateSelected\(next, false\);/,
+    "must delete only the submitted bvids from the live selection",
+  );
+  assert.doesNotMatch(clear, /new Map\(\)/);
+  // A late rejection also stays out of the panel the user switched to, while
+  // an auth-expired rejection still reconciles the session.
+  assert.match(
+    submit,
+    /if \(stillShowingPanel\(\)\) \{\s*setEnqueueError\(message\);\s*\}\s*if \(isAuthExpiredError\(err\)\) \{\s*onAuthInvalid\(\);\s*\}/,
+  );
+});
+
+test("-101 keeps a retryable error when auth reconcile reports logged in", () => {
+  const folders =
+    /const loadFolders = useCallback\(async \(\) => \{[\s\S]*?\n  \}, \[onAuthInvalid\]\);/.exec(
+      collections,
+    )?.[0] ?? "";
+  assert.ok(folders, "loadFolders body present");
+  assert.match(
+    folders,
+    /setFoldersError\(message\);\s*if \(isAuthExpiredError\(err\)\) \{\s*onAuthInvalid\(\);\s*\}/,
+    "folder-list -101 must leave an error + retry before reconciling auth",
+  );
+  const watch =
+    /const loadWatchLater = useCallback\([\s\S]*?\n  \}, \[onAuthInvalid, clearSelection, order, keyword\]\);/.exec(
+      collections,
+    )?.[0] ?? "";
+  assert.ok(watch, "loadWatchLater body present");
+  assert.match(
+    watch,
+    /failed = true;\s*setError\(message\);\s*if \(isAuthExpiredError\(err\)\) \{\s*onAuthInvalid\(\);\s*\}/,
+    "Watch Later -101 must leave the pane error before reconciling auth",
+  );
+  const folder =
+    /const loadFolderPage = useCallback\([\s\S]*?\n  \);/.exec(collections)?.[0] ??
+    "";
+  assert.ok(folder, "loadFolderPage body present");
+  assert.match(
+    folder,
+    /failedReqRef\.current = \{ pn, append \};\s*failed = true;\s*if \(append\) \{\s*setMoreError\(message\);\s*\} else \{\s*setError\(message\);\s*\}\s*if \(isAuthExpiredError\(err\)\) \{\s*onAuthInvalid\(\);\s*\}/,
+    "folder -101 must leave an error + retry before reconciling auth",
+  );
+  const submit =
+    /async function handleBatchSubmit\([\s\S]*?\n  \}/.exec(collections)?.[0] ??
+    "";
+  assert.ok(submit, "handleBatchSubmit body present");
+  assert.match(
+    submit,
+    /if \(stillShowingPanel\(\)\) \{\s*setEnqueueError\(message\);\s*\}\s*if \(isAuthExpiredError\(err\)\) \{\s*onAuthInvalid\(\);\s*\}/,
+    "enqueue -101 must surface the error before reconciling auth",
+  );
+});
+
+test("selection-cap notice sits in the sticky batch bar without scrolling the list", () => {
+  assert.match(
+    collections,
+    /<div className="bili-batch-bar">\s*<span>\s*已选 <b>\{selected\.size\}<\/b> 项\s*<\/span>\s*\{selectionNotice && \(\s*<p className="url-hint error" role="alert">\s*\{selectionNotice\}\s*<\/p>\s*\)\}/,
+    "the notice must render inside the sticky batch bar",
+  );
+  assert.equal(
+    (collections.match(/\{selectionNotice &&/g) ?? []).length,
+    1,
+    "one notice instance, always in view while the bar sticks",
+  );
+  assert.doesNotMatch(
+    collections,
+    /selectionNoticeRef/,
+    "the cap notice no longer needs a scroll target",
+  );
+  assert.match(
+    collections,
+    /useEffect\(\(\) => \{\s*enqueueErrorRef\.current\?\.scrollIntoView\(\{ block: "nearest" \}\);\s*\}, \[enqueueError\]\);/,
+    "only the enqueue error scrolls; hitting the cap must not jump a long list",
+  );
+  assert.doesNotMatch(collections, /selectionNotice[^;]{0,120}scrollIntoView/);
+});
+
+test("SpaceListView renders the cap notice in its sticky batch bar", () => {
+  assert.match(
+    space,
+    /<div className="space-batch-bar">\s*<span>已选 \{selected\.size\} 个<\/span>\s*\{selectionNotice && \(\s*<p className="url-hint error" role="alert">\s*\{selectionNotice\}\s*<\/p>\s*\)\}/,
+    "the notice must render inside the sticky batch bar",
+  );
+  assert.equal(
+    (space.match(/\{selectionNotice &&/g) ?? []).length,
+    1,
+    "one notice instance, visible wherever the bar sticks",
+  );
+  assert.doesNotMatch(space, /selectionNoticeRef/);
+  assert.doesNotMatch(space, /selectionNotice[^;]{0,120}scrollIntoView/);
+});
+
+test("load-more failures render at the load-more slot in the Bilibili lists", () => {
+  for (const [name, src] of [
+    ["space list", space],
+    ["collections workbench", collections],
+  ] as const) {
+    assert.match(
+      src,
+      /if \(append\) \{\s*setMoreError\(message\);\s*\} else \{\s*setError\(message\);\s*\}/,
+      `${name}: append failures must not reuse the above-list error`,
+    );
+    assert.ok(
+      (src.match(/setMoreError\(null\)/g) ?? []).length >= 2,
+      `${name}: load start and list reset must clear a stale load-more error`,
+    );
+    const listEnd = src.indexOf("</ul>");
+    const topError = src.indexOf("{error && (");
+    const moreError = src.indexOf("{!loading && moreError && (");
+    assert.ok(
+      listEnd > 0 && topError > 0 && moreError > 0,
+      `${name}: markers missing`,
+    );
+    assert.ok(topError < listEnd, `${name}: initial error stays above the list`);
+    assert.ok(
+      moreError > listEnd,
+      `${name}: load-more error must render after the list, at the load-more slot`,
+    );
+    const block = src.slice(moreError, moreError + 420);
+    assert.match(block, /className="space-more"/);
+    assert.match(block, /\{moreError\}/);
+    assert.match(block, /role="alert"/);
+    assert.match(block, /重试/);
+    assert.match(
+      block,
+      // SpaceListView retries through its helper; the workbench reuses retryLoad.
+      /onClick=\{retryLoad\}|onClick=\{retryFailedRequest\}/,
+    );
+    assert.match(
+      src,
+      /\{!loading && !error && !moreError && /,
+      `${name}: load-more button must yield its slot to the error block`,
+    );
+  }
+  assert.match(
+    space,
+    /function retryFailedRequest\(\) \{\s*const failed = failedReqRef\.current;\s*void loadPage\(failed\.pn, failed\.append, keyword, order\);\s*\}/,
+  );
+  // The append-error slot lives inside the scroll column of the workbench
+  // (after the list), matching the YouTube panels.
+  assert.match(
+    collections,
+    /<div className="bili-wb-scroll">[\s\S]*<\/ul>[\s\S]*\{!loading && moreError && \(/,
+  );
 });
 
 test("SpaceListView shares the capped selection hook and renamed batch command", () => {

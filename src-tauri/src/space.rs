@@ -216,6 +216,7 @@ pub async fn fetch_via_ytdlp(
     start: u64,
     end: u64,
     cookies_path: Option<&std::path::Path>,
+    is_current: &(dyn Fn() -> bool + Send + Sync),
 ) -> AppResult<SpacePage> {
     let mut cmd = crate::ytdlp::base_command(ytdlp_path, cookies_path);
     cmd.arg("--flat-playlist")
@@ -223,12 +224,13 @@ pub async fn fetch_via_ytdlp(
         .arg("--playlist-items")
         .arg(format!("{start}:{end}"));
     crate::ytdlp::arg_url(&mut cmd, &format!("https://space.bilibili.com/{mid}/video"));
-    let out = crate::ytdlp::run_registered_output(
+    let out = crate::ytdlp::run_registered_output_checked(
         children,
         "space",
         cmd,
         crate::ytdlp::SAMPLE_TIMEOUT,
         crate::ytdlp::WAIT_EXIT_GRACE,
+        Some(is_current),
     )
     .await?;
     if !out.status.success() {
@@ -352,6 +354,41 @@ pub async fn fetch_acc_info(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// DR-2: the space fallback's claim guard retires a superseded yt-dlp
+    /// child right after registration instead of letting it run out its
+    /// timeout; a live claim still parses the page.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fetch_via_ytdlp_retires_a_superseded_child() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp");
+        std::fs::write(&script, "#!/bin/sh\nprintf '%s' '{\"entries\":[]}'\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let children: crate::ytdlp::DownloadChildren =
+            std::sync::Arc::new(crate::ytdlp::ChildRegistry::new());
+
+        let err = fetch_via_ytdlp(&children, &script, 1, 1, 20, None, &|| false)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AppError::Ipc {
+                    kind: crate::error::ErrorKind::Cancelled,
+                    ..
+                }
+            ),
+            "a superseded space child must be cancelled, got: {err:?}"
+        );
+        assert!(children.lock().unwrap().is_empty());
+
+        let page = fetch_via_ytdlp(&children, &script, 1, 1, 20, None, &|| true)
+            .await
+            .unwrap();
+        assert!(page.items.is_empty());
+    }
 
     /// The webview CSP admits https://*.hdslb.com only; a cover URL left on
     /// plain http renders as a broken tile. Protocol-relative and plain-http

@@ -1,4 +1,6 @@
+import { useEffect, useRef } from "react";
 import { Download } from "lucide-react";
+import { UPDATE_PROMPT_CHANGE_EVENT } from "../lib/backTop";
 import { promptJobsWarning, promptVisible } from "../lib/updateUi";
 import type { UpdateStatus } from "../types";
 
@@ -22,7 +24,46 @@ export function UpdatePrompt({
   onLater,
   onInstall,
 }: UpdatePromptProps) {
-  if (!status || !promptVisible(status, dismissedVersion)) {
+  const cardRef = useRef<HTMLDivElement>(null);
+  const visible = status !== null && promptVisible(status, dismissedVersion);
+  // Announced after commit so listeners re-measure while the card is in the
+  // DOM (mount) and after it left (cleanup), matching what they can query.
+  // The measured height also drives `--update-prompt-offset`, which lifts
+  // bottom-anchored controls (batch bars, logs jump button) clear of the card.
+  useEffect(() => {
+    if (!visible) {
+      return;
+    }
+    const root = document.documentElement;
+    const card = cardRef.current;
+    const publishOffset = () => {
+      const height = card
+        ? Math.ceil(card.getBoundingClientRect().height)
+        : 0;
+      // The card sits 16px off the bottom edge; bottom-anchored controls add
+      // this offset to their own bottom so a 12px gap clears the whole card.
+      root.style.setProperty("--update-prompt-offset", `${height + 28}px`);
+    };
+    publishOffset();
+    const observer =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(publishOffset)
+        : null;
+    if (card) {
+      observer?.observe(card);
+    }
+    window.dispatchEvent(
+      new CustomEvent<boolean>(UPDATE_PROMPT_CHANGE_EVENT, { detail: true }),
+    );
+    return () => {
+      observer?.disconnect();
+      root.style.removeProperty("--update-prompt-offset");
+      window.dispatchEvent(
+        new CustomEvent<boolean>(UPDATE_PROMPT_CHANGE_EVENT, { detail: false }),
+      );
+    };
+  }, [visible]);
+  if (!status || !visible) {
     return null;
   }
   const version = status.availableVersion ?? "";
@@ -30,6 +71,7 @@ export function UpdatePrompt({
   return (
     <div
       className="update-prompt"
+      ref={cardRef}
       role="status"
       aria-live="polite"
       inert={suppressed || undefined}

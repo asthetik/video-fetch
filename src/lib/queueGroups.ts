@@ -61,8 +61,9 @@ export interface QueuePartition {
   /** The first doneJobs entries; non-empty only while nothing is active. */
   recentDone: DownloadJob[];
   /**
-   * True when the newest completion is newer than the newest failure; the
-   * idle preview then renders above the failed section instead of below it.
+   * True when the newest completion is newer than the newest failure in the
+   * 最近失败 list; the idle preview then renders above the failed section
+   * instead of below it.
    */
   recentDoneFirst: boolean;
 }
@@ -234,16 +235,31 @@ export function groupQueueTasks(jobs: DownloadJob[]): QueueTask[] {
       entries.push({ kind: "group", batchId });
     }
   }
-  return entries.map((entry) =>
-    entry.kind === "single"
-      ? {
-          kind: "single" as const,
-          id: entry.job.id,
-          job: entry.job,
-          status: entry.job.status,
-        }
-      : makeGroup(entry.batchId, batches.get(entry.batchId) ?? []),
-  );
+  return entries.map((entry) => {
+    if (entry.kind === "single") {
+      return {
+        kind: "single" as const,
+        id: entry.job.id,
+        job: entry.job,
+        status: entry.job.status,
+      };
+    }
+    const batchJobs = batches.get(entry.batchId) ?? [];
+    // The backend also mints a batch id for a one-item enqueue (e.g. a
+    // collection pick where every other item was skipped). Grouping it would
+    // render the same job twice — once as the group header and once as its
+    // expanded child — so it stays a plain single row.
+    if (batchJobs.length === 1) {
+      const only = batchJobs[0];
+      return {
+        kind: "single" as const,
+        id: only.id,
+        job: only,
+        status: only.status,
+      };
+    }
+    return makeGroup(entry.batchId, batchJobs);
+  });
 }
 
 /**
@@ -255,6 +271,45 @@ function sortDoneByCompletion(jobs: DownloadJob[]): DownloadJob[] {
   return [...jobs].sort((a, b) => {
     const av = a.updated_at ?? "";
     const bv = b.updated_at ?? "";
+    if (av === bv) {
+      return 0;
+    }
+    if (!av) {
+      return 1;
+    }
+    if (!bv) {
+      return -1;
+    }
+    return av < bv ? 1 : -1;
+  });
+}
+
+/** Newest failure timestamp among a failed task's failed children. */
+function latestFailedStamp(task: QueueTask): string {
+  const jobs = task.kind === "single" ? [task.job] : task.jobs;
+  let latest = "";
+  for (const job of jobs) {
+    if (job.status !== "failed") {
+      continue;
+    }
+    const stamp = job.updated_at ?? "";
+    if (stamp > latest) {
+      latest = stamp;
+    }
+  }
+  return latest;
+}
+
+/**
+ * Order failed tasks by their actual failure time (`updated_at` descending,
+ * undated last) like done rows. The backend list is created_at DESC and the
+ * feed's session recency only covers failures observed live, so neither
+ * matches restart history or failed children that tied on creation order.
+ */
+function sortFailedByRecency(tasks: QueueTask[]): QueueTask[] {
+  return [...tasks].sort((a, b) => {
+    const av = latestFailedStamp(a);
+    const bv = latestFailedStamp(b);
     if (av === bv) {
       return 0;
     }
@@ -297,16 +352,11 @@ export function partitionQueueTasks(tasks: QueueTask[]): QueuePartition {
   const failedAll: QueueTask[] = [];
   const doneJobs: DownloadJob[] = [];
   let failedTotal = 0;
-  let latestFailed: string | null = null;
   for (const task of tasks) {
     const jobs = task.kind === "single" ? [task.job] : task.jobs;
     for (const job of jobs) {
       if (job.status === "failed") {
         failedTotal += 1;
-        const stamp = job.updated_at ?? null;
-        if (stamp && (latestFailed === null || stamp > latestFailed)) {
-          latestFailed = stamp;
-        }
       } else if (job.status === "done") {
         doneJobs.push(job);
       }
@@ -319,9 +369,17 @@ export function partitionQueueTasks(tasks: QueueTask[]): QueuePartition {
   }
   const orderedDone = sortDoneByCompletion(doneJobs);
   const latestDone = orderedDone[0]?.updated_at ?? null;
+  // Both idle sections order and decide their flip from their own sorted
+  // head: a failure hidden in an active task or cut by the slice must not
+  // outweigh the failures the 最近失败 list actually shows.
+  const orderedFailed = sortFailedByRecency(failedAll);
+  const latestFailed =
+    orderedFailed.length > 0
+      ? latestFailedStamp(orderedFailed[0]) || null
+      : null;
   return {
     active,
-    failed: failedAll.slice(0, RECENT_FAILED_LIMIT),
+    failed: orderedFailed.slice(0, RECENT_FAILED_LIMIT),
     failedTotal,
     doneJobs: orderedDone,
     // Idle only: while anything is still downloading, completions stay in

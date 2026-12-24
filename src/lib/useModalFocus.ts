@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
+import { isImeComposing } from "./bilibiliScroll";
 
 /** Move focus into an open modal panel, keep Tab cycling inside it and route
  * Escape to `onEscape` while the modal is open (only the topmost entry does),
@@ -82,6 +83,13 @@ export function useModalFocus(
     // the first control and Shift+Tab to the last. Both ends wrap.
     const onKeyDown = (e: KeyboardEvent) => {
       if (!isTop()) {
+        return;
+      }
+      // A key that cancels an IME candidate belongs to the input, not the
+      // dialog: WebKit reports that Escape with keyCode 229 after
+      // compositionend (isComposing false), and closing here would discard
+      // the uncommitted text.
+      if (isImeComposing(e)) {
         return;
       }
       // Escape rides on this document capture listener rather than each

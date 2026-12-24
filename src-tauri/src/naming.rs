@@ -207,6 +207,16 @@ fn expand_datetime_tokens(template: &str, when: &DateTime<Local>) -> String {
     out
 }
 
+/// True when `template` contains the per-video identity token `%(id)s`.
+///
+/// Only an identity-bearing template predicts one filename for one video; a
+/// title-only template maps distinct videos sharing a title to the same
+/// predicted path, so callers must not treat a file at that path as proof
+/// that the video exists.
+pub fn template_has_video_identity(template: &str) -> bool {
+    template.contains("%(id)s")
+}
+
 pub fn preview_filename(
     template: &str,
     title: &str,
@@ -563,6 +573,21 @@ mod tests {
             .with_ymd_and_hms(2024, 1, 1, 12, 0, 0)
             .single()
             .expect("valid local datetime")
+    }
+
+    #[test]
+    fn template_has_video_identity_requires_the_id_token() {
+        assert!(template_has_video_identity("%(title)s [%(id)s].%(ext)s"));
+        assert!(template_has_video_identity(
+            "%(uploader)s/%(id)s-%(title)s.%(ext)s"
+        ));
+        assert!(!template_has_video_identity("%(title)s.%(ext)s"));
+        assert!(!template_has_video_identity(
+            "%(uploader)s/%(title)s.%(ext)s"
+        ));
+        assert!(!template_has_video_identity(
+            "%(title)s [P%(playlist_index)s].%(ext)s"
+        ));
     }
 
     #[test]

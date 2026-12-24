@@ -20,19 +20,22 @@ export const EMPTY_RESOLVE_GATE: ResolveGate = { lastResolved: "" };
 /**
  * Classify a (possibly unchanged) input value: whether to schedule a resolve
  * and which gate to keep afterwards. Empty input resets the gate; an
- * unchanged value equal to `lastResolved` is skipped; anything else
- * schedules and leaves the gate for the outcome to update.
+ * unchanged value equal to `lastResolved` or to the URL already resolving
+ * (when `pendingUrl` is supplied) is skipped; anything else schedules and
+ * leaves the gate for the outcome to update. A resolve still in flight for
+ * the same URL must not be restarted: its partial result is already on screen.
  */
 export function gateInputChange(
   gate: ResolveGate,
   nextUrl: string,
+  pendingUrl: string | null = null,
 ): { schedule: boolean; gate: ResolveGate } {
   const trimmed = nextUrl.trim();
   if (!trimmed) {
     // Input cleared: drop the memory so a re-paste of the same URL works.
     return { schedule: false, gate: EMPTY_RESOLVE_GATE };
   }
-  if (trimmed === gate.lastResolved) {
+  if (trimmed === gate.lastResolved || trimmed === pendingUrl) {
     return { schedule: false, gate };
   }
   // Do not remember the URL here: writing it before the outcome is known is

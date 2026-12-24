@@ -27,6 +27,7 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
   const [loading, setLoading] = useState(true);
   const [moreLoading, setMoreLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [moreError, setMoreError] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [summary, setSummary] = useState<string | null>(null);
   const [failedItems, setFailedItems] = useState<{ bvid: string; error: string }[]>([]);
@@ -52,14 +53,23 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
     async (pn: number, append: boolean, kw: string, ord: "pubdate" | "click") => {
       const requestId = requestIdRef.current + 1;
       requestIdRef.current = requestId;
+      setError(null);
+      setMoreError(null);
       if (append) {
         setMoreLoading(true);
       } else {
         setLoading(true);
-        setError(null);
       }
       try {
-        const page: SpacePage = await api.spaceListVideos(mid, pn, kw, ord);
+        const backendRequestId = await api.nextResolveId();
+        if (requestIdRef.current !== requestId) return;
+        const page: SpacePage = await api.spaceListVideos(
+          mid,
+          pn,
+          kw,
+          ord,
+          backendRequestId,
+        );
         if (requestIdRef.current !== requestId) return;
         pageRef.current = pn;
         setItems((prev) => (append ? [...prev, ...page.items] : page.items));
@@ -69,7 +79,12 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
       } catch (err) {
         if (requestIdRef.current !== requestId) return;
         failedReqRef.current = { pn, append };
-        setError(toErrorMessage(err));
+        const message = toErrorMessage(err);
+        if (append) {
+          setMoreError(message);
+        } else {
+          setError(message);
+        }
       } finally {
         if (requestIdRef.current === requestId) {
           setLoading(false);
@@ -86,6 +101,7 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
     setItems([]);
     setSummary(null);
     setFailedItems([]);
+    setMoreError(null);
     // A keyword/order change replaces the visible rows; drop the selection so
     // the batch bar never acts on rows the user can no longer see.
     updateSelected(selectionAfterFilterChange(selectedRef.current), false);
@@ -155,6 +171,11 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
     }
   }, [summary]);
 
+  function retryFailedRequest() {
+    const failed = failedReqRef.current;
+    void loadPage(failed.pn, failed.append, keyword, order);
+  }
+
   return (
     <div className="space-list-block">
       <div className="space-header">
@@ -201,16 +222,13 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
 
       {loading && <p className="loading-text">正在获取视频列表…</p>}
       {error && (
-        <p className="url-hint error">
+        <p className="url-hint error" role="alert">
           {error}
           <button
             type="button"
             className="btn btn-sm"
             style={{ marginLeft: "0.5rem" }}
-            onClick={() => {
-            const failed = failedReqRef.current;
-            void loadPage(failed.pn, failed.append, keyword, order);
-          }}
+            onClick={retryFailedRequest}
           >
             重试
           </button>
@@ -274,7 +292,7 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
         </ul>
       )}
 
-      {!loading && !error && hasMore && (
+      {!loading && !error && !moreError && hasMore && (
         <div className="space-more">
           <button
             type="button"
@@ -291,11 +309,32 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
         </div>
       )}
 
+      {!loading && moreError && (
+        <div className="space-more">
+          <p className="url-hint error" role="alert">
+            {moreError}
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ marginLeft: "0.5rem" }}
+              onClick={retryFailedRequest}
+            >
+              重试
+            </button>
+          </p>
+        </div>
+      )}
+
       {selected.size > 0 && (
         <>
           <div className="space-batch-spacer" />
           <div className="space-batch-bar">
             <span>已选 {selected.size} 个</span>
+            {selectionNotice && (
+              <p className="url-hint error" role="alert">
+                {selectionNotice}
+              </p>
+            )}
             <div className="space-batch-actions">
               <button type="button" className="btn btn-sm" onClick={clearSelection}>
                 清空选择
@@ -313,11 +352,6 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
         </>
       )}
 
-      {selectionNotice && (
-        <p className="url-hint error" role="alert">
-          {selectionNotice}
-        </p>
-      )}
       {summary && (
         <p className="url-hint" ref={summaryRef}>
           {summary}
