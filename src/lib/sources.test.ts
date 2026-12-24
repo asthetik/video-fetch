@@ -7,6 +7,7 @@ import {
   bumpSourceSignal,
   isSourcePage,
   sourceIdForUrl,
+  sourceLabelForPlatform,
   sourceRejectionForUrl,
 } from "./sources.ts";
 
@@ -47,6 +48,14 @@ test("isSourcePage accepts only enabled sources", () => {
   assert.equal(isSourcePage("history"), false);
   assert.equal(isSourcePage("logs"), false);
   assert.equal(isSourcePage("youtube"), true);
+});
+
+test("sourceLabelForPlatform maps known platform ids to their source labels", () => {
+  assert.equal(sourceLabelForPlatform("bilibili"), "哔哩哔哩");
+  assert.equal(sourceLabelForPlatform("youtube"), "YouTube");
+  assert.equal(sourceLabelForPlatform(""), null);
+  assert.equal(sourceLabelForPlatform(undefined), null);
+  assert.equal(sourceLabelForPlatform("history"), null);
 });
 
 

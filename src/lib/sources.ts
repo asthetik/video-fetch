@@ -16,6 +16,16 @@ export function isSourcePage(page: string): page is EnabledSourceId {
   return (SOURCE_IDS as readonly string[]).includes(page);
 }
 
+/** User-facing label for a platform id, or null when the id has no source config. */
+export function sourceLabelForPlatform(
+  platform: string | null | undefined,
+): string | null {
+  if (platform === "bilibili" || platform === "youtube") {
+    return SOURCE_CONFIGS[platform].label;
+  }
+  return null;
+}
+
 /** Increment one source's "new download" reset counter without touching others. */
 export function bumpSourceSignal(
   signals: Record<EnabledSourceId, number>,
