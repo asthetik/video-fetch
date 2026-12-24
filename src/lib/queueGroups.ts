@@ -269,6 +269,23 @@ function sortDoneByCompletion(jobs: DownloadJob[]): DownloadJob[] {
 }
 
 /**
+ * Whether the completed summary shows its expand/collapse toggle.
+ *
+ * `recentDone` is the head of `doneJobs` while idle and empty while a task is
+ * active, so a folded summary offers expansion only when the idle preview
+ * does not already list every done row. An expanded list always keeps the
+ * toggle so it can fold back.
+ */
+export function showDoneToggle(
+  expanded: boolean,
+  partition: Pick<QueuePartition, "doneJobs" | "recentDone">,
+): boolean {
+  return (
+    expanded || partition.recentDone.length < partition.doneJobs.length
+  );
+}
+
+/**
  * Split grouped tasks into the panel's areas: active rows, recent failures,
  * the completed jobs behind the sticky footer, and the idle preview of the
  * first completed rows. `recentDoneFirst` reports whether the newest

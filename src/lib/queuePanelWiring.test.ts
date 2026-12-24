@@ -269,6 +269,39 @@ test("failed rows keep an inline retry action; children indent; done rows open f
   assert.match(item, /disabled=\{busy\}/, "row actions lock while a group/bulk op runs");
 });
 
+test("done toggle is withheld while the idle preview already lists every done row", () => {
+  assert.match(
+    panel,
+    /import \{[^}]*\bshowDoneToggle\b[^}]*\} from "\.\.\/\.\.\/lib\/queueGroups";/,
+    "the panel takes the toggle decision from the queue partition module",
+  );
+  assert.match(
+    panel,
+    /const doneToggleVisible = showDoneToggle\(doneExpanded, \{\s*doneJobs,\s*recentDone,\s*\}\);/,
+    "the panel derives visibility from the expansion state and partition arrays",
+  );
+  assert.match(
+    panel,
+    /<QueueDoneFooter\s+doneJobs=\{doneJobs\}\s+expanded=\{doneExpanded\}\s+showToggle=\{doneToggleVisible\}/,
+    "the panel passes the toggle decision to the summary footer",
+  );
+  assert.match(
+    footer,
+    /\{showToggle && \(\s*<button\s+type="button"\s+className="icon-btn done-toggle"/,
+    "the summary drops the toggle when there is nothing more to reveal",
+  );
+  assert.match(
+    footer,
+    /className=\{`done-summary\$\{showToggle \? "" : " done-summary-static"\}`\}/,
+    "the toggle-less summary switches to the slot-reserving modifier",
+  );
+  assert.match(
+    styles,
+    /\.done-summary-static::before \{\s*content: "";\s*flex: none;\s*width: 28px;\s*\}/,
+    "the toggle-less summary keeps the toggle's slot so the count stays in place",
+  );
+});
+
 test("idle done preview swaps order with failures by recency and hides when expanded", () => {
   assert.match(
     queue,

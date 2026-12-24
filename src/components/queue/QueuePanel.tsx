@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence } from "motion/react";
 import type { DownloadJob } from "../../types";
-import type { QueueTask } from "../../lib/queueGroups";
+import { showDoneToggle, type QueueTask } from "../../lib/queueGroups";
 import { QueueDoneFooter } from "./QueueDoneFooter";
 import { QueueGroupRow, type QueueGroupActions } from "./QueueGroupRow";
 import { QueueItemRow, type QueueRowActions } from "./QueueItemRow";
@@ -24,10 +24,11 @@ interface QueuePanelProps {
  * recent-completions preview, recent failed tasks, and the sticky completed
  * footer, separated by 1px hairline borders. While idle, the preview sits
  * above the failed section exactly when its newest completion is newer than
- * the newest failure, and hides once the completed list expands. Group
- * collapse and completed-list expansion are local state: active groups start
- * open, and the completed list refolds when its footer unmounts with an
- * empty done list.
+ * the newest failure, and hides once the completed list expands. The folded
+ * summary offers its expand toggle only when the idle preview does not
+ * already show every completed row. Group collapse and completed-list
+ * expansion are local state: active groups start open, and the completed list
+ * refolds when its footer unmounts with an empty done list.
  */
 export function QueuePanel({
   active,
@@ -45,6 +46,10 @@ export function QueuePanel({
     () => new Set(),
   );
   const [doneExpanded, setDoneExpanded] = useState(false);
+  const doneToggleVisible = showDoneToggle(doneExpanded, {
+    doneJobs,
+    recentDone,
+  });
   useEffect(() => {
     if (doneJobs.length === 0) {
       setDoneExpanded(false);
@@ -212,6 +217,7 @@ export function QueuePanel({
         <QueueDoneFooter
           doneJobs={doneJobs}
           expanded={doneExpanded}
+          showToggle={doneToggleVisible}
           onToggle={() => setDoneExpanded((value) => !value)}
           busy={busy}
           actions={actions}
