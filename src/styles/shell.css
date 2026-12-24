@@ -126,6 +126,12 @@ html[data-theme="dark"] .sidebar {
   justify-content: space-between;
 }
 
+/* Clear the UA button padding so the 20px toggle icon is not squeezed to the
+   .icon-btn 28px box's 16px content width. */
+.sidebar-toggle {
+  padding: 0;
+}
+
 /* macOS runs with an overlay titlebar (tauri.macos.conf.json): the webview
    covers the top of the window, so a real 32px strip element at the top holds
    the native traffic lights (deepseek-harness's topStrip pattern, spanning
@@ -295,8 +301,8 @@ html.is-macos.is-fullscreen .app > .main {
 }
 
 .new-task > svg {
-  width: 14px;
-  height: 14px;
+  width: 20px;
+  height: 20px;
   flex: none;
 }
 
@@ -367,8 +373,8 @@ html.is-macos.is-fullscreen .app > .main {
 }
 
 .nav-item > svg {
-  width: 17px;
-  height: 17px;
+  width: 20px;
+  height: 20px;
   flex: none;
   color: var(--ink);
   stroke-width: 1.6;

@@ -42,8 +42,8 @@ const SOURCE_ENTRIES: NavEntry[] = SOURCE_NAV.map((entry) => ({
 }));
 
 const GLOBAL_NAV: { id: GlobalPage; label: string; icon: ReactNode }[] = [
-  { id: "history", label: "历史记录", icon: <History size={17} strokeWidth={1.6} aria-hidden="true" /> },
-  { id: "logs", label: "日志", icon: <FileText size={17} strokeWidth={1.6} aria-hidden="true" /> },
+  { id: "history", label: "历史记录", icon: <History size={20} strokeWidth={1.6} aria-hidden="true" /> },
+  { id: "logs", label: "日志", icon: <FileText size={20} strokeWidth={1.6} aria-hidden="true" /> },
 ];
 
 // Settings and about open the shared settings modal on the matching section.
@@ -53,8 +53,8 @@ const FOOT_NAV: {
   label: string;
   icon: ReactNode;
 }[] = [
-  { id: "settings", section: "look", label: "设置", icon: <Settings2 size={17} strokeWidth={1.6} aria-hidden="true" /> },
-  { id: "about", section: "about", label: "关于", icon: <Info size={17} strokeWidth={1.6} aria-hidden="true" /> },
+  { id: "settings", section: "look", label: "设置", icon: <Settings2 size={20} strokeWidth={1.6} aria-hidden="true" /> },
+  { id: "about", section: "about", label: "关于", icon: <Info size={20} strokeWidth={1.6} aria-hidden="true" /> },
 ];
 
 const IS_MAC =
@@ -214,7 +214,7 @@ export function Sidebar({
             aria-expanded={!collapsed}
             onClick={() => toggle(true)}
           >
-            <PanelLeft size={16} strokeWidth={1.75} aria-hidden="true" />
+            <PanelLeft size={20} strokeWidth={1.75} aria-hidden="true" />
           </button>
           <button
             ref={expandBtnRef}
@@ -239,7 +239,7 @@ export function Sidebar({
             title="新建下载"
             onClick={onNewDownload}
           >
-            <CirclePlus size={14} strokeWidth={1.6} aria-hidden="true" />
+            <CirclePlus size={20} strokeWidth={1.6} aria-hidden="true" />
             <span className="new-task-label">新建下载</span>
             <span className="new-task-shortcut" aria-hidden="true">
               {SHORTCUT_LABEL}
