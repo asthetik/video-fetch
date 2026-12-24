@@ -47,9 +47,11 @@ export interface GroupHistoryOptions {
   /** Clock override for tests; defaults to the current local time. */
   now?: Date;
   /**
-   * Unfiltered, non-windowed job list used to compute a batch's aggregate
-   * line (total / done / failed / active / size) even while the window or a
-   * filter shows only some of its children. Defaults to `jobs`.
+   * Unfiltered, non-windowed job list, paused rows included. Computes each
+   * batch's aggregate line (total / done / failed / active / size) and its
+   * multi-P classification even while the window or a filter shows only some
+   * of its children; passing a paused-filtered list misclassifies a batch
+   * whose paused pages hide its other rows. Defaults to `jobs`.
    */
   allJobs?: DownloadJob[];
 }
