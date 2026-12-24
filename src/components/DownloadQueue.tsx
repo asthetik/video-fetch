@@ -470,6 +470,7 @@ export function DownloadQueue({
     recentDone,
     recentDoneFirst,
   } = partitionQueueTasks(tasks);
+  const finishedRecordCount = doneJobs.length + failedTotal;
   const hasRows =
     activeTasks.length > 0 || failed.length > 0 || doneJobs.length > 0;
   const cancellableCount = scopedJobs.filter((j) =>
@@ -545,7 +546,7 @@ export function DownloadQueue({
               {platform ? "取消当前来源" : "全部取消"}
             </button>
           )}
-          {doneJobs.length + failedTotal > 0 && (
+          {finishedRecordCount > 0 && (
             <button
               type="button"
               className="btn btn-ghost danger"
@@ -693,7 +694,7 @@ export function DownloadQueue({
       <ConfirmDialog
         open={confirmClearDone && active}
         title="清空记录"
-        message={`将清除${platform ? "该来源" : "全部来源"}的 ${doneJobs.length + failedTotal} 条已完成/失败记录，并同时从下载历史中移除。本地已下载的文件不会被删除。`}
+        message={`将清除${platform ? "该来源" : "全部来源"}的 ${finishedRecordCount} 条已完成/失败记录，并同时从下载历史中移除。本地已下载的文件不会被删除。`}
         confirmLabel="清空"
         cancelLabel="关闭"
         danger

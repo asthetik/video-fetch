@@ -135,7 +135,7 @@ test("source pages filter the queue and scope bulk actions to their platform", (
 test("clear-finished confirms and warns that history done/failed rows are cleared too", () => {
   assert.match(
     queue,
-    /将清除\$\{platform \? "该来源" : "全部来源"\}的 \$\{doneJobs\.length \+ failedTotal\} 条已完成\/失败记录，并同时从下载历史中移除。/,
+    /将清除\$\{platform \? "该来源" : "全部来源"\}的 \$\{finishedRecordCount\} 条已完成\/失败记录，并同时从下载历史中移除。/,
     "the confirm copy must state the history side effect",
   );
   assert.match(
@@ -149,7 +149,22 @@ test("clear-finished confirms and warns that history done/failed rows are cleare
   );
   assert.match(
     queue,
-    /\{doneJobs\.length \+ failedTotal > 0 && \(\s*<button\s+type="button"\s+className="btn btn-ghost danger"\s+data-action="clear-finished"\s+disabled=\{bulkBusy\}\s+onClick=\{\(\) => setConfirmClearDone\(true\)\}\s*>\s*清空记录\s*<\/button>\s*\)\}\s*<IconButton\s+icon=\{HistoryIcon\}/,
+    /const finishedRecordCount = doneJobs\.length\s*\+\s*failedTotal;/,
+    "the finished-record count is derived from the partition counts",
+  );
+  assert.equal(
+    queue.match(/const finishedRecordCount\b/g)?.length,
+    1,
+    "the finished-record count is declared once",
+  );
+  assert.equal(
+    queue.match(/doneJobs\.length\s*\+\s*failedTotal/g)?.length,
+    1,
+    "the header condition and confirm copy reuse the derived count",
+  );
+  assert.match(
+    queue,
+    /\{finishedRecordCount > 0 && \(\s*<button\s+type="button"\s+className="btn btn-ghost danger"\s+data-action="clear-finished"\s+disabled=\{bulkBusy\}\s+onClick=\{\(\) => setConfirmClearDone\(true\)\}\s*>\s*清空记录\s*<\/button>\s*\)\}\s*<IconButton\s+icon=\{HistoryIcon\}/,
     "the queue header exposes the danger clear-finished button directly left of the history icon, only when finished records exist",
   );
   assert.doesNotMatch(
