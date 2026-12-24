@@ -168,6 +168,30 @@ test("batch aggregates read allJobs while visible children follow the filtered w
   assert.equal(entity.summary.size, 200);
 });
 
+test("a batch whose rows span two days renders once under its newest row", () => {
+  const jobs = [
+    job("b-p1", stampAt(12, 23, 23, 50), { batch_id: "b", page_index: 1 }),
+    job("b-p2", stampAt(12, 24, 0, 10), { batch_id: "b", page_index: 2 }),
+  ];
+  const sections = groupHistoryByDate(jobs, { now: NOW });
+  assert.deepEqual(
+    sections.map((s) => s.label),
+    ["今天 · 12月24日"],
+  );
+  assert.equal(sections[0].entities.length, 1);
+  assert.equal(sections[0].count, 2);
+  const entity = sections[0].entities[0];
+  assert.equal(entity.kind, "batch");
+  if (entity.kind !== "batch") {
+    return;
+  }
+  assert.deepEqual(
+    entity.visible.map((j) => j.id),
+    ["b-p1", "b-p2"],
+  );
+  assert.equal(entity.summary.total, 2);
+});
+
 test("summarizeHistoryBatch excludes paused rows and counts active ones", () => {
   const kids = [
     job("p1", stampAt(12, 24, 10), {
@@ -189,6 +213,7 @@ test("summarizeHistoryBatch excludes paused rows and counts active ones", () => 
     }),
   ];
   const summary = summarizeHistoryBatch(kids);
+  assert.ok(summary);
   assert.equal(summary.total, 2);
   assert.equal(summary.done, 1);
   assert.equal(summary.failed, 0);
@@ -196,6 +221,16 @@ test("summarizeHistoryBatch excludes paused rows and counts active ones", () => 
   assert.equal(summary.size, 120);
   assert.equal(summary.first.id, "p2");
   assert.equal(summary.latest.id, "p3");
+});
+
+test("summarizeHistoryBatch returns null when every row is paused", () => {
+  assert.equal(
+    summarizeHistoryBatch([
+      job("p1", stampAt(12, 24, 10), { batch_id: "b", status: "paused" }),
+    ]),
+    null,
+  );
+  assert.equal(summarizeHistoryBatch([]), null);
 });
 
 test("formatHistoryTime shows HH:MM for today/yesterday, MM-DD HH:MM older, — when missing", () => {

@@ -2589,7 +2589,7 @@
 .menu-item .count {
   font-family: var(--font-data);
   font-size: 11.5px;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 
 .menu-item.danger .count {
@@ -2626,7 +2626,7 @@
 .h-total {
   font-size: 12px;
   line-height: 18px;
-  color: var(--ink-3);
+  color: var(--ink-2);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -2725,7 +2725,7 @@
 .h-day-sum {
   font-size: 12px;
   line-height: 20px;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 
 .h-card {
@@ -2850,7 +2850,7 @@
 }
 
 .sep {
-  color: var(--ink-caption);
+  color: var(--ink-3);
 }
 
 .h-num {

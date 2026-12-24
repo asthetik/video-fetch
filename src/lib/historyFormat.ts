@@ -38,7 +38,10 @@ const BILIBILI_QN_RESOLUTION: Record<string, string> = {
  * "height={H}" or "height<={H}", and legacy bilibili rows carry a qn code.
  * Anything else (bare numeric YouTube itags) yields null rather than a guess.
  */
-export function historyResolution(formatId: string): string | null {
+export function historyResolution(
+  formatId: string,
+  platform?: string | null,
+): string | null {
   const trimmed = formatId.trim();
   if (!trimmed) {
     return null;
@@ -51,7 +54,12 @@ export function historyResolution(formatId: string): string | null {
   if (height) {
     return `${Number(height[1])}P`;
   }
-  return BILIBILI_QN_RESOLUTION[trimmed] ?? null;
+  // Bare numeric ids are legacy bilibili qn codes only; a numeric YouTube
+  // itag (e.g. "16" = 480p) must not be read through the bilibili table.
+  if (platform === "bilibili") {
+    return BILIBILI_QN_RESOLUTION[trimmed] ?? null;
+  }
+  return null;
 }
 
 function containerLabel(outputPath: string | null | undefined): string | null {
@@ -75,7 +83,10 @@ function containerLabel(outputPath: string | null | undefined): string | null {
  * that carries no height).
  */
 export function historyFormatTag(
-  job: Pick<DownloadJob, "audio_format" | "format_id" | "output_path">,
+  job: Pick<
+    DownloadJob,
+    "audio_format" | "format_id" | "output_path" | "platform"
+  >,
 ): HistoryFormatTag | null {
   const audio = job.audio_format?.trim().toLowerCase();
   if (audio) {
@@ -83,7 +94,7 @@ export function historyFormatTag(
   }
   const label = [
     containerLabel(job.output_path),
-    historyResolution(job.format_id),
+    historyResolution(job.format_id, job.platform),
   ]
     .filter(Boolean)
     .join(" ");

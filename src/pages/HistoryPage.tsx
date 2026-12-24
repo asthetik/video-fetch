@@ -48,10 +48,11 @@ import { historyFormatTag } from "../lib/historyFormat";
 import {
   formatHistoryTime,
   groupHistoryByDate,
-  summarizeHistoryBatch,
   type HistoryBatchEntity,
 } from "../lib/historyGroup";
 import { pendingCancelStillCancelable } from "../lib/pendingCancel";
+import { pauseParked } from "../lib/queueJobs";
+import { HISTORY_UNDO_CAP } from "../lib/historyUndo";
 import { api } from "../lib/tauri";
 import type { DownloadJob, JobStatus } from "../types";
 
@@ -108,6 +109,9 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
   const [confirmClear, setConfirmClear] = useState<ClearScope | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const bulkBusyRef = useRef(false);
+  // A multi-row undo reloads once after its loop; per-row restored events
+  // during the loop would force redundant list_jobs calls.
+  const multiUndoRef = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadJobs = useCallback(
@@ -169,6 +173,9 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     // An undo on one surface must refresh the other: restore emits this
     // event instead of relying on the deleting page still being mounted.
     void listen<string>("download://restored", () => {
+      if (multiUndoRef.current) {
+        return;
+      }
       // A restore is a mutation (a row came back): force a fresh fetch.
       void loadJobs({ force: true });
     }).then(listeners.track);
@@ -315,14 +322,25 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     if (pendingDeleteBatch === null) {
       return null;
     }
-    const kids = visibleJobs.filter((j) => j.batch_id === pendingDeleteBatch);
+    // Batch delete targets the batch's finished history rows only: active
+    // children are still downloading and history offers no per-row delete
+    // for them, so they keep running in the pinned in-progress group.
+    const kids = visibleJobs.filter(
+      (j) =>
+        j.batch_id === pendingDeleteBatch &&
+        (j.status === "done" || j.status === "failed"),
+    );
     if (kids.length === 0) {
       return null;
     }
-    return {
-      summary: summarizeHistoryBatch(kids),
-      folder: kids.find((j) => j.output_path)?.output_path ?? null,
-    };
+    const dirs = [
+      ...new Set(
+        kids
+          .filter((j) => j.output_path)
+          .map((j) => parentDir(j.output_path as string)),
+      ),
+    ];
+    return { title: kids[0].title, count: kids.length, dirs };
   }, [pendingDeleteBatch, visibleJobs]);
 
   useEffect(() => {
@@ -330,6 +348,14 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
       setMenuOpen(false);
     }
   }, [finishedTotal, menuOpen]);
+
+  // A delete-selected dialog whose selection emptied (reload/filter/clear)
+  // must not latch open and fire again on the next selection.
+  useEffect(() => {
+    if (pendingDeleteSelected && selectedCount === 0) {
+      setPendingDeleteSelected(false);
+    }
+  }, [pendingDeleteSelected, selectedCount]);
 
   function toggleSelected(id: string, checked: boolean) {
     setSelected((prev) => {
@@ -404,12 +430,15 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
       setAllJobs((prev) =>
         prev.map((j) => (j.id === updated.id ? updated : j)),
       );
-      // A job that finished before the pause landed comes back Done: there
-      // is nothing to pause, so it keeps its terminal state without a toast.
-      if (updated.status !== "done") {
+      // A row that finished or failed before the pause landed comes back in
+      // that terminal status unchanged; only a parked row gets the success
+      // toast.
+      if (pauseParked(updated)) {
         toast.success(`已暂停：${jobLabel(job)}（可在下载队列中继续）`);
-        onJobsChanged?.();
+      } else {
+        toast.info("任务已结束，未执行暂停");
       }
+      onJobsChanged?.();
     } catch (err) {
       toast.error(toErrorMessage(err));
     }
@@ -486,6 +515,9 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
         setStatusFilter("all");
       }
       toast.success(`已清空 ${result.cleared} 条记录`);
+      // A progress-triggered load started before the DELETE could still
+      // settle with rows that are now gone; force a fresh snapshot.
+      await loadJobs({ force: true });
       onJobsChanged?.();
     } catch (err) {
       setConfirmClear(null);
@@ -555,34 +587,58 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
   async function deleteJobList(
     jobs: DownloadJob[],
     deleteFile: boolean,
-  ): Promise<unknown | null> {
-    let firstError: unknown = null;
+  ): Promise<{ succeeded: DownloadJob[]; firstError: unknown | null }> {
+    const succeeded: DownloadJob[] = [];
+    let firstError: unknown | null = null;
     for (const job of jobs) {
       try {
         await api.deleteJob(job.id, deleteFile);
+        succeeded.push(job);
       } catch (err) {
         firstError ??= err;
       }
     }
-    return firstError;
+    return { succeeded, firstError };
   }
 
   async function undoDeletedJobs(ids: string[]) {
+    multiUndoRef.current = true;
+    let restored = 0;
     let failed = 0;
-    for (const id of ids) {
-      try {
-        await api.restoreDeletedJob(id);
-      } catch {
-        failed += 1;
+    try {
+      for (const id of ids) {
+        try {
+          await api.restoreDeletedJob(id);
+          restored += 1;
+        } catch {
+          failed += 1;
+        }
       }
+      if (failed === 0) {
+        toast.success(`已恢复 ${restored} 条任务记录`);
+      } else if (restored > 0) {
+        toast.error(`已恢复 ${restored} 条，${failed} 条未能恢复`);
+      } else {
+        toast.error(`撤销失败：${failed} 条记录未能恢复`);
+      }
+      await loadJobs({ force: true });
+      onJobsChanged?.();
+    } finally {
+      multiUndoRef.current = false;
     }
-    if (failed > 0) {
-      toast.error(`撤销失败：${failed} 条记录未能恢复`);
-    } else {
-      toast.success(`已恢复 ${ids.length} 条任务记录`);
+  }
+
+  function undoToast(ids: string[]) {
+    if (ids.length === 0 || ids.length > HISTORY_UNDO_CAP) {
+      return undefined;
     }
-    await loadJobs({ force: true });
-    onJobsChanged?.();
+    return {
+      action: {
+        label: "撤销",
+        onClick: () => void undoDeletedJobs(ids),
+      },
+      duration: 8000,
+    };
   }
 
   async function applyDeleteBatch(batchId: string, choice: DeleteChoice) {
@@ -590,7 +646,13 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     if (choice === "cancel" || bulkBusyRef.current) {
       return;
     }
-    const kids = visibleJobs.filter((j) => j.batch_id === batchId);
+    // Only terminal rows are removed; active children keep downloading and
+    // stay in the pinned in-progress group.
+    const kids = visibleJobs.filter(
+      (j) =>
+        j.batch_id === batchId &&
+        (j.status === "done" || j.status === "failed"),
+    );
     if (kids.length === 0) {
       return;
     }
@@ -598,50 +660,47 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     setBulkBusy(true);
     const deleteFile = choice === "record_and_file";
     try {
-      const firstError = await deleteJobList(kids, deleteFile);
-      const ids = new Set(kids.map((j) => j.id));
-      setExpanded((prev) => {
-        if (!prev.has(batchId)) {
-          return prev;
-        }
-        const next = new Set(prev);
-        next.delete(batchId);
-        return next;
-      });
-      setSelected((prev) => {
-        const next = new Set(prev);
-        for (const id of ids) {
-          next.delete(id);
-        }
-        return next;
-      });
-      if (firstError !== null) {
+      const { succeeded, firstError } = await deleteJobList(kids, deleteFile);
+      const ids = new Set(succeeded.map((j) => j.id));
+      if (succeeded.length > 0) {
+        setExpanded((prev) => {
+          if (!prev.has(batchId)) {
+            return prev;
+          }
+          const next = new Set(prev);
+          next.delete(batchId);
+          return next;
+        });
+        setSelected((prev) => {
+          const next = new Set(prev);
+          for (const id of ids) {
+            next.delete(id);
+          }
+          return next;
+        });
+        setAllJobs((prev) => prev.filter((j) => !ids.has(j.id)));
+      }
+      onJobsChanged?.();
+      const undoOpts = deleteFile
+        ? undefined
+        : undoToast(succeeded.map((j) => j.id));
+      if (firstError === null) {
+        toast.success(
+          deleteFile
+            ? `已删除 ${succeeded.length} 条批次记录和本地文件`
+            : `已删除 ${succeeded.length} 条批次记录 · 本地文件不受影响`,
+          undoOpts,
+        );
+      } else if (succeeded.length === 0) {
         toast.error(toErrorMessage(firstError));
         await loadJobs({ force: true });
       } else {
-        setAllJobs((prev) => prev.filter((j) => !ids.has(j.id)));
-        if (deleteFile) {
-          toast.success(`已删除 ${kids.length} 条批次记录和本地文件`);
-        } else {
-          // Active rows are not stashed by the backend graveyard; only the
-          // terminal subset can come back from the undo action.
-          const undoIds = kids
-            .filter((j) => j.status === "done" || j.status === "failed")
-            .map((j) => j.id);
-          toast.success(
-            `已删除 ${kids.length} 条批次记录 · 本地文件不受影响`,
-            undoIds.length > 0
-              ? {
-                  action: {
-                    label: "撤销",
-                    onClick: () => void undoDeletedJobs(undoIds),
-                  },
-                  duration: 8000,
-                }
-              : undefined,
-          );
-        }
-        onJobsChanged?.();
+        const failed = kids.length - succeeded.length;
+        toast.error(
+          `已删除 ${succeeded.length} 条，${failed} 条删除失败：${toErrorMessage(firstError)}`,
+          undoOpts,
+        );
+        await loadJobs({ force: true });
       }
     } finally {
       bulkBusyRef.current = false;
@@ -661,30 +720,37 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     bulkBusyRef.current = true;
     setBulkBusy(true);
     try {
-      const firstError = await deleteJobList(jobs, false);
-      const ids = new Set(jobs.map((j) => j.id));
-      setSelected((prev) => {
-        const next = new Set(prev);
-        for (const id of ids) {
-          next.delete(id);
-        }
-        return next;
-      });
-      if (firstError !== null) {
+      const { succeeded, firstError } = await deleteJobList(jobs, false);
+      const ids = new Set(succeeded.map((j) => j.id));
+      if (succeeded.length > 0) {
+        setSelected((prev) => {
+          const next = new Set(prev);
+          for (const id of ids) {
+            next.delete(id);
+          }
+          return next;
+        });
+        setAllJobs((prev) => prev.filter((j) => !ids.has(j.id)));
+      }
+      onJobsChanged?.();
+      // Checkboxes exist only on terminal rows, so every deleted id is in
+      // the backend's session graveyard and can be restored.
+      const undoOpts = undoToast(succeeded.map((j) => j.id));
+      if (firstError === null) {
+        toast.success(
+          `已删除 ${succeeded.length} 条任务记录 · 本地文件不受影响`,
+          undoOpts,
+        );
+      } else if (succeeded.length === 0) {
         toast.error(toErrorMessage(firstError));
         await loadJobs({ force: true });
       } else {
-        setAllJobs((prev) => prev.filter((j) => !ids.has(j.id)));
-        // Checkboxes exist only on terminal rows, so every deleted id is in
-        // the backend's session graveyard and can be restored.
-        toast.success(`已删除 ${jobs.length} 条任务记录 · 本地文件不受影响`, {
-          action: {
-            label: "撤销",
-            onClick: () => void undoDeletedJobs(jobs.map((j) => j.id)),
-          },
-          duration: 8000,
-        });
-        onJobsChanged?.();
+        const failed = jobs.length - succeeded.length;
+        toast.error(
+          `已删除 ${succeeded.length} 条，${failed} 条删除失败：${toErrorMessage(firstError)}`,
+          undoOpts,
+        );
+        await loadJobs({ force: true });
       }
     } finally {
       bulkBusyRef.current = false;
@@ -712,7 +778,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     }
     return (
       <>
-        <span className="sep">·</span>
+        <span className="sep" aria-hidden="true">·</span>
         <span className="tag fmt">{tag.label}</span>
         {tag.hires && <span className="tag hires">Hi-Res</span>}
       </>
@@ -769,7 +835,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
       return (
         <p className="h-meta">
           {renderByLine(job)}
-          <span className="sep">·</span>
+          <span className="sep" aria-hidden="true">·</span>
           <span className={`q-chip ${job.status}`} aria-hidden="true">
             {STATUS_LABEL[job.status]}
             {job.status === "running" && ` ${pct}%`}
@@ -783,12 +849,12 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     return (
       <p className="h-meta">
         {renderByLine(job)}
-        <span className="sep">·</span>
+        <span className="sep" aria-hidden="true">·</span>
         <span>{formatHistoryTime(job)}</span>
         {renderFormatTag(job)}
         {job.file_size ? (
           <>
-            <span className="sep">·</span>
+            <span className="sep" aria-hidden="true">·</span>
             <span className="h-size">{formatBytes(job.file_size)}</span>
           </>
         ) : null}
@@ -943,10 +1009,15 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     const { summary } = entity;
     const first = summary.first;
     const isExpanded = expanded.has(entity.batchId);
-    const visibleIds = entity.visible.map((j) => j.id);
+    // Selection covers the whole batch's finished rows, not just the rows the
+    // current filter or render window shows, matching the batch-delete scope.
+    const selectionIds = entity.jobs
+      .filter((j) => j.status === "done" || j.status === "failed")
+      .map((j) => j.id);
     const allSel =
-      visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
-    const someSel = visibleIds.some((id) => selectedIds.has(id));
+      selectionIds.length > 0 &&
+      selectionIds.every((id) => selectedIds.has(id));
+    const someSel = selectionIds.some((id) => selectedIds.has(id));
     const hasFolder = entity.jobs.some((j) => j.output_path);
     const formatTag = historyFormatTag(first);
     return (
@@ -967,7 +1038,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
                 el.indeterminate = someSel && !allSel;
               }
             }}
-            onChange={() => toggleSelectedJobs(visibleIds, !allSel)}
+            onChange={() => toggleSelectedJobs(selectionIds, !allSel)}
             aria-label="选择批次全部记录"
           />
           {renderBatchBadge(entity)}
@@ -983,34 +1054,34 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
             </p>
             <p className="h-meta">
               {renderByLine(first)}
-              <span className="sep">·</span>
+              <span className="sep" aria-hidden="true">·</span>
               <span>{formatHistoryTime(summary.latest)}</span>
-              <span className="sep">·</span>
+              <span className="sep" aria-hidden="true">·</span>
               <span>
                 完成 {summary.done} / {summary.total}
               </span>
               {summary.failed > 0 && (
                 <>
-                  <span className="sep">·</span>
+                  <span className="sep" aria-hidden="true">·</span>
                   <span className="h-fail-n">失败 {summary.failed}</span>
                 </>
               )}
               {summary.active > 0 && (
                 <>
-                  <span className="sep">·</span>
+                  <span className="sep" aria-hidden="true">·</span>
                   <span className="h-act-n">{summary.active} 项进行中</span>
                 </>
               )}
               {formatTag && (
                 <>
-                  <span className="sep">·</span>
+                  <span className="sep" aria-hidden="true">·</span>
                   <span className="tag fmt">{formatTag.label}</span>
                   {formatTag.hires && <span className="tag hires">Hi-Res</span>}
                 </>
               )}
               {summary.size > 0 && (
                 <>
-                  <span className="sep">·</span>
+                  <span className="sep" aria-hidden="true">·</span>
                   <span>共 {formatBytes(summary.size)}</span>
                 </>
               )}
@@ -1054,8 +1125,12 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     );
   }
 
-  const pendingBatchFolder = pendingBatch?.folder
-    ? `${parentDir(pendingBatch.folder)}/`
+  const pendingBatchFolder = pendingBatch
+    ? pendingBatch.dirs.length === 0
+      ? null
+      : pendingBatch.dirs.length === 1
+        ? `${pendingBatch.dirs[0]}/`
+        : `${pendingBatch.dirs[0]}/ 等 ${pendingBatch.dirs.length} 个目录`
     : null;
 
   return (
@@ -1314,7 +1389,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
         heading="删除批次记录"
         desc={
           pendingBatch
-            ? `「${pendingBatch.summary.first.title}」共 ${pendingBatch.summary.total} 条记录。`
+            ? `「${pendingBatch.title}」共 ${pendingBatch.count} 条记录。`
             : ""
         }
         folderPath={pendingBatchFolder}

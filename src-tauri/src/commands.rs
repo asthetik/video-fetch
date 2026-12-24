@@ -1854,9 +1854,20 @@ pub fn clear_finished_jobs(
     status: Option<String>,
 ) -> AppResult<ClearFinishedResult> {
     ensure_main_window_label(window.label())?;
+    clear_finished_jobs_from_args(&state, platform, status)
+}
+
+/// Argument parsing for [`clear_finished_jobs`]: platform and status scopes
+/// arrive as raw optional strings from IPC and must both be validated before
+/// the delete runs.
+fn clear_finished_jobs_from_args(
+    state: &AppState,
+    platform: Option<String>,
+    status: Option<String>,
+) -> AppResult<ClearFinishedResult> {
     let platform = parse_platform_scope(platform)?;
     let status = parse_finished_status(status)?;
-    clear_finished_jobs_for_impl(&state, platform, status)
+    clear_finished_jobs_for_impl(state, platform, status)
 }
 
 /// [`clear_finished_jobs`] body, split out so tests can drive the clear path
@@ -2037,7 +2048,10 @@ pub(crate) struct RecentDeletedJobs {
 }
 
 impl RecentDeletedJobs {
-    const CAP: usize = 16;
+    // Mirrored by HISTORY_UNDO_CAP in src/lib/historyUndo.ts (pinned by
+    // historyUndo.test.ts): the history page only offers undo for bulk
+    // deletes up to this many rows.
+    const CAP: usize = 100;
     const TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
     fn new() -> Self {
@@ -4799,7 +4813,7 @@ mod space_batch_tests {
             let pending = yt_batch_test_job("p-pending", "CCCCCCCCCCC", JobStatus::Pending, None);
             vec![done, failed, pending]
         });
-        let result = clear_finished_jobs_for_impl(&state, None, Some(JobStatus::Failed)).unwrap();
+        let result = clear_finished_jobs_from_args(&state, None, Some("failed".into())).unwrap();
         assert_eq!(result.cleared, 1);
         let mut remaining: Vec<String> = state
             .downloads
@@ -4813,6 +4827,46 @@ mod space_batch_tests {
             remaining,
             vec!["d-done".to_string(), "p-pending".to_string()]
         );
+    }
+
+    #[tokio::test]
+    async fn clear_finished_jobs_from_args_combines_platform_and_status_scopes() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| {
+            let mut b_failed =
+                yt_batch_test_job("b-failed", "AAAAAAAAAAA", JobStatus::Failed, None);
+            b_failed.platform = "bilibili".into();
+            let mut b_done = yt_batch_test_job("b-done", "BBBBBBBBBBB", JobStatus::Done, None);
+            b_done.platform = "bilibili".into();
+            let y_failed = yt_batch_test_job("y-failed", "CCCCCCCCCCC", JobStatus::Failed, None);
+            let y_done = yt_batch_test_job("y-done", "DDDDDDDDDDD", JobStatus::Done, None);
+            vec![b_failed, b_done, y_failed, y_done]
+        });
+        // Arguments arrive as raw IPC strings: both scopes must reach the
+        // delete, so youtube+failed clears exactly y-failed.
+        let result =
+            clear_finished_jobs_from_args(&state, Some(" youtube ".into()), Some("failed".into()))
+                .unwrap();
+        assert_eq!(result.cleared, 1);
+        let mut remaining: Vec<String> = state
+            .downloads
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|j| j.id)
+            .collect();
+        remaining.sort();
+        assert_eq!(
+            remaining,
+            vec![
+                "b-done".to_string(),
+                "b-failed".to_string(),
+                "y-done".to_string()
+            ]
+        );
+        // Unknown scopes fail before touching any row.
+        assert!(clear_finished_jobs_from_args(&state, Some("vimeo".into()), None).is_err());
+        assert!(clear_finished_jobs_from_args(&state, None, Some("paused".into())).is_err());
+        assert_eq!(state.downloads.list().unwrap().len(), 3);
     }
 
     #[tokio::test]
@@ -4863,7 +4917,7 @@ mod space_batch_tests {
             let yt = yt_batch_test_job("y-done", "BBBBBBBBBBB", JobStatus::Done, None);
             vec![bili, yt]
         });
-        let result = clear_finished_jobs_for_impl(&state, Some("youtube"), None).unwrap();
+        let result = clear_finished_jobs_from_args(&state, Some("youtube".into()), None).unwrap();
         assert_eq!(result.cleared, 1);
         let remaining: Vec<String> = state
             .downloads

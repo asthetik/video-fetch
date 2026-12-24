@@ -100,9 +100,17 @@ export function formatHistoryTime(
   return `${month}-${date} ${hh}:${mm}`;
 }
 
-/** Aggregate line inputs for one batch (paused rows excluded). */
-export function summarizeHistoryBatch(kids: DownloadJob[]): HistoryBatchSummary {
+/**
+ * Aggregate line inputs for one batch (paused rows excluded). Returns null
+ * when every supplied row is paused, i.e. the batch has no history rows.
+ */
+export function summarizeHistoryBatch(
+  kids: DownloadJob[],
+): HistoryBatchSummary | null {
   const active = kids.filter((k) => k.status !== "paused");
+  if (active.length === 0) {
+    return null;
+  }
   const done = active.filter((k) => k.status === "done").length;
   const failed = active.filter((k) => k.status === "failed").length;
   const inFlight = active.filter(
@@ -130,12 +138,42 @@ export function summarizeHistoryBatch(kids: DownloadJob[]): HistoryBatchSummary 
   };
 }
 
-interface Bucket {
+interface BucketMeta {
+  key: string;
   category: 0 | 1 | 2;
   /** Higher sorts first within a category (day start / year-month index). */
   order: number;
   label: string;
+}
+
+function bucketMetaFor(job: DownloadJob, nowDay: number): BucketMeta {
+  const d = job.created_at ? parseUtc(job.created_at) : null;
+  if (!d) {
+    return { key: "unknown", category: 2, order: 0, label: "时间未知" };
+  }
+  const dayStart = startOfDay(d);
+  const days = Math.floor((nowDay - dayStart) / 86_400_000);
+  if (days <= 6) {
+    return {
+      key: `day:${dayStart}`,
+      category: 0,
+      order: dayStart,
+      label: dayLabel(d, days),
+    };
+  }
+  const monthIndex = d.getFullYear() * 12 + d.getMonth();
+  return {
+    key: `month:${monthIndex}`,
+    category: 1,
+    order: monthIndex,
+    label: `${d.getFullYear()}年${d.getMonth() + 1}月`,
+  };
+}
+
+interface BucketEntry {
+  meta: BucketMeta;
   jobs: DownloadJob[];
+  entities: { entity: HistoryEntity; time: number }[];
 }
 
 /**
@@ -144,7 +182,8 @@ interface Bucket {
  *
  * Section labels: 今天 · M月D日 / 昨天 · M月D日 / M月D日 周X (2–6 days ago) /
  * YYYY年M月 (older months) / 时间未知 (no created_at). Sections and entities
- * sort newest first regardless of input order.
+ * sort newest first regardless of input order. A batch renders once, under
+ * the section of its newest row, with every windowed child listed there.
  */
 export function groupHistoryByDate(
   jobs: DownloadJob[],
@@ -165,92 +204,78 @@ export function groupHistoryByDate(
     }
   }
 
-  const buckets = new Map<string, Bucket>();
-  const bucketFor = (key: string, make: () => Bucket): Bucket => {
-    const existing = buckets.get(key);
+  const buckets = new Map<string, BucketEntry>();
+  const bucketFor = (meta: BucketMeta): BucketEntry => {
+    const existing = buckets.get(meta.key);
     if (existing) {
       return existing;
     }
-    const created = make();
-    buckets.set(key, created);
+    const created: BucketEntry = { meta, jobs: [], entities: [] };
+    buckets.set(meta.key, created);
     return created;
   };
 
-  for (const job of jobs) {
-    const d = job.created_at ? parseUtc(job.created_at) : null;
-    if (!d) {
-      bucketFor("unknown", () => ({
-        category: 2,
-        order: 0,
-        label: "时间未知",
-        jobs: [],
-      })).jobs.push(job);
-      continue;
-    }
-    const dayStart = startOfDay(d);
-    const days = Math.floor((nowDay - dayStart) / 86_400_000);
-    if (days <= 6) {
-      bucketFor(`day:${dayStart}`, () => ({
-        category: 0,
-        order: dayStart,
-        label: dayLabel(d, days),
-        jobs: [],
-      })).jobs.push(job);
-    } else {
-      const monthIndex = d.getFullYear() * 12 + d.getMonth();
-      bucketFor(`month:${monthIndex}`, () => ({
-        category: 1,
-        order: monthIndex,
-        label: `${d.getFullYear()}年${d.getMonth() + 1}月`,
-        jobs: [],
-      })).jobs.push(job);
-    }
-  }
+  // Newest first so the first row seen for a batch anchors its section.
+  const ordered = [...jobs].sort((a, b) => createdMs(b) - createdMs(a));
+  const batches = new Map<
+    string,
+    { entry: BucketEntry; row: { entity: HistoryEntity; time: number } }
+  >();
 
-  const sections: { bucket: Bucket; section: HistorySection }[] = [];
-  for (const bucket of buckets.values()) {
-    const entities: HistoryEntity[] = [];
-    const batches = new Map<string, HistoryBatchEntity>();
-    const entityKey = new Map<HistoryEntity, number>();
-    for (const job of bucket.jobs) {
-      if (job.batch_id) {
-        let entity = batches.get(job.batch_id);
-        if (!entity) {
-          const allKids = byBatch.get(job.batch_id) ?? [job];
-          entity = {
-            kind: "batch",
-            batchId: job.batch_id,
-            jobs: [...allKids].sort((a, b) => a.page_index - b.page_index),
-            visible: [],
-            summary: summarizeHistoryBatch(allKids),
-          };
-          batches.set(job.batch_id, entity);
-          entities.push(entity);
-          entityKey.set(entity, createdMs(job));
-        } else {
-          const current = entityKey.get(entity) ?? 0;
-          entityKey.set(entity, Math.max(current, createdMs(job)));
+  for (const job of ordered) {
+    const meta = bucketMetaFor(job, nowDay);
+    if (job.batch_id) {
+      const existing = batches.get(job.batch_id);
+      if (existing) {
+        // Older rows of the batch join the anchored entity's section so the
+        // batch renders once with all its visible children.
+        const entity = existing.row.entity;
+        if (entity.kind === "batch") {
+          entity.visible.push(job);
         }
-        entity.visible.push(job);
-      } else {
-        const entity: HistoryJobEntity = { kind: "job", job };
-        entities.push(entity);
-        entityKey.set(entity, createdMs(job));
+        existing.row.time = Math.max(existing.row.time, createdMs(job));
+        existing.entry.jobs.push(job);
+        continue;
+      }
+      const allKids = byBatch.get(job.batch_id) ?? [job];
+      const summary = summarizeHistoryBatch(allKids);
+      if (summary) {
+        const entity: HistoryBatchEntity = {
+          kind: "batch",
+          batchId: job.batch_id,
+          jobs: [...allKids]
+            .filter((k) => k.status !== "paused")
+            .sort((a, b) => a.page_index - b.page_index),
+          visible: [job],
+          summary,
+        };
+        const bucket = bucketFor(meta);
+        const row = { entity, time: createdMs(job) };
+        bucket.entities.push(row);
+        bucket.jobs.push(job);
+        batches.set(job.batch_id, { entry: bucket, row });
+        continue;
       }
     }
-    for (const entity of entities) {
+    const bucket = bucketFor(meta);
+    const entity: HistoryJobEntity = { kind: "job", job };
+    bucket.entities.push({ entity, time: createdMs(job) });
+    bucket.jobs.push(job);
+  }
+
+  const sections: { meta: BucketMeta; section: HistorySection }[] = [];
+  for (const bucket of buckets.values()) {
+    for (const { entity } of bucket.entities) {
       if (entity.kind === "batch") {
         entity.visible.sort((a, b) => a.page_index - b.page_index);
       }
     }
-    entities.sort(
-      (a, b) => (entityKey.get(b) ?? 0) - (entityKey.get(a) ?? 0),
-    );
+    bucket.entities.sort((a, b) => b.time - a.time);
     sections.push({
-      bucket,
+      meta: bucket.meta,
       section: {
-        label: bucket.label,
-        entities,
+        label: bucket.meta.label,
+        entities: bucket.entities.map(({ entity }) => entity),
         count: bucket.jobs.length,
         size: bucket.jobs.reduce((sum, j) => sum + (j.file_size ?? 0), 0),
       },
@@ -258,8 +283,8 @@ export function groupHistoryByDate(
   }
 
   sections.sort((a, b) => {
-    const byCategory = a.bucket.category - b.bucket.category;
-    return byCategory !== 0 ? byCategory : b.bucket.order - a.bucket.order;
+    const byCategory = a.meta.category - b.meta.category;
+    return byCategory !== 0 ? byCategory : b.meta.order - a.meta.order;
   });
   return sections.map(({ section }) => section);
 }

@@ -1,0 +1,148 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+// The redesigned history page adds row selection + bulk delete with undo, a
+// scoped clear menu, batch rows, and a pause action for active rows. Node
+// tests cannot mount React, so the wiring is pinned in source. Each assertion
+// names the behavior its regression would break.
+const SOURCE = join(import.meta.dirname, "..", "pages", "HistoryPage.tsx");
+const src = readFileSync(SOURCE, "utf8");
+
+function sliceBetween(startMarker: string, endMarker: string): string {
+  const start = src.indexOf(startMarker);
+  assert.notEqual(start, -1, `missing marker: ${startMarker}`);
+  const end = src.indexOf(endMarker, start);
+  assert.notEqual(end, -1, `missing end marker: ${endMarker}`);
+  return src.slice(start, end);
+}
+
+test("selection bar exposes bulk delete and clear selection over selected terminal rows", () => {
+  assert.match(src, /className="sel-bar" role="region" aria-label="批量操作"/);
+  const bar = sliceBetween('className="sel-bar"', "</div>\n      )}");
+  assert.match(bar, /data-action="delete-selected"/);
+  assert.match(bar, /data-action="clear-selection"/);
+  assert.match(bar, /已选 \{selectedCount\} 项/);
+  // Selection is derived against existing terminal rows only, so counter and
+  // delete action can never reference rows that reloaded away.
+  assert.match(
+    src,
+    /const selectedJobs = useMemo\(\s*\(\) => terminalJobs\.filter\(\(j\) => selected\.has\(j\.id\)\),/,
+  );
+  // Only terminal rows render a checkbox; active rows keep a spacer so the
+  // status badges stay aligned.
+  const row = sliceBetween("function renderRow(", "function renderBatchBadge(");
+  assert.match(row, /<span className="h-check-slot" aria-hidden="true" \/>/);
+  assert.match(row, /data-check="job"/);
+});
+
+test("batch delete targets finished history rows only", () => {
+  const apply = sliceBetween(
+    "async function applyDeleteBatch(",
+    "async function applyDeleteSelected(",
+  );
+  assert.match(
+    apply,
+    /j\.status === "done" \|\| j\.status === "failed"/,
+    "batch delete must not cancel active children that history has no per-row delete for",
+  );
+  const pending = sliceBetween(
+    "const pendingBatch = useMemo(",
+    "useEffect(() => {\n    if (finishedTotal === 0",
+  );
+  assert.match(pending, /j\.status === "done" \|\| j\.status === "failed"/);
+});
+
+test("batch and multi-select deletes are undoable through the backend graveyard", () => {
+  const batch = sliceBetween(
+    "async function applyDeleteBatch(",
+    "async function applyDeleteSelected(",
+  );
+  assert.match(batch, /undoToast\(succeeded\.map\(\(j\) => j\.id\)\)/);
+  assert.match(batch, /已删除 \$\{succeeded\.length\} 条批次记录 · 本地文件不受影响/);
+  const selected = sliceBetween(
+    "async function applyDeleteSelected(",
+    "function renderByLine(",
+  );
+  assert.match(selected, /已删除 \$\{succeeded\.length\} 条任务记录 · 本地文件不受影响/);
+  assert.match(selected, /undoToast\(succeeded\.map\(\(j\) => j\.id\)\)/);
+  const undo = sliceBetween("async function undoDeletedJobs(", "function undoToast(");
+  assert.match(undo, /await api\.restoreDeletedJob\(id\)/);
+  assert.match(undo, /await loadJobs\(\{ force: true \}\)/);
+  assert.match(undo, /已恢复 \$\{restored\} 条任务记录/);
+  // The graveyard evicts entries beyond its cap, so larger bulk deletes must
+  // not offer an undo action that would come back partial.
+  const toast = sliceBetween("function undoToast(", "async function applyDeleteBatch(");
+  assert.match(toast, /ids\.length > HISTORY_UNDO_CAP/);
+  assert.match(toast, /duration: 8000/);
+});
+
+test("partial bulk-delete failures keep survivor state honest and offer undo only for deleted rows", () => {
+  for (const [start, end] of [
+    ["async function applyDeleteBatch(", "async function applyDeleteSelected("],
+    ["async function applyDeleteSelected(", "function renderByLine("],
+  ] as const) {
+    const block = sliceBetween(start, end);
+    assert.match(
+      block,
+      /const \{ succeeded, firstError \} = await deleteJobList\(/,
+      "each delete must record which rows actually succeeded",
+    );
+    assert.match(
+      block,
+      /if \(succeeded\.length > 0\) \{[\s\S]*?setAllJobs\(\(prev\) => prev\.filter\(\(j\) => !ids\.has\(j\.id\)\)\);/,
+      "only succeeded ids leave local state",
+    );
+    assert.match(
+      block,
+      /onJobsChanged\?\.\(\);\n[\s\S]*?if \(firstError === null\) \{[\s\S]*?\} else if \(succeeded\.length === 0\) \{[\s\S]*?\} else \{/,
+      "both the success and the partial-failure branch report outcomes",
+    );
+    assert.match(block, /undoToast\(succeeded\.map\(\(j\) => j\.id\)\)/);
+  }
+});
+
+test("active rows pause through pauseJob and only a parked row toasts success", () => {
+  const pause = sliceBetween("async function handlePause(", "async function handleCancel(");
+  assert.match(pause, /const updated = await api\.pauseJob\(job\.id\)/);
+  assert.match(pause, /if \(pauseParked\(updated\)\)/);
+  assert.match(pause, /任务已结束，未执行暂停/);
+  assert.match(pause, /已暂停：\$\{jobLabel\(job\)\}（可在下载队列中继续）/);
+  // The page must not compare against "paused" itself (see
+  // historyCancelWiring): that decision lives in pauseParked.
+  assert.doesNotMatch(pause, /["']paused["']/);
+  const row = sliceBetween("function renderRow(", "function renderBatchBadge(");
+  assert.match(row, /action="pause-job"/);
+});
+
+test("the chosen clear scope reaches the backend and forces a fresh reload", () => {
+  const clear = sliceBetween(
+    "async function handleClearFinished(",
+    "function askClear(",
+  );
+  assert.match(
+    clear,
+    /const result = await api\.clearFinishedJobs\(\s*null,\s*scope === "all" \? null : scope,?\s*\);/,
+    "the menu scope must ride the status argument, not always send null",
+  );
+  assert.match(clear, /已清空 \$\{result\.cleared\} 条记录/);
+  assert.match(
+    clear,
+    /toast\.success\(`已清空 \$\{result\.cleared\} 条记录`\);\n[\s\S]{0,160}?await loadJobs\(\{ force: true \}\);/,
+    "a reload started before the delete must not resurrect cleared rows",
+  );
+});
+
+test("batch checkbox drives indeterminate state and toggles the whole terminal batch", () => {
+  const batch = sliceBetween("function renderBatch(", "const pendingBatchFolder");
+  assert.match(batch, /el\.indeterminate = someSel && !allSel;/);
+  assert.match(
+    batch,
+    /const selectionIds = entity\.jobs\s*\.filter\(\(j\) => j\.status === "done" \|\| j\.status === "failed"\)\s*\.map\(\(j\) => j\.id\);/,
+    "batch selection must cover the batch's finished rows, not the filtered window",
+  );
+  assert.match(batch, /onChange=\{\(\) => toggleSelectedJobs\(selectionIds, !allSel\)\}/);
+  assert.match(batch, /aria-expanded=\{isExpanded\}/);
+  assert.match(batch, /data-check="batch"/);
+});

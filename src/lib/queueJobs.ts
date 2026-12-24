@@ -32,6 +32,14 @@ export function isActiveStatus(status: JobStatus): boolean {
   return status === "pending" || status === "running" || status === "paused";
 }
 
+/**
+ * True when a pause call actually parked the row. A row that finished or
+ * failed before the pause landed comes back in its terminal status unchanged.
+ */
+export function pauseParked(job: Pick<DownloadJob, "status">): boolean {
+  return job.status === "paused";
+}
+
 /** Stable status ordering; within the same status, keep input relative order. */
 export function sortJobs(jobs: DownloadJob[]): DownloadJob[] {
   return [...jobs]

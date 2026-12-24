@@ -1972,6 +1972,33 @@ mod tests {
     }
 
     #[test]
+    fn delete_finished_jobs_for_combines_platform_and_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        for (id, platform, status) in [
+            ("b-done", "bilibili", JobStatus::Done),
+            ("b-failed", "bilibili", JobStatus::Failed),
+            ("y-done", "youtube", JobStatus::Done),
+            ("y-failed", "youtube", JobStatus::Failed),
+        ] {
+            let mut job = sample_job_for_db(id);
+            job.platform = platform.into();
+            job.status = status;
+            db.insert_job(&job).unwrap();
+        }
+        let cleared = db
+            .delete_finished_jobs_for(Some("youtube"), Some(JobStatus::Failed))
+            .unwrap();
+        assert_eq!(cleared, vec!["y-failed".to_string()]);
+        let mut remaining: Vec<String> =
+            db.list_jobs().unwrap().into_iter().map(|j| j.id).collect();
+        remaining.sort();
+        assert_eq!(remaining, vec!["b-done", "b-failed", "y-done"]);
+    }
+
+    #[test]
     fn job_metadata_columns_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
