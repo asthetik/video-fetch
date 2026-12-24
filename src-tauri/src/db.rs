@@ -657,18 +657,27 @@ impl Db {
     /// `delete_finished_jobs_for` with an explicit platform scope.
     #[allow(dead_code)]
     pub fn delete_finished_jobs(&self) -> AppResult<Vec<String>> {
-        self.delete_finished_jobs_for(None)
+        self.delete_finished_jobs_for(None, None)
     }
 
-    /// Delete done/failed rows, optionally limited to one platform so a
-    /// source page's "clear finished" leaves other sources' history intact.
-    pub fn delete_finished_jobs_for(&self, platform: Option<&str>) -> AppResult<Vec<String>> {
+    /// Delete done/failed rows, optionally limited to one platform (a source
+    /// page's "clear finished" leaves other sources' history intact) and/or
+    /// one finished status (the history page's "clear failed" / "clear
+    /// completed" menu entries).
+    pub fn delete_finished_jobs_for(
+        &self,
+        platform: Option<&str>,
+        status: Option<JobStatus>,
+    ) -> AppResult<Vec<String>> {
+        let status = status.as_ref().map(status_to_str);
         let mut stmt = self.conn.prepare(
             "DELETE FROM jobs
-             WHERE status IN ('done', 'failed') AND (?1 IS NULL OR platform = ?1)
+             WHERE status IN ('done', 'failed')
+               AND (?1 IS NULL OR platform = ?1)
+               AND (?2 IS NULL OR status = ?2)
              RETURNING id",
         )?;
-        let rows = stmt.query_map(params![platform], |row| row.get::<_, String>(0))?;
+        let rows = stmt.query_map(params![platform, status], |row| row.get::<_, String>(0))?;
         let mut ids = Vec::new();
         for row in rows {
             ids.push(row?);
@@ -1906,7 +1915,7 @@ mod tests {
             job.status = status;
             db.insert_job(&job).unwrap();
         }
-        let mut cleared = db.delete_finished_jobs_for(Some("youtube")).unwrap();
+        let mut cleared = db.delete_finished_jobs_for(Some("youtube"), None).unwrap();
         cleared.sort();
         assert_eq!(cleared, vec!["y-done".to_string(), "y-failed".to_string()]);
         let remaining: Vec<String> = db.list_jobs().unwrap().into_iter().map(|j| j.id).collect();
@@ -1915,9 +1924,50 @@ mod tests {
         assert!(remaining.contains(&"y-pending".into()));
         assert!(!remaining.contains(&"y-done".into()));
 
-        let mut rest = db.delete_finished_jobs_for(Some("bilibili")).unwrap();
+        let mut rest = db.delete_finished_jobs_for(Some("bilibili"), None).unwrap();
         rest.sort();
         assert_eq!(rest, vec!["b-done".to_string(), "b-failed".to_string()]);
+        assert_eq!(db.list_jobs().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn delete_finished_jobs_for_scopes_to_one_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        for (id, status) in [
+            ("d1", JobStatus::Done),
+            ("d2", JobStatus::Done),
+            ("f1", JobStatus::Failed),
+            ("p1", JobStatus::Pending),
+        ] {
+            let mut job = sample_job_for_db(id);
+            job.status = status;
+            db.insert_job(&job).unwrap();
+        }
+        let cleared = db
+            .delete_finished_jobs_for(None, Some(JobStatus::Failed))
+            .unwrap();
+        assert_eq!(cleared, vec!["f1".to_string()]);
+        let mut remaining: Vec<String> =
+            db.list_jobs().unwrap().into_iter().map(|j| j.id).collect();
+        remaining.sort();
+        assert_eq!(remaining, vec!["d1", "d2", "p1"]);
+
+        // A non-finished status scope is inert: pending rows never match the
+        // finished predicate even when named explicitly.
+        assert!(
+            db.delete_finished_jobs_for(None, Some(JobStatus::Pending))
+                .unwrap()
+                .is_empty()
+        );
+        let cleared = db
+            .delete_finished_jobs_for(None, Some(JobStatus::Done))
+            .unwrap();
+        let mut cleared = cleared;
+        cleared.sort();
+        assert_eq!(cleared, vec!["d1".to_string(), "d2".to_string()]);
         assert_eq!(db.list_jobs().unwrap().len(), 1);
     }
 

@@ -12,7 +12,7 @@ const src = readFileSync(SOURCE, "utf8");
 test("the ellipsized history row title exposes itself via a title tooltip", () => {
   assert.match(
     src,
-    /className="history-row-title" title=\{jobLabel\(job\)\}/,
+    /className="h-title" title=\{jobLabel\(job\)\}/,
     "the row title must carry title={jobLabel(job)}; ellipsis alone hides the full text",
   );
 });

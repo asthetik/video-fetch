@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { toErrorMessage } from "../lib/asyncAction";
 import { createListenerBag } from "../lib/listenerBag";
@@ -7,10 +7,13 @@ import { toast } from "sonner";
 import {
   ArrowDown,
   Check,
+  ChevronDown,
+  ChevronRight,
   Clock,
+  FilePlay,
   FolderOpen,
   History as HistoryIcon,
-  Play,
+  Pause,
   RefreshCw,
   Search,
   Trash2,
@@ -22,8 +25,10 @@ import {
   type DeleteChoice,
 } from "../components/DeleteConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
+import { HistoryDeleteDialog } from "../components/HistoryDeleteDialog";
 import { IconButton } from "../components/IconButton";
 import { Segmented } from "../components/Segmented";
+import { SourceGlyph } from "../components/SourceGlyph";
 import { ThumbTile } from "../components/ThumbTile";
 import { withToast } from "../lib/asyncAction";
 import { cancelConfirmFor } from "../lib/cancelConfirm";
@@ -32,14 +37,21 @@ import {
   mergeJob,
 } from "../lib/downloadProgress";
 import { formatBytes } from "../lib/format";
+import { formatEta, formatSpeed, roundPct } from "../components/queue/queueFormat";
 import {
-  historyVisibleJobs,
   filterHistoryJobs,
+  historyMatchesQuery,
+  historyVisibleJobs,
   type HistoryStatusFilter,
 } from "../lib/historyFilter";
-import { groupHistoryByDate } from "../lib/historyGroup";
+import { historyFormatTag } from "../lib/historyFormat";
+import {
+  formatHistoryTime,
+  groupHistoryByDate,
+  summarizeHistoryBatch,
+  type HistoryBatchEntity,
+} from "../lib/historyGroup";
 import { pendingCancelStillCancelable } from "../lib/pendingCancel";
-import { isActiveStatus } from "../lib/queueJobs";
 import { api } from "../lib/tauri";
 import type { DownloadJob, JobStatus } from "../types";
 
@@ -51,14 +63,21 @@ const STATUS_LABEL: Record<JobStatus, string> = {
   paused: "已暂停",
 };
 
+type ClearScope = "failed" | "done" | "all";
+
 function parentDir(filePath: string): string {
   const normalized = filePath.replace(/\\/g, "/");
   const idx = normalized.lastIndexOf("/");
   return idx > 0 ? filePath.slice(0, idx) : filePath;
 }
 
+/** Batch children and legacy multi-P rows carry a page badge even for P1. */
+function hasPageBadge(job: DownloadJob): boolean {
+  return job.batch_id !== null || job.page_index > 1;
+}
+
 function jobLabel(job: DownloadJob): string {
-  return job.page_index > 1 ? `${job.title} · P${job.page_index}` : job.title;
+  return hasPageBadge(job) ? `${job.title} · P${job.page_index}` : job.title;
 }
 
 /// Rows per render batch for the finished list; 显示更多 widens by 200.
@@ -76,9 +95,17 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<HistoryStatusFilter>("all");
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
   const [pendingDelete, setPendingDelete] = useState<DownloadJob | null>(null);
+  const [pendingDeleteBatch, setPendingDeleteBatch] = useState<string | null>(
+    null,
+  );
+  const [pendingDeleteSelected, setPendingDeleteSelected] = useState(false);
   const [pendingCancel, setPendingCancel] = useState<DownloadJob | null>(null);
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmClear, setConfirmClear] = useState<ClearScope | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const bulkBusyRef = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -164,24 +191,80 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     }
   }, [allJobs, pendingCancel]);
 
-  const doneCount = allJobs.filter((j) => j.status === "done").length;
-  const failedCount = allJobs.filter((j) => j.status === "failed").length;
-  const finishedTotal = doneCount + failedCount;
+  // The clear menu closes on outside clicks and Escape.
+  useEffect(() => {
+    if (!menuOpen) {
+      return;
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
 
   // Counts, segmented totals and empty states exclude paused: paused jobs are
   // visible and operable only in the download queue.
   const visibleJobs = useMemo(() => historyVisibleJobs(allJobs), [allJobs]);
 
-  const activeJobs = allJobs.filter(
-    (j) => j.status === "pending" || j.status === "running",
+  const doneCount = useMemo(
+    () => visibleJobs.filter((j) => j.status === "done").length,
+    [visibleJobs],
+  );
+  const failedCount = useMemo(
+    () => visibleJobs.filter((j) => j.status === "failed").length,
+    [visibleJobs],
+  );
+  const finishedTotal = doneCount + failedCount;
+
+  // Global disk footprint of finished downloads: the header's right-side
+  // "占用 X" summary, independent of search and status filters.
+  const totalSize = useMemo(
+    () =>
+      visibleJobs
+        .filter((j) => j.status === "done")
+        .reduce((sum, j) => sum + (j.file_size ?? 0), 0),
+    [visibleJobs],
+  );
+
+  const terminalJobs = useMemo(
+    () => visibleJobs.filter((j) => j.status === "done" || j.status === "failed"),
+    [visibleJobs],
+  );
+
+  // Toolbar counts follow the search query so the segmented totals always
+  // match the rows the query leaves on screen.
+  const matchedJobs = useMemo(
+    () => visibleJobs.filter((j) => historyMatchesQuery(j, query)),
+    [visibleJobs, query],
+  );
+  const counts = {
+    all: matchedJobs.length,
+    done: matchedJobs.filter((j) => j.status === "done").length,
+    failed: matchedJobs.filter((j) => j.status === "failed").length,
+  };
+
+  const activeJobs = useMemo(
+    () =>
+      matchedJobs.filter(
+        (j) => j.status === "pending" || j.status === "running",
+      ),
+    [matchedJobs],
   );
   const finished = useMemo(
-    () =>
-      filterHistoryJobs(
-        allJobs.filter((j) => j.status === "done" || j.status === "failed"),
-        { query, status: statusFilter },
-      ),
-    [allJobs, query, statusFilter],
+    () => filterHistoryJobs(terminalJobs, { query, status: statusFilter }),
+    [terminalJobs, query, statusFilter],
   );
 
   // The finished list can hold thousands of rows; render it in bounded
@@ -204,7 +287,10 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     [finished, renderLimit],
   );
   const hiddenCount = finished.length - shownFinished.length;
-  const groups = useMemo(() => groupHistoryByDate(shownFinished), [shownFinished]);
+  const groups = useMemo(
+    () => groupHistoryByDate(shownFinished, { allJobs: visibleJobs }),
+    [shownFinished, visibleJobs],
+  );
   const showActive = activeJobs.length > 0 && statusFilter === "all";
   // History never lists paused rows (see historyVisibleJobs), so a cancellable
   // row here is always pending or running and both share one confirm copy.
@@ -212,6 +298,76 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
   // renders for those rows, and the paused-only copy stays in the lib for the
   // download queue.
   const cancelCopy = pendingCancel ? cancelConfirmFor("pending") : null;
+
+  // Selection is kept over existing terminal rows only: stale ids left behind
+  // by a reload or a clear stop counting the moment their row disappears.
+  const selectedJobs = useMemo(
+    () => terminalJobs.filter((j) => selected.has(j.id)),
+    [terminalJobs, selected],
+  );
+  const selectedIds = useMemo(
+    () => new Set(selectedJobs.map((j) => j.id)),
+    [selectedJobs],
+  );
+  const selectedCount = selectedJobs.length;
+
+  const pendingBatch = useMemo(() => {
+    if (pendingDeleteBatch === null) {
+      return null;
+    }
+    const kids = visibleJobs.filter((j) => j.batch_id === pendingDeleteBatch);
+    if (kids.length === 0) {
+      return null;
+    }
+    return {
+      summary: summarizeHistoryBatch(kids),
+      folder: kids.find((j) => j.output_path)?.output_path ?? null,
+    };
+  }, [pendingDeleteBatch, visibleJobs]);
+
+  useEffect(() => {
+    if (finishedTotal === 0 && menuOpen) {
+      setMenuOpen(false);
+    }
+  }, [finishedTotal, menuOpen]);
+
+  function toggleSelected(id: string, checked: boolean) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (checked) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
+      return next;
+    });
+  }
+
+  function toggleSelectedJobs(ids: string[], checked: boolean) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (checked) {
+          next.add(id);
+        } else {
+          next.delete(id);
+        }
+      }
+      return next;
+    });
+  }
+
+  function toggleExpanded(batchId: string) {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(batchId)) {
+        next.delete(batchId);
+      } else {
+        next.add(batchId);
+      }
+      return next;
+    });
+  }
 
   async function handleOpenFile(job: DownloadJob) {
     const path = job.output_path;
@@ -233,6 +389,30 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
       () => api.openPath(parentDir(path)),
       (message) => toast.error(message),
     );
+  }
+
+  async function handleOpenBatchFolder(batch: HistoryBatchEntity) {
+    const withPath = batch.jobs.find((j) => j.output_path);
+    if (withPath) {
+      await handleOpenFolder(withPath);
+    }
+  }
+
+  async function handlePause(job: DownloadJob) {
+    try {
+      const updated = await api.pauseJob(job.id);
+      setAllJobs((prev) =>
+        prev.map((j) => (j.id === updated.id ? updated : j)),
+      );
+      // A job that finished before the pause landed comes back Done: there
+      // is nothing to pause, so it keeps its terminal state without a toast.
+      if (updated.status !== "done") {
+        toast.success(`已暂停：${jobLabel(job)}（可在下载队列中继续）`);
+        onJobsChanged?.();
+      }
+    } catch (err) {
+      toast.error(toErrorMessage(err));
+    }
   }
 
   async function handleCancel(id: string) {
@@ -261,28 +441,64 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     }
   }
 
-  async function handleClearFinished() {
+  function clearConfirmMessage(scope: ClearScope): string {
+    if (scope === "failed") {
+      return `将清除 ${failedCount} 条失败记录。只移除任务记录，本地文件不受影响。`;
+    }
+    if (scope === "done") {
+      return `将清除 ${doneCount} 条已完成记录。已下载的本地文件不会被删除。`;
+    }
+    return `将清除 ${finishedTotal} 条历史记录（已完成 ${doneCount}、失败 ${failedCount}）。已下载的本地文件不会被删除。`;
+  }
+
+  async function handleClearFinished(scope: ClearScope) {
     if (bulkBusyRef.current) {
       return;
     }
     bulkBusyRef.current = true;
     setBulkBusy(true);
+    const inScope = (status: JobStatus) =>
+      scope === "all"
+        ? status === "done" || status === "failed"
+        : status === scope;
+    const clearedJobs = visibleJobs.filter((j) => inScope(j.status));
     try {
-      await api.clearFinishedJobs();
-      setConfirmClear(false);
-      // The backend only clears done/failed; keep any active jobs in state.
-      setAllJobs((prev) =>
-        prev.filter((j) => isActiveStatus(j.status)),
+      const result = await api.clearFinishedJobs(
+        null,
+        scope === "all" ? null : scope,
       );
-      toast.success("已清空历史记录");
+      setConfirmClear(null);
+      // The backend only clears done/failed (or the scoped half of them);
+      // keep every other job in state.
+      setAllJobs((prev) => prev.filter((j) => !inScope(j.status)));
+      setSelected((prev) => {
+        const next = new Set(prev);
+        for (const job of clearedJobs) {
+          next.delete(job.id);
+        }
+        return next;
+      });
+      const remainingStatuses = allJobs.filter((j) => !inScope(j.status));
+      if (
+        statusFilter !== "all" &&
+        !remainingStatuses.some((j) => j.status === statusFilter)
+      ) {
+        setStatusFilter("all");
+      }
+      toast.success(`已清空 ${result.cleared} 条记录`);
       onJobsChanged?.();
     } catch (err) {
-      setConfirmClear(false);
+      setConfirmClear(null);
       toast.error(toErrorMessage(err));
     } finally {
       bulkBusyRef.current = false;
       setBulkBusy(false);
     }
+  }
+
+  function askClear(scope: ClearScope) {
+    setMenuOpen(false);
+    setConfirmClear(scope);
   }
 
   async function applyDelete(job: DownloadJob, choice: DeleteChoice) {
@@ -294,6 +510,14 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     try {
       await api.deleteJob(job.id, choice === "record_and_file");
       setAllJobs((prev) => prev.filter((j) => j.id !== job.id));
+      setSelected((prev) => {
+        if (!prev.has(job.id)) {
+          return prev;
+        }
+        const next = new Set(prev);
+        next.delete(job.id);
+        return next;
+      });
       if (
         choice === "record" &&
         (job.status === "done" || job.status === "failed")
@@ -325,8 +549,178 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     }
   }
 
-  function renderRow(job: DownloadJob, active: boolean) {
-    const pct = Math.round(job.progress * 100);
+  // Group/multi deletes are explicitly non-atomic: walk the rows in order
+  // through delete_job, keep the first failure, and let the caller decide
+  // between an optimistic removal and a forced reload.
+  async function deleteJobList(
+    jobs: DownloadJob[],
+    deleteFile: boolean,
+  ): Promise<unknown | null> {
+    let firstError: unknown = null;
+    for (const job of jobs) {
+      try {
+        await api.deleteJob(job.id, deleteFile);
+      } catch (err) {
+        firstError ??= err;
+      }
+    }
+    return firstError;
+  }
+
+  async function undoDeletedJobs(ids: string[]) {
+    let failed = 0;
+    for (const id of ids) {
+      try {
+        await api.restoreDeletedJob(id);
+      } catch {
+        failed += 1;
+      }
+    }
+    if (failed > 0) {
+      toast.error(`撤销失败：${failed} 条记录未能恢复`);
+    } else {
+      toast.success(`已恢复 ${ids.length} 条任务记录`);
+    }
+    await loadJobs({ force: true });
+    onJobsChanged?.();
+  }
+
+  async function applyDeleteBatch(batchId: string, choice: DeleteChoice) {
+    setPendingDeleteBatch(null);
+    if (choice === "cancel" || bulkBusyRef.current) {
+      return;
+    }
+    const kids = visibleJobs.filter((j) => j.batch_id === batchId);
+    if (kids.length === 0) {
+      return;
+    }
+    bulkBusyRef.current = true;
+    setBulkBusy(true);
+    const deleteFile = choice === "record_and_file";
+    try {
+      const firstError = await deleteJobList(kids, deleteFile);
+      const ids = new Set(kids.map((j) => j.id));
+      setExpanded((prev) => {
+        if (!prev.has(batchId)) {
+          return prev;
+        }
+        const next = new Set(prev);
+        next.delete(batchId);
+        return next;
+      });
+      setSelected((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) {
+          next.delete(id);
+        }
+        return next;
+      });
+      if (firstError !== null) {
+        toast.error(toErrorMessage(firstError));
+        await loadJobs({ force: true });
+      } else {
+        setAllJobs((prev) => prev.filter((j) => !ids.has(j.id)));
+        if (deleteFile) {
+          toast.success(`已删除 ${kids.length} 条批次记录和本地文件`);
+        } else {
+          // Active rows are not stashed by the backend graveyard; only the
+          // terminal subset can come back from the undo action.
+          const undoIds = kids
+            .filter((j) => j.status === "done" || j.status === "failed")
+            .map((j) => j.id);
+          toast.success(
+            `已删除 ${kids.length} 条批次记录 · 本地文件不受影响`,
+            undoIds.length > 0
+              ? {
+                  action: {
+                    label: "撤销",
+                    onClick: () => void undoDeletedJobs(undoIds),
+                  },
+                  duration: 8000,
+                }
+              : undefined,
+          );
+        }
+        onJobsChanged?.();
+      }
+    } finally {
+      bulkBusyRef.current = false;
+      setBulkBusy(false);
+    }
+  }
+
+  async function applyDeleteSelected(choice: DeleteChoice) {
+    setPendingDeleteSelected(false);
+    if (choice === "cancel" || bulkBusyRef.current) {
+      return;
+    }
+    const jobs = selectedJobs;
+    if (jobs.length === 0) {
+      return;
+    }
+    bulkBusyRef.current = true;
+    setBulkBusy(true);
+    try {
+      const firstError = await deleteJobList(jobs, false);
+      const ids = new Set(jobs.map((j) => j.id));
+      setSelected((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) {
+          next.delete(id);
+        }
+        return next;
+      });
+      if (firstError !== null) {
+        toast.error(toErrorMessage(firstError));
+        await loadJobs({ force: true });
+      } else {
+        setAllJobs((prev) => prev.filter((j) => !ids.has(j.id)));
+        // Checkboxes exist only on terminal rows, so every deleted id is in
+        // the backend's session graveyard and can be restored.
+        toast.success(`已删除 ${jobs.length} 条任务记录 · 本地文件不受影响`, {
+          action: {
+            label: "撤销",
+            onClick: () => void undoDeletedJobs(jobs.map((j) => j.id)),
+          },
+          duration: 8000,
+        });
+        onJobsChanged?.();
+      }
+    } finally {
+      bulkBusyRef.current = false;
+      setBulkBusy(false);
+    }
+  }
+
+  function renderByLine(job: DownloadJob) {
+    return (
+      <span className="h-by">
+        <span className="src-glyph">
+          <SourceGlyph
+            icon={job.platform === "youtube" ? "youtube" : "bilibili"}
+          />
+        </span>
+        <span className="h-uploader">{job.uploader || "上传者未知"}</span>
+      </span>
+    );
+  }
+
+  function renderFormatTag(job: DownloadJob) {
+    const tag = historyFormatTag(job);
+    if (!tag) {
+      return null;
+    }
+    return (
+      <>
+        <span className="sep">·</span>
+        <span className="tag fmt">{tag.label}</span>
+        {tag.hires && <span className="tag hires">Hi-Res</span>}
+      </>
+    );
+  }
+
+  function renderStatusBadge(job: DownloadJob) {
+    const pct = roundPct(job.progress);
     // The visible active chip is aria-hidden to avoid repeating the status,
     // so its percentage rides on the status badge's label instead.
     const statusLabel =
@@ -350,125 +744,404 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
         <Clock size={14} strokeWidth={2} />
       );
     return (
-      <div className="history-row" key={job.id}>
-        <span
-          className={`h-status ${statusClass}`}
-          role="img"
-          aria-label={statusLabel}
-          title={statusLabel}
+      <span
+        className={`h-status ${statusClass}`}
+        role="img"
+        aria-label={statusLabel}
+        title={statusLabel}
+      >
+        {statusIcon}
+      </span>
+    );
+  }
+
+  function renderMeta(job: DownloadJob, active: boolean) {
+    if (active) {
+      const pct = roundPct(job.progress);
+      const speed = job.status === "running" ? formatSpeed(job.speed) : null;
+      const eta = job.status === "running" ? formatEta(job.eta) : null;
+      const bytes =
+        job.status === "running" &&
+        job.downloaded_bytes != null &&
+        job.total_bytes != null
+          ? `${formatBytes(job.downloaded_bytes)} / ${formatBytes(job.total_bytes)}`
+          : null;
+      return (
+        <p className="h-meta">
+          {renderByLine(job)}
+          <span className="sep">·</span>
+          <span className={`q-chip ${job.status}`} aria-hidden="true">
+            {STATUS_LABEL[job.status]}
+            {job.status === "running" && ` ${pct}%`}
+          </span>
+          {speed && <span className="h-num">{speed}</span>}
+          {eta && <span className="h-num">剩余 {eta}</span>}
+          {bytes && <span className="h-num">{bytes}</span>}
+        </p>
+      );
+    }
+    return (
+      <p className="h-meta">
+        {renderByLine(job)}
+        <span className="sep">·</span>
+        <span>{formatHistoryTime(job)}</span>
+        {renderFormatTag(job)}
+        {job.file_size ? (
+          <>
+            <span className="sep">·</span>
+            <span className="h-size">{formatBytes(job.file_size)}</span>
+          </>
+        ) : null}
+      </p>
+    );
+  }
+
+  function renderRow(job: DownloadJob, active: boolean) {
+    const checked = selectedIds.has(job.id);
+    const pct = roundPct(job.progress);
+    const actions = active ? (
+      <>
+        <IconButton
+          icon={Pause}
+          label="暂停"
+          action="pause-job"
+          onClick={() => void handlePause(job)}
+        />
+        <IconButton
+          icon={X}
+          label="取消"
+          action="cancel-job"
+          onClick={() => setPendingCancel(job)}
+        />
+      </>
+    ) : job.status === "failed" ? (
+      <>
+        <button
+          type="button"
+          className="btn btn-sm q-retry"
+          data-action="retry-job"
+          onClick={() => void handleRetry(job)}
         >
-          {statusIcon}
-        </span>
+          <RefreshCw size={14} strokeWidth={2} />
+          重试
+        </button>
+        <IconButton
+          icon={Trash2}
+          label="删除"
+          danger
+          action="delete-job"
+          onClick={() => setPendingDelete(job)}
+        />
+      </>
+    ) : (
+      <>
+        {job.output_path && (
+          <>
+            <IconButton
+              icon={FilePlay}
+              label="打开文件"
+              action="open-file"
+              onClick={() => void handleOpenFile(job)}
+            />
+            <IconButton
+              icon={FolderOpen}
+              label="打开文件夹"
+              action="open-folder"
+              onClick={() => void handleOpenFolder(job)}
+            />
+          </>
+        )}
+        <IconButton
+          icon={Trash2}
+          label="删除"
+          danger
+          action="delete-job"
+          onClick={() => setPendingDelete(job)}
+        />
+      </>
+    );
+    return (
+      <div
+        className={`h-row${job.status === "failed" ? " failed" : ""}${checked ? " selected" : ""}`}
+        key={job.id}
+        data-id={job.id}
+      >
+        {active ? (
+          <span className="h-check-slot" aria-hidden="true" />
+        ) : (
+          <input
+            type="checkbox"
+            className="h-check"
+            data-check="job"
+            data-id={job.id}
+            checked={checked}
+            onChange={(e) => toggleSelected(job.id, e.target.checked)}
+            aria-label={`选择 ${jobLabel(job)}`}
+          />
+        )}
+        {renderStatusBadge(job)}
         <ThumbTile job={job} />
-        <div className="history-row-main">
-          <p className="history-row-title" title={jobLabel(job)}>{jobLabel(job)}</p>
-          <p className="history-row-sub">
-            {active && (
-              <span className={`q-chip ${job.status}`} aria-hidden="true">
-                {STATUS_LABEL[job.status]}
-                {job.status === "running" && ` ${pct}%`}
-              </span>
+        <div className="h-main">
+          <p className="h-title" title={jobLabel(job)}>
+            {hasPageBadge(job) && (
+              <span className="p-badge">P{job.page_index}</span>
             )}
-            {job.audio_format && (
-              <span className="tag fmt">{job.audio_format.toUpperCase()}</span>
-            )}
-            {job.audio_format === "flac" && <span className="tag hires">Hi-Res</span>}
-            {job.file_size && <span>{formatBytes(job.file_size)}</span>}
-            {job.error && (
-              <span className="history-row-err" title={job.error}>
-                {job.error}
-              </span>
-            )}
+            <span className="h-title-text">{job.title}</span>
           </p>
-          {active && (
+          {renderMeta(job, active)}
+          {job.status === "failed" && job.error && (
+            <p className="h-err" title={job.error}>
+              <span className="h-err-t">{job.error}</span>
+            </p>
+          )}
+          {job.status === "running" && (
             <div className="progress">
               <span style={{ width: `${pct}%` }} />
             </div>
           )}
         </div>
-        <div className="history-row-actions">
-          {/* Cancel is wired for pending/running only: history never lists
-              paused rows, and finished rows have nothing to cancel. */}
-          {(job.status === "pending" || job.status === "running") && (
-            <IconButton
-              icon={X}
-              label="取消"
-              action="cancel-job"
-              onClick={() => setPendingCancel(job)}
-            />
-          )}
-          {job.status === "failed" && (
-            <button
-              type="button"
-              className="btn btn-sm q-retry"
-              data-action="retry-job"
-              onClick={() => void handleRetry(job)}
-            >
-              <RefreshCw size={14} strokeWidth={2} />
-              重试
-            </button>
-          )}
-          {job.status === "done" && job.output_path && (
-            <>
-              <IconButton icon={Play} label="打开文件" action="open-file" onClick={() => void handleOpenFile(job)} />
-              <IconButton icon={FolderOpen} label="打开文件夹" action="open-folder" onClick={() => void handleOpenFolder(job)} />
-            </>
-          )}
-          <IconButton
-            icon={Trash2}
-            label="删除"
-            danger
-            action="delete-job"
-            onClick={() => setPendingDelete(job)}
-          />
-        </div>
+        <div className={`h-actions${active ? " always" : ""}`}>{actions}</div>
       </div>
     );
   }
 
+  function renderBatchBadge(entity: HistoryBatchEntity) {
+    const { summary } = entity;
+    const cls =
+      summary.failed > 0
+        ? "failed"
+        : summary.active > 0
+          ? "active"
+          : "done";
+    const label =
+      summary.failed > 0
+        ? "批次有失败"
+        : summary.active > 0
+          ? "批次进行中"
+          : "批次完成";
+    const icon =
+      summary.failed > 0 ? (
+        <X size={14} strokeWidth={2} />
+      ) : summary.active > 0 ? (
+        <Clock size={14} strokeWidth={2} />
+      ) : (
+        <Check size={14} strokeWidth={2} />
+      );
+    return (
+      <span
+        className={`h-status ${cls}`}
+        role="img"
+        aria-label={label}
+        title={label}
+      >
+        {icon}
+      </span>
+    );
+  }
+
+  function renderBatch(entity: HistoryBatchEntity) {
+    const { summary } = entity;
+    const first = summary.first;
+    const isExpanded = expanded.has(entity.batchId);
+    const visibleIds = entity.visible.map((j) => j.id);
+    const allSel =
+      visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
+    const someSel = visibleIds.some((id) => selectedIds.has(id));
+    const hasFolder = entity.jobs.some((j) => j.output_path);
+    const formatTag = historyFormatTag(first);
+    return (
+      <Fragment key={`batch-${entity.batchId}`}>
+        <div
+          className={`h-row h-group-row${summary.failed > 0 ? " failed" : ""}${someSel ? " selected" : ""}`}
+          data-id={entity.batchId}
+        >
+          <input
+            type="checkbox"
+            className="h-check"
+            data-check="batch"
+            data-batch={entity.batchId}
+            data-partial={someSel && !allSel ? "1" : undefined}
+            checked={allSel}
+            ref={(el) => {
+              if (el) {
+                el.indeterminate = someSel && !allSel;
+              }
+            }}
+            onChange={() => toggleSelectedJobs(visibleIds, !allSel)}
+            aria-label="选择批次全部记录"
+          />
+          {renderBatchBadge(entity)}
+          <ThumbTile job={first} badge={`${summary.total} P`} />
+          <div
+            className="h-main h-click"
+            data-action="toggle-expand"
+            onClick={() => toggleExpanded(entity.batchId)}
+          >
+            <p className="h-title" title={first.title}>
+              <span className="h-title-text">{first.title}</span>
+              <span className="p-badge">{summary.total} P</span>
+            </p>
+            <p className="h-meta">
+              {renderByLine(first)}
+              <span className="sep">·</span>
+              <span>{formatHistoryTime(summary.latest)}</span>
+              <span className="sep">·</span>
+              <span>
+                完成 {summary.done} / {summary.total}
+              </span>
+              {summary.failed > 0 && (
+                <>
+                  <span className="sep">·</span>
+                  <span className="h-fail-n">失败 {summary.failed}</span>
+                </>
+              )}
+              {summary.active > 0 && (
+                <>
+                  <span className="sep">·</span>
+                  <span className="h-act-n">{summary.active} 项进行中</span>
+                </>
+              )}
+              {formatTag && (
+                <>
+                  <span className="sep">·</span>
+                  <span className="tag fmt">{formatTag.label}</span>
+                  {formatTag.hires && <span className="tag hires">Hi-Res</span>}
+                </>
+              )}
+              {summary.size > 0 && (
+                <>
+                  <span className="sep">·</span>
+                  <span>共 {formatBytes(summary.size)}</span>
+                </>
+              )}
+            </p>
+          </div>
+          <div className="h-actions">
+            {hasFolder && (
+              <IconButton
+                icon={FolderOpen}
+                label="打开文件夹"
+                action="open-folder-batch"
+                onClick={() => void handleOpenBatchFolder(entity)}
+              />
+            )}
+            <IconButton
+              icon={Trash2}
+              label="删除批次记录"
+              danger
+              action="delete-batch"
+              onClick={() => setPendingDeleteBatch(entity.batchId)}
+            />
+            <button
+              type="button"
+              className="icon-btn h-expand"
+              data-action="toggle-expand"
+              aria-expanded={isExpanded}
+              aria-label={isExpanded ? "收起批次" : "展开批次"}
+              title={isExpanded ? "收起批次" : "展开批次"}
+              onClick={() => toggleExpanded(entity.batchId)}
+            >
+              <ChevronRight size={15} strokeWidth={2} />
+            </button>
+          </div>
+        </div>
+        {isExpanded && (
+          <div className="h-children">
+            {entity.visible.map((job) => renderRow(job, false))}
+          </div>
+        )}
+      </Fragment>
+    );
+  }
+
+  const pendingBatchFolder = pendingBatch?.folder
+    ? `${parentDir(pendingBatch.folder)}/`
+    : null;
+
   return (
     <div className="history-page">
       <div className="history-head">
-        <div className="history-head-main">
-          <h2 className="history-title">下载历史</h2>
-          {visibleJobs.length > 0 && (
-            <p className="history-count">{visibleJobs.length} 条记录</p>
-          )}
-        </div>
+        <h2 className="history-title">下载历史</h2>
         {finishedTotal > 0 && (
-          <button
-            type="button"
-            className="btn btn-ghost danger history-clear"
-            data-action="clear-finished"
-            disabled={bulkBusy}
-            onClick={() => setConfirmClear(true)}
-          >
-            清空记录
-          </button>
+          <div className="menu-wrap" ref={menuRef}>
+            <button
+              type="button"
+              className="btn btn-ghost danger history-clear"
+              data-action="clear-finished"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              disabled={bulkBusy}
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              清空记录
+              <ChevronDown size={13} strokeWidth={2} />
+            </button>
+            {menuOpen && (
+              <div className="menu" role="menu">
+                <button
+                  type="button"
+                  className="menu-item"
+                  role="menuitem"
+                  data-action="clear-scope"
+                  data-scope="failed"
+                  onClick={() => askClear("failed")}
+                >
+                  清空失败记录<span className="count">{failedCount}</span>
+                </button>
+                <button
+                  type="button"
+                  className="menu-item"
+                  role="menuitem"
+                  data-action="clear-scope"
+                  data-scope="done"
+                  onClick={() => askClear("done")}
+                >
+                  清空已完成记录<span className="count">{doneCount}</span>
+                </button>
+                <div className="menu-sep" role="separator" />
+                <button
+                  type="button"
+                  className="menu-item danger"
+                  role="menuitem"
+                  data-action="clear-scope"
+                  data-scope="all"
+                  onClick={() => askClear("all")}
+                >
+                  清空全部记录
+                  <span className="count">{finishedTotal}</span>
+                </button>
+              </div>
+            )}
+          </div>
         )}
       </div>
 
       <div className="history-toolbar">
-        <div className="history-search">
-          <Search size={15} strokeWidth={2} />
-          <input
-            type="search"
-            aria-label="搜索历史"
-            placeholder="搜索标题或文件名…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
+        <div className="h-toolbar-left">
+          <div className="history-search">
+            <Search size={15} strokeWidth={2} />
+            <input
+              type="search"
+              aria-label="搜索历史"
+              placeholder="搜索标题、UP 主或文件名…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <Segmented
+            options={[
+              { value: "all", label: `全部 ${counts.all}` },
+              { value: "done", label: `完成 ${counts.done}` },
+              { value: "failed", label: `失败 ${counts.failed}` },
+            ]}
+            value={statusFilter}
+            ariaLabel="状态筛选"
+            onChange={(v) => setStatusFilter(v)}
           />
         </div>
-        <Segmented
-          options={[
-            { value: "all", label: `全部 ${visibleJobs.length}` },
-            { value: "done", label: `完成 ${doneCount}` },
-            { value: "failed", label: `失败 ${failedCount}` },
-          ]}
-          value={statusFilter}
-          ariaLabel="状态筛选"
-          onChange={(v) => setStatusFilter(v)}
-        />
+        {totalSize > 0 && (
+          <span className="h-total">占用 {formatBytes(totalSize)}</span>
+        )}
       </div>
 
       {loading && <p className="queue-empty">加载中…</p>}
@@ -515,19 +1188,32 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
       )}
 
       {showActive && (
-        <section className="history-group">
-          <p className="history-group-label">进行中</p>
-          <div className="history-card">
+        <section className="h-group">
+          <p className="h-day">
+            <span className="h-day-label">进行中</span>
+            <span className="h-day-sum">{activeJobs.length} 项</span>
+          </p>
+          <div className={`h-card${selectedCount > 0 ? " selecting" : ""}`}>
             {activeJobs.map((job) => renderRow(job, true))}
           </div>
         </section>
       )}
 
       {groups.map((group) => (
-        <section className="history-group" key={group.label}>
-          <p className="history-group-label">{group.label}</p>
-          <div className="history-card">
-            {group.jobs.map((job) => renderRow(job, false))}
+        <section className="h-group" key={group.label}>
+          <p className="h-day">
+            <span className="h-day-label">{group.label}</span>
+            <span className="h-day-sum">
+              {group.count} 项
+              {group.size > 0 ? ` · ${formatBytes(group.size)}` : ""}
+            </span>
+          </p>
+          <div className={`h-card${selectedCount > 0 ? " selecting" : ""}`}>
+            {group.entities.map((entity) =>
+              entity.kind === "batch"
+                ? renderBatch(entity)
+                : renderRow(entity.job, false),
+            )}
           </div>
         </section>
       ))}
@@ -545,18 +1231,45 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
         </div>
       )}
 
+      {selectedCount > 0 && (
+        <div className="sel-bar" role="region" aria-label="批量操作">
+          <span className="sel-count">已选 {selectedCount} 项</span>
+          <span className="sel-div" aria-hidden="true" />
+          <button
+            type="button"
+            className="btn-text btn-danger"
+            data-action="delete-selected"
+            onClick={() => setPendingDeleteSelected(true)}
+          >
+            删除记录
+          </button>
+          <button
+            type="button"
+            className="btn-text"
+            data-action="clear-selection"
+            onClick={() => setSelected(new Set())}
+          >
+            取消选择
+          </button>
+        </div>
+      )}
+
       <ConfirmDialog
-        open={confirmClear}
+        open={confirmClear !== null}
         title="清空下载历史"
-        message={`将清除 ${finishedTotal} 条历史记录。本地已下载的文件不会被删除。`}
+        message={confirmClear ? clearConfirmMessage(confirmClear) : ""}
         confirmLabel="清空"
         cancelLabel="关闭"
         danger
         busy={bulkBusy}
         onCancel={() => {
-          if (!bulkBusy) setConfirmClear(false);
+          if (!bulkBusy) setConfirmClear(null);
         }}
-        onConfirm={() => void handleClearFinished()}
+        onConfirm={() => {
+          if (confirmClear) {
+            void handleClearFinished(confirmClear);
+          }
+        }}
       />
 
       <ConfirmDialog
@@ -581,7 +1294,9 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
         jobTitle={pendingDelete ? jobLabel(pendingDelete) : ""}
         filePath={pendingDelete?.output_path}
         note={
-          pendingDelete && isActiveStatus(pendingDelete.status)
+          pendingDelete &&
+          (pendingDelete.status === "pending" ||
+            pendingDelete.status === "running")
             ? "已下载的部分会被删除。"
             : null
         }
@@ -592,6 +1307,36 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
             setPendingDelete(null);
           }
         }}
+      />
+
+      <HistoryDeleteDialog
+        open={pendingBatch !== null}
+        heading="删除批次记录"
+        desc={
+          pendingBatch
+            ? `「${pendingBatch.summary.first.title}」共 ${pendingBatch.summary.total} 条记录。`
+            : ""
+        }
+        folderPath={pendingBatchFolder}
+        recordLabel="只删除记录"
+        fileLabel={pendingBatchFolder ? "删除记录和本地文件" : null}
+        busy={bulkBusy}
+        onChoose={(choice) => {
+          if (pendingDeleteBatch !== null) {
+            void applyDeleteBatch(pendingDeleteBatch, choice);
+          } else {
+            setPendingDeleteBatch(null);
+          }
+        }}
+      />
+
+      <HistoryDeleteDialog
+        open={pendingDeleteSelected && selectedCount > 0}
+        heading="删除所选记录"
+        desc={`将删除所选的 ${selectedCount} 条任务记录。只移除任务记录，本地文件不受影响。`}
+        recordLabel={`删除 ${selectedCount} 条记录`}
+        busy={bulkBusy}
+        onChoose={(choice) => void applyDeleteSelected(choice)}
       />
     </div>
   );

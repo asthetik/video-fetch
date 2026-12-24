@@ -1835,31 +1835,45 @@ async fn cancel_all_jobs_impl(
     Ok(result)
 }
 
+/// Accepted `status` scopes for `clear_finished_jobs`: empty/None clears
+/// both done and failed rows; "done" or "failed" narrows to one of them.
+fn parse_finished_status(value: Option<String>) -> AppResult<Option<JobStatus>> {
+    match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        None => Ok(None),
+        Some("done") => Ok(Some(JobStatus::Done)),
+        Some("failed") => Ok(Some(JobStatus::Failed)),
+        Some(raw) => Err(AppError::Message(format!("不支持的历史状态: {raw}"))),
+    }
+}
+
 #[tauri::command]
 pub fn clear_finished_jobs(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     platform: Option<String>,
+    status: Option<String>,
 ) -> AppResult<ClearFinishedResult> {
     ensure_main_window_label(window.label())?;
     let platform = parse_platform_scope(platform)?;
-    clear_finished_jobs_for_impl(&state, platform)
+    let status = parse_finished_status(status)?;
+    clear_finished_jobs_for_impl(&state, platform, status)
 }
 
 /// [`clear_finished_jobs`] body, split out so tests can drive the clear path
 /// without a Tauri `State`.
 #[cfg(test)]
 fn clear_finished_jobs_impl(state: &AppState) -> AppResult<ClearFinishedResult> {
-    clear_finished_jobs_for_impl(state, None)
+    clear_finished_jobs_for_impl(state, None, None)
 }
 
 fn clear_finished_jobs_for_impl(
     state: &AppState,
     platform: Option<&str>,
+    status: Option<JobStatus>,
 ) -> AppResult<ClearFinishedResult> {
     let result = state
         .downloads
-        .clear_finished_for(platform)
+        .clear_finished_for(platform, status)
         .inspect_err(|e| warn_cmd("history: 清空失败", e))?;
     // The rows are gone: their output directories must stop being openable
     // roots. Drop the cache so the next `open_path` recomputes from the
@@ -4757,6 +4771,50 @@ mod space_batch_tests {
         assert!(parse_platform_scope(Some("vimeo".into())).is_err());
     }
 
+    #[test]
+    fn finished_status_parser_accepts_done_failed_and_rejects_others() {
+        assert_eq!(parse_finished_status(None).unwrap(), None);
+        assert_eq!(parse_finished_status(Some(" ".into())).unwrap(), None);
+        assert_eq!(
+            parse_finished_status(Some("done".into())).unwrap(),
+            Some(JobStatus::Done)
+        );
+        assert_eq!(
+            parse_finished_status(Some(" failed ".into())).unwrap(),
+            Some(JobStatus::Failed)
+        );
+        for raw in ["all", "pending", "running", "paused", "cancelled"] {
+            assert!(
+                parse_finished_status(Some(raw.into())).is_err(),
+                "{raw} must be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn clear_finished_jobs_scoped_to_status_keeps_other_finished_rows() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| {
+            let done = yt_batch_test_job("d-done", "AAAAAAAAAAA", JobStatus::Done, None);
+            let failed = yt_batch_test_job("f-failed", "BBBBBBBBBBB", JobStatus::Failed, None);
+            let pending = yt_batch_test_job("p-pending", "CCCCCCCCCCC", JobStatus::Pending, None);
+            vec![done, failed, pending]
+        });
+        let result = clear_finished_jobs_for_impl(&state, None, Some(JobStatus::Failed)).unwrap();
+        assert_eq!(result.cleared, 1);
+        let mut remaining: Vec<String> = state
+            .downloads
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|j| j.id)
+            .collect();
+        remaining.sort();
+        assert_eq!(
+            remaining,
+            vec!["d-done".to_string(), "p-pending".to_string()]
+        );
+    }
+
     #[tokio::test]
     async fn scoped_pause_and_cancel_commands_leave_other_platform_untouched() {
         let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| {
@@ -4805,7 +4863,7 @@ mod space_batch_tests {
             let yt = yt_batch_test_job("y-done", "BBBBBBBBBBB", JobStatus::Done, None);
             vec![bili, yt]
         });
-        let result = clear_finished_jobs_for_impl(&state, Some("youtube")).unwrap();
+        let result = clear_finished_jobs_for_impl(&state, Some("youtube"), None).unwrap();
         assert_eq!(result.cleared, 1);
         let remaining: Vec<String> = state
             .downloads

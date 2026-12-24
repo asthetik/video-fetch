@@ -800,11 +800,17 @@ impl DownloadManager {
     /// Unscoped wrapper kept for tests/harness; the commands use `*_for`.
     #[allow(dead_code)]
     pub fn clear_finished(&self) -> AppResult<ClearFinishedResult> {
-        self.clear_finished_for(None)
+        self.clear_finished_for(None, None)
     }
 
-    pub fn clear_finished_for(&self, platform: Option<&str>) -> AppResult<ClearFinishedResult> {
-        let cleared_ids = lock_db(&self.db).delete_finished_jobs_for(platform)?;
+    /// Clear finished rows, scoped by platform and/or status (None = both
+    /// platforms / both done and failed).
+    pub fn clear_finished_for(
+        &self,
+        platform: Option<&str>,
+        status: Option<JobStatus>,
+    ) -> AppResult<ClearFinishedResult> {
+        let cleared_ids = lock_db(&self.db).delete_finished_jobs_for(platform, status)?;
         // The rows are gone: drop their stop markers and runner tokens too, or
         // every cancelled-then-cleared job leaks its flag for the process
         // lifetime. Rows that survive the clear (paused included) keep both.
@@ -6855,7 +6861,7 @@ mod tests {
                 .insert(id.to_string(), StopKind::Cancel);
             lock_tokens(&manager.runner_tokens).insert(id.to_string(), 9);
         }
-        let result = manager.clear_finished_for(Some("youtube")).unwrap();
+        let result = manager.clear_finished_for(Some("youtube"), None).unwrap();
         assert_eq!(result.cleared, 1);
         let flags = manager.stop_flags.lock().unwrap();
         assert!(flags.contains_key("b-done"));
@@ -6863,6 +6869,46 @@ mod tests {
         let tokens = lock_tokens(&manager.runner_tokens);
         assert!(tokens.contains_key("b-done"));
         assert!(!tokens.contains_key("y-done"));
+    }
+
+    /// Value: protects=clear_finished_for's status scope reaching both the
+    /// deleted rows and the stop-flag/token prune; fails_when=the status
+    /// argument is dropped before delete_finished_jobs_for (failed rows
+    /// survive) or the prune clears flags of rows that survived the scoped
+    /// delete; why_new=status-scoped clears are new surface;
+    /// seam=clear_finished_for(status)
+    #[test]
+    fn clear_finished_for_status_scope_keeps_unmatched_flags_and_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = manager_for(
+            dir.path(),
+            Arc::new(CountingDownloader::new(0, true)),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        for (id, status) in [("d-done", JobStatus::Done), ("f-failed", JobStatus::Failed)] {
+            let mut job = sample_job(id);
+            job.video_id = format!("id-{id}");
+            job.status = status;
+            manager.db.lock().unwrap().insert_job(&job).unwrap();
+            manager
+                .stop_flags
+                .lock()
+                .unwrap()
+                .insert(id.to_string(), StopKind::Cancel);
+            lock_tokens(&manager.runner_tokens).insert(id.to_string(), 9);
+        }
+        let result = manager
+            .clear_finished_for(None, Some(JobStatus::Failed))
+            .unwrap();
+        assert_eq!(result.cleared, 1);
+        let remaining: Vec<String> = manager.list().unwrap().into_iter().map(|j| j.id).collect();
+        assert_eq!(remaining, vec!["d-done".to_string()]);
+        let flags = manager.stop_flags.lock().unwrap();
+        assert!(flags.contains_key("d-done"));
+        assert!(!flags.contains_key("f-failed"));
+        let tokens = lock_tokens(&manager.runner_tokens);
+        assert!(tokens.contains_key("d-done"));
+        assert!(!tokens.contains_key("f-failed"));
     }
 
     /// Value: protects=resume()'s guarded marker clear — a racing Cancel marker
