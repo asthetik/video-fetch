@@ -366,12 +366,6 @@ html.is-macos.is-fullscreen .app > .main {
   background: var(--hover);
 }
 
-.nav-glyph {
-  width: 18px;
-  height: 18px;
-  flex: none;
-}
-
 .nav-item > svg {
   width: 17px;
   height: 17px;
@@ -497,6 +491,8 @@ html.is-macos.is-fullscreen .app > .main {
 .sidebar-inner.rail .nav-item {
   height: 36px;
   min-height: 36px;
+  padding: 0;
+  justify-content: center;
 }
 
 .sidebar-inner.rail .nav-item > svg {
@@ -514,8 +510,8 @@ html.is-macos.is-fullscreen .app > .main {
 .sidebar-inner.rail .nav-item > .nav-badge {
   display: block;
   position: absolute;
-  top: 7px;
-  right: 7px;
+  top: 4px;
+  right: 4px;
   width: 6px;
   height: 6px;
   margin: 0;
