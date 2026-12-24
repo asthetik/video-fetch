@@ -40,7 +40,9 @@ export function UpdatePrompt({
       const height = card
         ? Math.ceil(card.getBoundingClientRect().height)
         : 0;
-      root.style.setProperty("--update-prompt-offset", `${height + 12}px`);
+      // The card sits 16px off the bottom edge; bottom-anchored controls add
+      // this offset to their own bottom so a 12px gap clears the whole card.
+      root.style.setProperty("--update-prompt-offset", `${height + 28}px`);
     };
     publishOffset();
     const observer =

@@ -59,4 +59,12 @@ test("bottom-anchored controls lift above the update prompt card", () => {
     pagesCss,
     /\.log-view\s*\{[^}]*padding-bottom:\s*calc\(2\.75rem \+ var\(--update-prompt-offset, 0px\)\);/,
   );
+  assert.match(
+    pagesCss,
+    /\.sel-bar\s*\{[^}]*bottom:\s*calc\(14px \+ var\(--update-prompt-offset, 0px\)\);/,
+  );
+  assert.match(
+    pagesCss,
+    /\.history-page\s*\{[^}]*padding-bottom:\s*var\(--update-prompt-offset, 0px\);/,
+  );
 });

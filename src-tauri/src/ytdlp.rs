@@ -1523,12 +1523,31 @@ async fn enrich_multi_page_formats_by_sampling(
     let kids = Arc::clone(children);
     let cfg = cfg.clone();
     let cookies = cookies_path.map(Path::to_path_buf);
+    let guard_platform = platform.as_str();
+    // The probe tasks are spawned (`'static`): they compare the registry's
+    // owned mirror of the active claim against the claim current when the
+    // fan-out started. A newer claim (resolve or Bilibili space list) turns
+    // this false, so queued probes skip spawning and a probe overtaken
+    // between its checks retires at the post-registration guard.
+    let expected_request = children.active_request(guard_platform);
     enrich_with_probe(meta, move |page_url: String| {
         let kids = Arc::clone(&kids);
         let cfg = cfg.clone();
         let cookies = cookies.clone();
         async move {
-            fetch_formats_for_url(&kids, &cfg, &page_url, cookies.as_deref(), platform).await
+            if kids.active_request(guard_platform) != expected_request {
+                return None;
+            }
+            let is_current = || kids.active_request(guard_platform) == expected_request;
+            fetch_formats_for_url(
+                &kids,
+                &cfg,
+                &page_url,
+                cookies.as_deref(),
+                platform,
+                Some(&is_current),
+            )
+            .await
         }
     })
     .await
@@ -1770,14 +1789,29 @@ async fn fetch_json_for_url(
     cookies_path: Option<&Path>,
     purpose: &str,
     include_js_runtime: bool,
+    is_current: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> Option<serde_json::Value> {
     let mut cmd = cfg_command(cfg, cookies_path, include_js_runtime);
     cmd.arg("-J").arg("--no-playlist");
     arg_url(&mut cmd, url);
 
-    let output = run_registered_output(children, purpose, cmd, SAMPLE_TIMEOUT, WAIT_EXIT_GRACE)
-        .await
-        .ok()?;
+    let output = match is_current {
+        Some(is_current) => {
+            run_registered_output_checked(
+                children,
+                purpose,
+                cmd,
+                SAMPLE_TIMEOUT,
+                WAIT_EXIT_GRACE,
+                Some(is_current),
+            )
+            .await
+        }
+        None => {
+            run_registered_output(children, purpose, cmd, SAMPLE_TIMEOUT, WAIT_EXIT_GRACE).await
+        }
+    }
+    .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -1790,6 +1824,7 @@ async fn fetch_formats_for_url(
     url: &str,
     cookies_path: Option<&Path>,
     platform: Platform,
+    is_current: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> Option<Vec<FormatOption>> {
     let purpose = format!("probe:{}", platform.as_str());
     fetch_json_for_url(
@@ -1799,6 +1834,7 @@ async fn fetch_formats_for_url(
         cookies_path,
         &purpose,
         platform == Platform::YouTube,
+        is_current,
     )
     .await
     .map(|v| parse_formats(&v))
@@ -2237,6 +2273,7 @@ pub async fn download(
             cookies_path,
             "probe:download",
             platform == Platform::YouTube,
+            None,
         )
         .await
     {
@@ -2583,6 +2620,12 @@ pub struct RegisteredChild {
 pub struct ChildRegistry {
     map: Mutex<HashMap<String, RegisteredChild>>,
     sealed: std::sync::atomic::AtomicBool,
+    /// Highest request id claimed per platform (see
+    /// [`Self::note_active_request`]). Metadata probes run in spawned tasks
+    /// holding an `Arc<ChildRegistry>`, so they can consult this owned mirror
+    /// of the platform's active claim without borrowing the caller's atomic.
+    active_bilibili_request: std::sync::atomic::AtomicU64,
+    active_youtube_request: std::sync::atomic::AtomicU64,
 }
 
 impl ChildRegistry {
@@ -2590,6 +2633,32 @@ impl ChildRegistry {
         Self {
             map: Mutex::new(HashMap::new()),
             sealed: std::sync::atomic::AtomicBool::new(false),
+            active_bilibili_request: std::sync::atomic::AtomicU64::new(0),
+            active_youtube_request: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// Record a claimed request id for `platform`; ids only move forward, so a
+    /// late note from an older claim cannot lower the mirror.
+    pub(crate) fn note_active_request(&self, platform: &str, request_id: u64) {
+        let slot = match platform {
+            "bilibili" => &self.active_bilibili_request,
+            "youtube" => &self.active_youtube_request,
+            _ => return,
+        };
+        slot.fetch_max(request_id, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Highest claimed request id for `platform` (0 before any claim).
+    pub(crate) fn active_request(&self, platform: &str) -> u64 {
+        match platform {
+            "bilibili" => self
+                .active_bilibili_request
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "youtube" => self
+                .active_youtube_request
+                .load(std::sync::atomic::Ordering::SeqCst),
+            _ => 0,
         }
     }
 
@@ -4669,6 +4738,51 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         let mut mine = take_child(&children, JOB_ID, OWNER).unwrap();
         let _ = mine.kill().await;
         assert!(children.lock().unwrap().is_empty());
+    }
+
+    /// DR-1: multi-P probe tasks check the registry's active-request mirror
+    /// before spawning and pass the guard into the child output runner.
+    #[test]
+    fn probe_fanout_uses_the_registry_mirror_and_guards_probe_children() {
+        let src = include_str!("ytdlp.rs").replace("\r\n", "\n");
+        let enrich = src
+            .split("async fn enrich_multi_page_formats_by_sampling(")
+            .nth(1)
+            .expect("enrich fn present")
+            .split("\n}\n")
+            .next()
+            .expect("enrich body");
+        assert!(enrich.contains("let expected_request = children.active_request(guard_platform);"));
+        assert!(enrich.contains("if kids.active_request(guard_platform) != expected_request"));
+        assert!(enrich.contains("Some(&is_current)"));
+        let fetch = src
+            .split("async fn fetch_json_for_url(")
+            .nth(1)
+            .expect("fetch_json_for_url present")
+            .split("\n}\n")
+            .next()
+            .expect("fetch_json_for_url body");
+        assert!(fetch.contains("run_registered_output_checked("));
+        assert!(fetch.contains("Some(is_current)"));
+    }
+
+    /// RR-1/RR-2: the registry mirrors the highest claimed request id per
+    /// platform monotonically; probes check this owned value from spawned
+    /// tasks, and a late note from an older claim cannot lower it.
+    #[test]
+    fn registry_active_request_is_monotonic_per_platform() {
+        let children = ChildRegistry::new();
+        assert_eq!(children.active_request("bilibili"), 0);
+        assert_eq!(children.active_request("youtube"), 0);
+        children.note_active_request("youtube", 5);
+        children.note_active_request("youtube", 9);
+        children.note_active_request("youtube", 3);
+        assert_eq!(children.active_request("youtube"), 9);
+        assert_eq!(children.active_request("bilibili"), 0);
+        children.note_active_request("bilibili", 4);
+        assert_eq!(children.active_request("bilibili"), 4);
+        assert_eq!(children.active_request("youtube"), 9);
+        assert_eq!(children.active_request("other"), 0);
     }
 
     /// RR-1: a metadata child registered after its request was superseded

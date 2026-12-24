@@ -314,7 +314,7 @@ test("prompt card and installing overlay render their pinned copy and actions", 
   );
   assert.match(
     prompt,
-    /root\.style\.setProperty\("--update-prompt-offset", `\$\{height \+ 12\}px`\);/,
+    /root\.style\.setProperty\("--update-prompt-offset", `\$\{height \+ 28\}px`\);/,
     "the prompt publishes its measured height so bottom controls can clear it",
   );
   assert.match(

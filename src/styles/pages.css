@@ -802,6 +802,8 @@
   display: flex;
   flex-direction: column;
   gap: 18px;
+  /* Keeps the last rows scrollable clear of the lifted selection bar. */
+  padding-bottom: var(--update-prompt-offset, 0px);
 }
 
 /* ─── settings / about modal (scheme C) ─── */
@@ -3035,7 +3037,7 @@
 
 .sel-bar {
   position: sticky;
-  bottom: 14px;
+  bottom: calc(14px + var(--update-prompt-offset, 0px));
   z-index: 20;
   align-self: center;
   display: flex;

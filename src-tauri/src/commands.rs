@@ -216,7 +216,13 @@ async fn claim_request_and_sweep(
     else {
         return Err(cancelled_request(message));
     };
+    children.note_active_request(platform, request_id);
     crate::ytdlp::kill_stale_resolves(children, Some(platform), Some(sweep_before)).await;
+    // A claim preempted while the sweep was awaited must not go on to answer
+    // from cache or issue its primary request; the newer claim owns the flow.
+    if !is_resolve_current(active.load(Ordering::SeqCst), request_id) {
+        return Err(cancelled_request(message));
+    }
     Ok(request_id)
 }
 
@@ -4058,9 +4064,40 @@ mod tests {
         );
     }
 
+    /// RR-1/RR-2: the shared claim helper notes the request on the registry
+    /// mirror and re-checks the bucket after the awaited sweep, so a request
+    /// preempted during the sweep neither proceeds nor stays current.
+    #[test]
+    fn claim_request_and_sweep_notes_the_request_and_rechecks_after_the_sweep() {
+        let src = include_str!("commands.rs").replace("\r\n", "\n");
+        let body = src
+            .split("\nasync fn claim_request_and_sweep(")
+            .nth(1)
+            .expect("claim_request_and_sweep present")
+            .split("\n}\n")
+            .next()
+            .expect("claim_request_and_sweep body");
+        let note_pos = body
+            .find("children.note_active_request(platform, request_id);")
+            .expect("the claim must publish the registry mirror");
+        let sweep_pos = body
+            .find("kill_stale_resolves(children, Some(platform), Some(sweep_before)).await;")
+            .expect("the sweep must be awaited");
+        assert!(
+            note_pos < sweep_pos,
+            "the mirror must be updated before the awaited sweep"
+        );
+        let after_sweep = &body[sweep_pos..];
+        assert!(
+            after_sweep.contains("is_resolve_current(active.load(Ordering::SeqCst), request_id)"),
+            "a claim preempted during the await must be cancelled"
+        );
+    }
+
     /// RR-2: a request whose id is older than the bucket's active id must
     /// not claim, sweep, or cancel the newer request's registered child,
     /// regardless of task scheduling order.
+    #[cfg(unix)]
     #[tokio::test]
     async fn stale_list_claim_cannot_sweep_a_newer_requests_child() {
         let children: crate::ytdlp::DownloadChildren =
@@ -4084,12 +4121,31 @@ mod tests {
             .unwrap(),
             new_id
         );
+        // Advance META_SEQ (as a real child run would), then register the
+        // newer request's child with a lower sequence: a stale claim that
+        // wrongly swept before its own claim check would delete this entry,
+        // so the survival assertion below can actually fail.
+        let mut bump = tokio::process::Command::new("printf");
+        bump.arg("x");
+        crate::ytdlp::run_registered_output(
+            &children,
+            "test",
+            bump,
+            std::time::Duration::from_secs(5),
+            crate::ytdlp::WAIT_EXIT_GRACE,
+        )
+        .await
+        .unwrap();
         let child = tokio::process::Command::new("sleep")
             .arg("30")
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        crate::ytdlp::register_child(&children, "meta:list:youtube:999", 0, child).unwrap();
+        crate::ytdlp::register_child(&children, "meta:list:youtube:0", 0, child).unwrap();
+        assert!(
+            crate::ytdlp::meta_seq_snapshot() > 0,
+            "the sweep bound must be strictly above the registered seq"
+        );
 
         let err = claim_request_and_sweep(
             &children,
@@ -4117,12 +4173,141 @@ mod tests {
             "a late older claim must not lower the bucket"
         );
         assert!(
-            children
-                .lock()
-                .unwrap()
-                .contains_key("meta:list:youtube:999"),
+            children.lock().unwrap().contains_key("meta:list:youtube:0"),
             "a stale claim must not sweep the newer request's child"
         );
+    }
+
+    /// DR-2/DR-8: the list commands claim their own platform buckets before
+    /// doing work, and the Bilibili space list gates its fallback on the same
+    /// claim and hands the guard to the fallback child.
+    #[test]
+    fn list_and_space_commands_claim_their_platform_buckets_and_gate_the_fallback() {
+        let src = include_str!("commands.rs").replace("\r\n", "\n");
+        let body = |name: &str| {
+            src.split(&format!("fn {name}("))
+                .nth(1)
+                .unwrap_or_else(|| panic!("{name} present"))
+                .split("\n}\n")
+                .next()
+                .expect("function body")
+        };
+        for name in ["youtube_list_videos_impl", "youtube_list_playlists_impl"] {
+            let body = body(name);
+            assert!(
+                body.contains("let active = &state.active_youtube_resolve_id;"),
+                "{name} must use the YouTube resolve bucket"
+            );
+            assert!(
+                body.contains("\"youtube\",") && body.contains("claim_request_and_sweep("),
+                "{name} must claim through the shared helper on the YouTube platform"
+            );
+            assert!(
+                body.contains("let is_current ="),
+                "{name} must build the claim predicate for its fetch"
+            );
+            assert!(
+                body.contains("&is_current,"),
+                "{name} must pass the claim guard into the fetch"
+            );
+        }
+        let space = body("space_list_videos");
+        assert!(
+            space.contains("let active = &state.active_resolve_id;"),
+            "space_list_videos must use the Bilibili resolve bucket"
+        );
+        let claim_pos = space
+            .find("claim_request_and_sweep(")
+            .expect("space list must claim");
+        let cookies_pos = space
+            .find("usable_cookies()")
+            .expect("space list reads cookies");
+        assert!(
+            claim_pos < cookies_pos,
+            "the space list claim must precede its cookie snapshot and primary request"
+        );
+        assert!(
+            space.contains("\"bilibili\","),
+            "the space list must claim on the Bilibili platform name"
+        );
+        let gate_pos = space
+            .find("if !is_current()")
+            .expect("the fallback must be gated on the claim");
+        let materialize_pos = space
+            .find("materialize_cookies_file()")
+            .expect("fallback materializes the jar");
+        let fallback_pos = space.find("fetch_via_ytdlp(").expect("fallback invocation");
+        assert!(
+            gate_pos < materialize_pos && materialize_pos < fallback_pos,
+            "the claim gate must precede materializing and spawning the fallback"
+        );
+        assert!(
+            space.contains("&is_current,"),
+            "the fallback child must receive the claim guard"
+        );
+        let space_rs = include_str!("space.rs").replace("\r\n", "\n");
+        let fallback = space_rs
+            .split("\npub async fn fetch_via_ytdlp(")
+            .nth(1)
+            .expect("space fetch_via_ytdlp present")
+            .split("\n}\n")
+            .next()
+            .expect("fetch_via_ytdlp body");
+        assert!(fallback.contains("run_registered_output_checked("));
+        assert!(fallback.contains("Some(is_current)"));
+    }
+
+    /// DR-8: a playlist-page request carrying a stale id after a newer claim
+    /// is cancelled without spawning anything.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stale_playlist_request_after_a_newer_claim_is_cancelled() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, mut state) =
+            super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let script = root.path().join("fake-yt-dlp");
+        let deno = root.path().join("deno");
+        std::fs::write(&deno, b"x").unwrap();
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf '%s' '{\"title\":\"up\",\"uploader\":\"up\",\"entries\":[]}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        state.ytdlp.yt_dlp_path = script;
+        state.ytdlp.deno_path = Some(deno);
+        let old_id = allocate_resolve_id(&state.resolve_seq);
+        let new_id = allocate_resolve_id(&state.resolve_seq);
+
+        let page = youtube_list_playlists_impl(
+            &state,
+            "https://www.youtube.com/@someone/playlists",
+            1,
+            Some(new_id),
+        )
+        .await
+        .unwrap();
+        assert!(page.items.is_empty());
+
+        let late = youtube_list_playlists_impl(
+            &state,
+            "https://www.youtube.com/@someone/playlists",
+            1,
+            Some(old_id),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(
+                late,
+                AppError::Ipc {
+                    kind: crate::error::ErrorKind::Cancelled,
+                    ..
+                }
+            ),
+            "a stale playlist request must be cancelled: {late:?}"
+        );
+        assert!(state.downloads.child_registry().lock().unwrap().is_empty());
     }
 
     #[test]

@@ -671,6 +671,38 @@ mod tests {
         assert!(!path.exists());
     }
 
+    /// RR-3/DR-4: the with-header materialization must take the state lock
+    /// before its single read/write helper, or clear_auth could delete the jar
+    /// between the read and the write.
+    #[test]
+    fn materialize_with_header_holds_the_state_lock_across_the_read_and_write() {
+        let src = include_str!("auth.rs").replace("\r\n", "\n");
+        let body = src
+            .split("pub fn materialize_cookies_with_header(")
+            .nth(1)
+            .expect("materialize_cookies_with_header present")
+            .split("\n    }\n")
+            .next()
+            .expect("materialize_cookies_with_header body");
+        let lock_pos = body
+            .find("let _guard = self.lock_state();")
+            .expect("the state lock must be taken");
+        let helper_pos = body
+            .find("self.materialize_cookies_state_locked()")
+            .expect("the single read/write helper must run under the lock");
+        assert!(lock_pos < helper_pos);
+        assert_eq!(
+            body.matches("materialize_cookies_state_locked()").count(),
+            1,
+            "one helper call = one store read for both jar and header"
+        );
+        assert_eq!(
+            body.matches("load_cookies()").count(),
+            0,
+            "the header must reuse the helper's cookies, not reload the store"
+        );
+    }
+
     /// The jar and the request Cookie header come from one store read under
     /// the state lock: logout deletes the jar and returns no header, the
     /// possibly-expired marker suppresses both, and a later login's cookies
