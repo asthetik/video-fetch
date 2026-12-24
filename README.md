@@ -123,14 +123,14 @@ Get-FileHash .\Video-Fetch-v0.4.3-Windows-x64.msi -Algorithm SHA256
 
 ### 技术栈
 
-- 桌面框架 Tauri 2：后端 Rust（edition 2024，最低 1.92），前端 React 19 + TypeScript + Vite
+- 桌面框架 Tauri 2：后端 Rust（edition 2024，最低 1.101），前端 React 19 + TypeScript + Vite
 - 下载内核 yt-dlp + ffmpeg，以及供 yt-dlp 解析 YouTube 使用的 Deno JavaScript 运行时，作为 sidecar 子进程随安装包分发（sidecar：随应用打包的外部程序）
 - 本地存储 SQLite（下载历史与队列）与日志文件
 
 ### 本地环境
 
 - Node.js 24
-- Rust 1.92 或更新
+- Rust 1.101 或更高版本
 - Python 3.14（版本钉在 `.python-version`，用于拉取 sidecar）
 - Linux 还需要 Tauri 的系统依赖（Ubuntu / Debian）：libwebkit2gtk-4.1-dev、libappindicator3-dev、librsvg2-dev、patchelf、xdg-utils
 

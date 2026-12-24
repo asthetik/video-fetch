@@ -2450,26 +2450,23 @@ pub async fn start_bilibili_login(
         let blank = Url::parse("about:blank")
             .map_err(|e| AppError::Message(format!("invalid blank url: {e}")))?;
 
-        let win = WebviewWindowBuilder::new(
-            &app,
-            BILIBILI_LOGIN_LABEL,
-            WebviewUrl::External(blank),
-        )
-        .title("登录 B 站 — 影取")
-        .inner_size(980.0, 720.0)
-        // The login page is the one place the app's own cookie handling does
-        // not reach: a WebView keeps session cookies in the platform's
-        // browsing-data store, and `clear_auth` cannot clean it once this
-        // window is gone — which it always is, because a successful login
-        // closes it. So "退出登录" removed cookies.txt and left the SESSDATA
-        // on disk. Incognito keeps that store in memory, which also covers a
-        // crash: there is nothing written to leave behind.
-        .incognito(true)
-        // The default WebView UA (bare AppleWebKit/WebKitGTK string) is classified by
-        // Bilibili's login risk control as an outdated browser.
-        .user_agent(bilibili_view::USER_AGENT)
-        .build()
-        .map_err(|e| AppError::Message(format!("无法打开登录窗口: {e}")))?;
+        let win =
+            WebviewWindowBuilder::new(&app, BILIBILI_LOGIN_LABEL, WebviewUrl::External(blank))
+                .title("登录 B 站 — 影取")
+                .inner_size(980.0, 720.0)
+                // The login page is the one place the app's own cookie handling does
+                // not reach: a WebView keeps session cookies in the platform's
+                // browsing-data store, and `clear_auth` cannot clean it once this
+                // window is gone — which it always is, because a successful login
+                // closes it. So "退出登录" removed cookies.txt and left the SESSDATA
+                // on disk. Incognito keeps that store in memory, which also covers a
+                // crash: there is nothing written to leave behind.
+                .incognito(true)
+                // The default WebView UA (bare AppleWebKit/WebKitGTK string) is classified by
+                // Bilibili's login risk control as an outdated browser.
+                .user_agent(bilibili_view::USER_AGENT)
+                .build()
+                .map_err(|e| AppError::Message(format!("无法打开登录窗口: {e}")))?;
 
         // The theme switch only reached windows open at the time; theme this
         // new window as well. This command is async (off the main thread), so

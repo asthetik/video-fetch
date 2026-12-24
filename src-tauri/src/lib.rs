@@ -85,14 +85,13 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
-            let state =
-                build_app_state(app.handle()).inspect_err(|e| {
-                    tracing::error!(
-                        target: "core",
-                        "app: 启动失败: {}",
-                        crate::activity_log::clean_log_message(&e.to_string())
-                    );
-                })?;
+            let state = build_app_state(app.handle()).inspect_err(|e| {
+                tracing::error!(
+                    target: "core",
+                    "app: 启动失败: {}",
+                    crate::activity_log::clean_log_message(&e.to_string())
+                );
+            })?;
             let updater = state.updater.clone();
             app.manage(state);
             updater.spawn_scheduler();
