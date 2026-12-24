@@ -71,13 +71,48 @@ test("channel view renders the tab bar and drills into playlists in place", () =
     container,
     /header=\{drilldown \? "channel-playlist" : "channel-tab"\}/,
   );
-  assert.match(container, /onBackToPlaylists=\{\(\) => setEntered\(null\)\}/);
+  assert.match(container, /onBackToPlaylists=\{backToPlaylists\}/);
   assert.match(container, /drilldown\s*\?\s*playlistUrl\(drilldown\.listId\)\s*:\s*channelTabUrl\(channel \?\? "", tab\)/);
   assert.match(container, /if \(next === tab\) \{\s*\/\/[\s\S]*?if \(drilldown\) \{\s*setEntered\(null\);\s*\}\s*return;\s*\}/);
   // A new list identity restarts at the top of the `.main` scroller.
   assert.match(container, /scroller\.scrollTop = 0;/);
   assert.match(container, /closest<HTMLElement>\("\.main"\)/);
   assert.match(container, /\}, \[listKey\]\);/);
+});
+
+test("playlist drill-in and return hand focus to the replaced panel instead of body", () => {
+  // The activated playlist row / back button unmounts with its panel when
+  // `listKey` changes; without a handoff focus falls to <body>.
+  assert.match(
+    container,
+    /const pendingFocusRef = useRef<"panel-heading" \| "playlists-tab" \| null>\(/,
+  );
+  const open =
+    /function openPlaylist\(playlist: YoutubePlaylistItem\) \{([\s\S]*?)\n  \}/.exec(
+      container,
+    )?.[1] ?? "";
+  assert.match(open, /pendingFocusRef\.current = "panel-heading";/);
+  assert.match(open, /setEntered\(\{ listId: playlist\.list_id, title: playlist\.title \}\);/);
+  const back =
+    /function backToPlaylists\(\) \{([\s\S]*?)\n  \}/.exec(container)?.[1] ?? "";
+  assert.match(back, /pendingFocusRef\.current = "playlists-tab";/);
+  assert.match(back, /setEntered\(null\);/);
+  const effect =
+    /useLayoutEffect\(\(\) => \{\s*const pending = pendingFocusRef\.current;[\s\S]*?\}, \[listKey\]\);/.exec(
+      container,
+    )?.[0] ?? "";
+  assert.ok(effect, "focus handoff layout effect must key on the list identity");
+  assert.match(effect, /pendingFocusRef\.current = null;/);
+  assert.match(
+    effect,
+    /querySelector<HTMLButtonElement>\(\s*'\[data-action="youtube-channel-tab"\]\[data-tab="playlists"\]',\s*\)\s*\?\.focus\(\{ preventScroll: true \}\);/,
+  );
+  assert.match(
+    effect,
+    /querySelector<HTMLElement>\("\.space-header \.page-title"\)\s*\?\.focus\(\{ preventScroll: true \}\);/,
+  );
+  // Initial mount has no pending handoff, so the page does not steal focus.
+  assert.match(effect, /if \(!pending\) return;/);
 });
 
 test("playlists tab lists playlist references through youtube_list_playlists", () => {
@@ -100,6 +135,67 @@ test("playlists tab lists playlist references through youtube_list_playlists", (
   assert.match(playlists, /onUploaderRef\.current\?\.\(result\.uploader\)/);
   assert.match(playlists, /<BackToTopButton active=\{active\} \/>/);
   assert.match(playlists, /加载更多（已加载/);
+});
+
+test("playlists header hides the zero count until the first page settles", () => {
+  // While the first request is in flight or failed, `total` stays null;
+  // rendering "已加载 0 个播放列表" would misread as an empty tab.
+  assert.match(
+    playlists,
+    /const showCount =\s*items\.length > 0 \|\| total !== null \|\| \(!loading && !error\);/,
+  );
+  assert.match(
+    playlists,
+    /\{showCount && \(\s*<div className="space-header">\s*<h2 className="page-title" tabIndex=\{-1\}>\s*\{total !== null\s*\? `共 \$\{total\} 个播放列表`\s*: `已加载 \$\{items\.length\} 个播放列表`\}\s*<\/h2>\s*<\/div>\s*\)\}/,
+  );
+  assert.equal(
+    (playlists.match(/<div className="space-header">/g) ?? []).length,
+    1,
+    "the header must be gated, not rendered unconditionally",
+  );
+});
+
+test("load-more failures render at the load-more position, not above the list", () => {
+  for (const [name, src] of [
+    ["video panel", view],
+    ["playlists panel", playlists],
+  ] as const) {
+    const loadPage =
+      /const loadPage = useCallback\([\s\S]*?\n  \);/.exec(src)?.[0] ?? "";
+    assert.ok(loadPage, `${name}: loadPage missing`);
+    // Append failures get their own state so the top error only covers the
+    // first page (which replaces the list).
+    assert.match(
+      loadPage,
+      /if \(append\) \{\s*setMoreError\(message\);\s*\} else \{\s*setError\(message\);\s*\}/,
+      `${name}: append failures must not reuse the above-list error`,
+    );
+    const listEnd = src.indexOf("</ul>");
+    const topError = src.indexOf("{error && (");
+    const moreError = src.indexOf("{!loading && moreError && (");
+    assert.ok(listEnd > 0 && topError > 0 && moreError > 0, `${name}: markers missing`);
+    assert.ok(topError < listEnd, `${name}: initial error stays above the list`);
+    assert.ok(
+      moreError > listEnd,
+      `${name}: load-more error must render after the list, at the load-more slot`,
+    );
+    const moreBlock = src.slice(moreError, moreError + 500);
+    assert.match(moreBlock, /className="space-more"/);
+    assert.match(moreBlock, /\{moreError\}/);
+    assert.match(moreBlock, /重试/);
+    assert.match(moreBlock, /onClick=\{retryFailedRequest\}/);
+    // The load-more button yields the slot to the error block.
+    assert.match(
+      src,
+      /\{!loading && !error && !moreError && hasMore && \(/,
+      `${name}: load-more button must hide while the append error is shown`,
+    );
+    assert.match(
+      src,
+      /function retryFailedRequest\(\) \{\s*const failed = failedReqRef\.current;\s*void loadPage\(failed\.page, failed\.append\);\s*\}/,
+      `${name}: retry must re-issue the exact failed request`,
+    );
+  }
 });
 
 test("video panel loads and enqueues through the backend APIs", () => {
@@ -137,17 +233,23 @@ test("video panel loads and enqueues through the backend APIs", () => {
   assert.match(view, /updateSelected\(result\.selected, result\.limited\)/);
 });
 
-test("back-to-top appears past the threshold and clears the measured batch bar", () => {
+test("back-to-top appears past the threshold and clears the measured obstructions", () => {
   assert.match(
     backTop,
-    /import \{ batchBarFor, liftedBottomPx, shouldShowBackTop \} from "\.\.\/lib\/backTop";/,
+    /import \{\s*BACK_TOP_EDGE_OFFSET_PX,\s*UPDATE_PROMPT_CHANGE_EVENT,\s*backTopBottomPx,\s*batchBarFor,\s*promptCardFor,\s*shouldShowBackTop,\s*\} from "\.\.\/lib\/backTop";/,
   );
   assert.match(backTop, /button\?\.closest<HTMLElement>\("\.main"\)/);
   assert.match(backTop, /const bar = batchBarFor\(button\);/);
   assert.match(
     backTop,
-    /liftedBottomPx\(window\.innerHeight, bar\.getBoundingClientRect\(\)\.top\)/,
+    /backTopBottomPx\(window\.innerHeight, \[\s*bar\?\.getBoundingClientRect\(\),\s*prompt\?\.getBoundingClientRect\(\),\s*\]\)/,
   );
+  assert.match(
+    backTop,
+    /const nextPrompt = promptCardFor\(\);\s*if \(nextPrompt !== prompt\) \{\s*if \(prompt\) observer\?\.unobserve\(prompt\);\s*prompt = nextPrompt;\s*if \(prompt\) observer\?\.observe\(prompt\);\s*\}/,
+  );
+  assert.match(backTop, /window\.addEventListener\(UPDATE_PROMPT_CHANGE_EVENT, update\);/);
+  assert.match(backTop, /window\.removeEventListener\(UPDATE_PROMPT_CHANGE_EVENT, update\);/);
   assert.match(backTop, /const nextVisible = shouldShowBackTop\(scroller\.scrollTop\);/);
   assert.match(
     backTop,
@@ -172,7 +274,7 @@ test("back-to-top appears past the threshold and clears the measured batch bar",
   assert.match(view, /<h2 className="page-title" tabIndex=\{-1\}>/);
   assert.match(
     backTop,
-    /button\.style\.bottom = bar\s*\?\s*`\$\{liftedBottomPx\(window\.innerHeight, bar\.getBoundingClientRect\(\)\.top\)\}px`\s*:\s*"";/,
+    /button\.style\.bottom =\s*bottom > BACK_TOP_EDGE_OFFSET_PX \? `\$\{bottom\}px` : "";/,
   );
   assert.match(backTop, /scroller\.addEventListener\("scroll", update, \{ passive: true \}\)/);
   assert.match(backTop, /scroller\.removeEventListener\("scroll", update\)/);

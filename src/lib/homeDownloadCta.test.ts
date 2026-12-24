@@ -36,13 +36,22 @@ test("the card keeps the primary 下载 button", () => {
 test("Enter in the URL input submits immediately, skipping IME composition", () => {
   assert.match(
     urlBar,
-    /onKeyDown=\{\(e\) => \{[\s\S]*?e\.key === "Enter" && !e\.nativeEvent\.isComposing[\s\S]*?e\.preventDefault\(\);[\s\S]*?handleSubmit\(\);/,
+    /import \{ isImeComposing \} from "\.\.\/lib\/bilibiliScroll";/,
+    "Enter must reuse the shared IME guard so WebKit's keyCode 229 confirm is skipped too",
+  );
+  assert.match(
+    urlBar,
+    /onKeyDown=\{\(e\) => \{[\s\S]*?e\.key === "Enter" && !isImeComposing\(e\.nativeEvent\)[\s\S]*?e\.preventDefault\(\);[\s\S]*?handleSubmit\(\);/,
   );
 });
 
 test("Enter reuses the dedup gate instead of re-resolving the shown result", () => {
   const submit = /function handleSubmit\(\) \{([\s\S]*?)\n  \}/.exec(urlBar)?.[1] ?? "";
-  assert.match(submit, /gateInputChange\(gateRef\.current, trimmed\)/);
+  assert.match(
+    submit,
+    /gateInputChange\(\s*gateRef\.current,\s*trimmed,\s*pendingRef\.current,?\s*\)/,
+    "the pending URL must reach the gate so Enter cannot restart its in-flight resolve",
+  );
   assert.match(submit, /handleSkippedSchedule\(trimmed\)/);
 });
 

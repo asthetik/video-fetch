@@ -714,7 +714,10 @@
   font-family: var(--font-data);
 }
 
-.thumb-badge {
+/* Scoped above the generic .thumb-badge in pages.css (loaded later), which
+   sizes the 176px VideoCard badge; the 42px history tile needs this compact
+   badge to fit a two-digit count. */
+.thumb-tile .thumb-badge {
   position: absolute;
   right: 3px;
   bottom: 2px;

@@ -81,6 +81,11 @@ export function writeDismissedVersion(version: string): void {
 
 export type UpdateAction = "check" | "download" | "install" | "retry";
 
+/** Vite's DEV flag: true for `tauri dev`, false for packaged installs. The
+ *  update status only says `supported`; this separates a source checkout from
+ *  a release install (such as a Linux .deb) when explaining manual updates. */
+const IS_DEV_BUILD = import.meta.env?.DEV === true;
+
 export interface UpdateCopy {
   /** Version-row status line. */
   desc: string;
@@ -186,14 +191,50 @@ export function restorableFocusTarget<T extends FocusRestoreCandidate>(
   return fallback();
 }
 
-/** About-page hint for an install that cannot run in-app updates. Only
- *  points at manual downloads when an update version is actually known. */
+/** About-page hint for an install that cannot run in-app updates. Debug
+ *  builds explain the disabled switch; packaged installs point at the manual
+ *  update paths even though a check never sets a candidate version. */
 export function unsupportedUpdateHint(
   status: Pick<UpdateStatus, "availableVersion">,
+  isDevBuild: boolean = IS_DEV_BUILD,
 ): string {
+  if (isDevBuild) {
+    return "当前为开发模式，不支持应用内自动更新。";
+  }
   return status.availableVersion
     ? "当前安装方式不支持应用内自动更新，请前往 GitHub Releases 下载新版本，或使用系统包管理器更新。"
-    : "当前安装方式不支持应用内自动更新（开发模式或该安装格式）。";
+    : "当前安装方式不支持应用内自动更新，请前往 GitHub Releases 手动下载安装包，或使用系统包管理器更新。";
+}
+
+export type UpdateDiscardAction = "cancel" | "discard";
+
+/** Manual cancel/discard availability for an update the user started by hand:
+ *  with auto-update off there is no switch transition to discard it, so an
+ *  in-flight download or ready package needs its own action. */
+export function discardUpdateAction(
+  status: UpdateStatus | null,
+  settingsAutoUpdateEnabled: boolean | null,
+): UpdateDiscardAction | null {
+  if (
+    !status ||
+    !status.supported ||
+    status.autoUpdateEnabled ||
+    settingsAutoUpdateEnabled !== false
+  ) {
+    return null;
+  }
+  if (status.phase === "downloading") {
+    return "cancel";
+  }
+  if (status.phase === "ready") {
+    return "discard";
+  }
+  return null;
+}
+
+/** Button label for the manual cancel/discard action. */
+export function discardUpdateLabel(action: UpdateDiscardAction): string {
+  return action === "cancel" ? "取消下载" : "丢弃更新包";
 }
 
 /** Release notes block visibility: an update is known and the state is past

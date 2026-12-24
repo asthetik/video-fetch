@@ -322,6 +322,31 @@ test("about CSS keeps the compact row metrics, states and 16px text column", () 
   assert.equal(lastValue(note, "color"), "var(--ink-2)");
 });
 
+test("update progress stays above a bounded, keyboard-scrollable notes region", () => {
+  const blockStart = about.indexOf('<div className="set-row update-block">');
+  const hintAt = about.indexOf("{copy.hint ?", blockStart);
+  assert.ok(blockStart > 0 && hintAt > blockStart);
+  const statusArea = about.slice(blockStart, hintAt);
+  assert.match(statusArea, /className="update-top"/);
+  assert.match(
+    statusArea,
+    /status\?\.phase === "downloading" && status\.progress !== null/,
+  );
+  assert.match(statusArea, /<div className="progress">/);
+  const notesAt = about.indexOf('<div className="update-notes">', hintAt);
+  assert.ok(notesAt > hintAt, "notes block follows the status and progress area");
+  assert.match(
+    about,
+    /<div\s+className="update-notes-scroll"\s+role="region"\s+aria-label="更新说明"\s+tabIndex=\{0\}\s*>\s*<p className="update-notes-text">\{status\.notes\}<\/p>\s*<\/div>/,
+    "long release notes scroll inside a bounded, focusable region",
+  );
+  assert.equal(
+    about.indexOf('<div className="progress">', notesAt),
+    -1,
+    "the progress bar must not sit below the notes block",
+  );
+});
+
 test("update card CSS uses the settings card materials and tokens", () => {
   assert.equal(
     lastValue(cssBlock(".mcard .set-row.update-block"), "flex-direction"),

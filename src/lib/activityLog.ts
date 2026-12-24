@@ -27,10 +27,18 @@ export function parseLogLine(line: string): LogLineParts | null {
   };
 }
 
-/** Compact HH:MM:SS label for log rows; the picker already names the day. */
+/**
+ * Compact row label: "MM-DD HH:MM:SS" so size-rotated app.old.log files that
+ * span days keep each row's date; undated timestamps pass through as-is.
+ */
 export function logTimeLabel(timestamp: string): string {
-  const match = /[T ](\d{2}:\d{2}:\d{2})/.exec(timestamp);
-  return match ? match[1] : timestamp;
+  const dated =
+    /(?:^|[T ])\d{4}-(\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})/.exec(timestamp);
+  if (dated) {
+    return `${dated[1]} ${dated[2]}`;
+  }
+  const timeOnly = /(?:^|[T ])(\d{2}:\d{2}:\d{2})/.exec(timestamp);
+  return timeOnly ? timeOnly[1] : timestamp;
 }
 
 const FLUSH_INTERVAL_MS = 500;

@@ -1037,6 +1037,15 @@
   box-shadow: inset 0 0 0 1.5px var(--blue);
 }
 
+/* Safari 15.0-15.2 (the minimumSystemVersion 12.0 floor) has no
+   :focus-visible; the base rule's outline:none would otherwise leave this
+   input with no focus indicator at all. */
+@supports not selector(:focus-visible) {
+  .field-input:focus {
+    box-shadow: inset 0 0 0 1.5px var(--blue);
+  }
+}
+
 /* The save-dir field can hold the placeholder as its only content (empty
    save_dir, no notice), so it is hint text that must carry a token rather
    than the UA default — muted ink per the ink-grade rule for 10-16px
@@ -1500,6 +1509,22 @@
   color: var(--ink-2);
   white-space: pre-line;
   overflow-wrap: anywhere;
+}
+
+/* Bound long release notes (the unreleased preview is ~14k chars) so the
+   progress bar and actions above stay reachable without scrolling past the
+   whole notes body. Focusable because it scrolls. */
+.update-notes-scroll {
+  max-height: 152px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.update-notes-scroll:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
 }
 
 .update-notes-link {

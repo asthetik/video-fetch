@@ -1235,18 +1235,29 @@ fn canonicalize_for_ytdlp(raw: &str) -> AppResult<String> {
     ))
 }
 
+/// Resolve metadata through yt-dlp's `-J`. `is_current` is re-checked after
+/// the YouTube Deno digest gate and before the multi-P probe fan-out: a
+/// request superseded while either awaited step was pending must not spawn a
+/// full parse nobody will consume.
 pub async fn resolve_meta(
     children: &DownloadChildren,
     cfg: &YtDlpConfig,
     url: &str,
     cookies_path: Option<&Path>,
     platform: Platform,
+    is_current: &(dyn Fn() -> bool + Send + Sync),
 ) -> AppResult<VideoMeta> {
     if !cfg.yt_dlp_path.exists() {
         return Err(AppError::Message(missing_yt_dlp_message()));
     }
     if platform == Platform::YouTube {
         ensure_js_runtime_ready(cfg).await?;
+    }
+    if !is_current() {
+        return Err(AppError::with_kind(
+            crate::error::ErrorKind::Cancelled,
+            "解析已取消（有更新的请求）",
+        ));
     }
 
     let url = canonicalize_for_ytdlp(url)?;
@@ -1288,6 +1299,12 @@ pub async fn resolve_meta(
 
     let mut meta = map_video_meta(&v, Some(platform))?;
     if platform == Platform::Bilibili && meta.pages.len() > 1 {
+        if !is_current() {
+            return Err(AppError::with_kind(
+                crate::error::ErrorKind::Cancelled,
+                "解析已取消（有更新的请求）",
+            ));
+        }
         enrich_multi_page_formats_by_sampling(children, cfg, cookies_path, &mut meta, platform)
             .await?;
     }
@@ -1360,6 +1377,14 @@ pub(crate) fn explain_youtube_failure(message: &str) -> Option<String> {
         return Some("该内容在当前地区不可用".into());
     }
     if has(&[
+        "channel/playlist does not exist",
+        "redirected to youtube.com home page",
+    ]) {
+        return Some(
+            "该 YouTube 频道或播放列表不存在、已删除或不可访问，请确认链接正确且公开".into(),
+        );
+    }
+    if has(&[
         "this channel does not exist",
         "channel does not exist",
         "this channel is not available",
@@ -1367,7 +1392,9 @@ pub(crate) fn explain_youtube_failure(message: &str) -> Option<String> {
         "does not have a videos tab",
         "does not have a shorts tab",
         "does not have a streams tab",
+        "does not have a playlists tab",
         "unable to find selected tab",
+        "unable to recognize tab page",
     ]) {
         return Some("该 YouTube 频道不存在、没有该栏目或不可访问，请确认链接公开且有效".into());
     }
@@ -1590,6 +1617,18 @@ pub(crate) const SAMPLE_TIMEOUT: std::time::Duration = std::time::Duration::from
 /// its output but keeps hanging would otherwise park the request forever.
 pub(crate) const WAIT_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Monotonic sequence stamped onto every `meta:*` registration. A sweep
+/// snapshots it before claiming and only reaps entries stamped below the
+/// snapshot, so a newer request's child can never be swept by an older claim
+/// that resumes late.
+static META_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Current metadata registration sequence, for use as an exclusive upper
+/// bound by a sweep started at claim time.
+pub(crate) fn meta_seq_snapshot() -> u64 {
+    META_SEQ.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// One-shot metadata run with the download path's lifecycle guarantees:
 /// registered in the child registry (so the exit sweep kills it instead of
 /// leaking it past quit), kill_on_drop, its own process group, and a hard
@@ -1606,8 +1645,7 @@ pub(crate) async fn run_registered_output(
 ) -> AppResult<std::process::Output> {
     use tokio::io::AsyncReadExt as _;
 
-    static META_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = META_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let seq = META_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let key = format!("meta:{purpose}:{seq}");
 
     cmd.kill_on_drop(true);
@@ -1944,8 +1982,10 @@ fn is_transport_failure(stderr_tail: &str) -> bool {
 enum AttemptError {
     /// The connection died mid-run.
     Transport(AppError),
-    /// Anything a fresh spawn would reproduce — stop requests, spawn I/O,
-    /// rejected requests, undelivered output.
+    /// yt-dlp exited non-zero; the wrapped error carries its stderr tail.
+    YtDlpFailed(AppError),
+    /// Anything a fresh spawn would reproduce — local failures (unmerged
+    /// streams, missing output path, I/O), stop requests, spawn I/O.
     Fatal(AppError),
 }
 
@@ -2208,6 +2248,18 @@ pub async fn download(
                 if let Some(kind) = stop_kind_of(stop_flags, job_id) {
                     return Err(stop_err(kind));
                 }
+                // Local failures carry their own actionable copy (e.g. the
+                // unmerged/ffmpeg reinstall guidance); only yt-dlp stderr is
+                // classified into YouTube copy.
+                if platform == Platform::YouTube {
+                    return Err(err);
+                }
+                return Err(explain_format_failure(err, &url, job_id, cookies_path).await);
+            }
+            Err(AttemptError::YtDlpFailed(err)) => {
+                if let Some(kind) = stop_kind_of(stop_flags, job_id) {
+                    return Err(stop_err(kind));
+                }
                 if platform == Platform::YouTube {
                     let raw = err.to_string();
                     tracing::warn!(
@@ -2434,7 +2486,7 @@ async fn download_once<F: Fn(ProgressUpdate) + Send>(
         return Err(if is_transport_failure(&stderr_tail) {
             AttemptError::Transport(err)
         } else {
-            AttemptError::Fatal(err)
+            AttemptError::YtDlpFailed(err)
         });
     }
 
@@ -2493,6 +2545,10 @@ pub struct RegisteredChild {
 pub struct ChildRegistry {
     map: Mutex<HashMap<String, RegisteredChild>>,
     sealed: std::sync::atomic::AtomicBool,
+    /// Generation of the latest list fetch sharing this registry. A newer
+    /// list request supersedes any in-flight one instead of stacking 180s
+    /// extractions; keeping it per registry isolates independent states.
+    list_fetch_generation: std::sync::atomic::AtomicU64,
 }
 
 impl ChildRegistry {
@@ -2500,7 +2556,21 @@ impl ChildRegistry {
         Self {
             map: Mutex::new(HashMap::new()),
             sealed: std::sync::atomic::AtomicBool::new(false),
+            list_fetch_generation: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// Reserve the next list-fetch generation for this registry.
+    pub(crate) fn begin_list_fetch(&self) -> u64 {
+        self.list_fetch_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1
+    }
+
+    /// Latest list-fetch generation reserved in this registry.
+    pub(crate) fn latest_list_fetch(&self) -> u64 {
+        self.list_fetch_generation
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Same shape as `Mutex::lock`, so every call site reads unchanged.
@@ -2550,26 +2620,32 @@ pub(crate) fn register_child(
     Ok(())
 }
 
-/// Kill in-flight resolve child registrations for `platform` (or the whole
-/// `meta:*` family when `None`, used by tests). Production purpose strings are
-/// `resolve:<platform>` and `probe:<platform>` (`meta:resolve:<platform>:<seq>`
-/// / `meta:probe:<platform>:<seq>`); a new resolve only sweeps its own
-/// platform's registrations so Bilibili and YouTube never cancel each other.
-/// The full yt-dlp parse is the most expensive call in the app, and letting a
-/// superseded request run to completion burns CPU/bandwidth for a result whose
-/// consumer is already gone. Token is always 0 for these registrations.
-pub(crate) async fn kill_stale_resolves(
+/// Registration-key prefixes owned by `platform`: its resolve/probe runs
+/// plus its list fallbacks (`meta:space:` for Bilibili, `meta:list:youtube:`
+/// for YouTube). A sweep only reaps its own platform's registrations so
+/// Bilibili and YouTube never cancel each other.
+fn platform_meta_prefixes(platform: &str) -> Vec<String> {
+    let mut prefixes = vec![
+        format!("meta:resolve:{platform}:"),
+        format!("meta:probe:{platform}:"),
+    ];
+    match Platform::parse(platform) {
+        Some(Platform::Bilibili) => prefixes.push("meta:space:".to_string()),
+        Some(Platform::YouTube) => prefixes.push("meta:list:youtube:".to_string()),
+        None => {}
+    }
+    prefixes
+}
+
+/// Remove and kill registered children whose key starts with one of
+/// `prefixes`. When `before_seq` is set, only entries stamped with a lower
+/// metadata sequence are reaped: an entry registered at or after the
+/// snapshot belongs to a newer request and must survive.
+async fn kill_meta_children(
+    prefixes: &[String],
     children: &DownloadChildren,
-    platform: Option<&str>,
+    before_seq: Option<u64>,
 ) -> usize {
-    let prefixes: Option<Vec<String>> = platform.map(|name| {
-        // Purpose strings registered by `resolve_meta` / metadata probes:
-        // `resolve:<platform>` and `probe:<platform>`.
-        vec![
-            format!("meta:resolve:{name}:"),
-            format!("meta:probe:{name}:"),
-        ]
-    });
     let victims: Vec<RegisteredChild> = {
         // Poison recovery, same rule as kill_download: a panicked writer must
         // not leave a superseded parse running.
@@ -2579,9 +2655,17 @@ pub(crate) async fn kill_stale_resolves(
         };
         let keys: Vec<String> = guard
             .keys()
-            .filter(|k| match prefixes.as_deref() {
-                Some(prefixes) => prefixes.iter().any(|prefix| k.starts_with(prefix)),
-                None => k.starts_with("meta:"),
+            .filter(|k| {
+                if !prefixes.iter().any(|prefix| k.starts_with(prefix)) {
+                    return false;
+                }
+                match before_seq {
+                    None => true,
+                    Some(limit) => k
+                        .rsplit_once(':')
+                        .and_then(|(_, seq)| seq.parse::<u64>().ok())
+                        .is_some_and(|seq| seq < limit),
+                }
             })
             .cloned()
             .collect();
@@ -2592,6 +2676,42 @@ pub(crate) async fn kill_stale_resolves(
         kill_entry_async(entry).await;
     }
     killed
+}
+
+/// Kill in-flight resolve/probe children for `platform` (or the whole
+/// `meta:*` family when `None`, used by tests), including the platform's
+/// list fallbacks (`meta:space:` / `meta:list:youtube:`). Production purpose
+/// strings are `resolve:<platform>`, `probe:<platform>`, plus those list
+/// runs; a new resolve only sweeps its own platform's registrations so
+/// Bilibili and YouTube never cancel each other. The full yt-dlp parse is
+/// the most expensive call in the app, and letting a superseded request run
+/// to completion burns CPU/bandwidth for a result whose consumer is already
+/// gone. `before_seq` bounds the sweep to entries registered before the
+/// caller's claim snapshot (see [`meta_seq_snapshot`]); token is always 0
+/// for these registrations.
+pub(crate) async fn kill_stale_resolves(
+    children: &DownloadChildren,
+    platform: Option<&str>,
+    before_seq: Option<u64>,
+) -> usize {
+    let prefixes = match platform {
+        Some(name) => platform_meta_prefixes(name),
+        None => vec!["meta:".to_string()],
+    };
+    kill_meta_children(&prefixes, children, before_seq).await
+}
+
+/// Kill in-flight `meta:list:<platform>:*` extractions: a newer page/tab
+/// fetch owns the listing and the previous run must not keep waiting out its
+/// 180s timeout beside it. `before_seq` keeps the sweep from reaping a child
+/// a still newer fetch registered after the snapshot.
+pub(crate) async fn kill_stale_list_fetches(
+    children: &DownloadChildren,
+    platform: &str,
+    before_seq: Option<u64>,
+) -> usize {
+    let prefixes = [format!("meta:list:{platform}:")];
+    kill_meta_children(&prefixes, children, before_seq).await
 }
 
 /// Kill and unregister the child this run registered — same ownership rule as
@@ -3303,7 +3423,13 @@ mod tests {
             ("ERROR: Playlist is not available", "播放列表"),
             ("ERROR: This channel does not exist", "频道"),
             ("ERROR: This channel does not have a streams tab", "频道"),
+            ("ERROR: This channel does not have a playlists tab", "频道"),
             ("ERROR: Unable to find selected tab", "频道"),
+            ("ERROR: Unable to recognize tab page", "频道"),
+            (
+                "ERROR: The channel/playlist does not exist and the URL redirected to youtube.com home page",
+                "频道或播放列表",
+            ),
             (
                 "ERROR: This channel is not available in your country",
                 "地区",
@@ -3324,6 +3450,45 @@ mod tests {
         assert!(generic.contains("YouTube"), "got: {generic}");
         assert!(!generic.contains("ERROR:"));
         assert!(!generic.contains("secret.example"));
+    }
+
+    /// R1-4 / R1-6: list-specific failures must land on the channel guidance
+    /// and the shared missing-channel-or-playlist copy, not the generic
+    /// retryable list failure or the playlist-only copy.
+    #[test]
+    fn youtube_list_errors_distinguish_missing_tab_and_missing_collection() {
+        for raw in [
+            "ERROR: This channel does not have a playlists tab",
+            "ERROR: Unable to recognize tab page",
+        ] {
+            let mapped = youtube_list_error_message(raw);
+            assert!(mapped.contains("频道"), "raw={raw} mapped={mapped}");
+            assert!(
+                !mapped.contains("列表获取失败"),
+                "raw={raw} mapped={mapped}"
+            );
+        }
+        let no_tab = youtube_error_message("ERROR: Unable to recognize tab page");
+        assert!(no_tab.contains("频道"), "got: {no_tab}");
+        assert!(!no_tab.contains("处理失败"), "got: {no_tab}");
+
+        let missing = youtube_list_error_message(
+            "ERROR: The channel/playlist does not exist and the URL redirected to youtube.com home page",
+        );
+        assert!(missing.contains("频道或播放列表"), "got: {missing}");
+        assert!(
+            !missing.contains("播放列表不可访问"),
+            "a missing channel must not get playlist-only copy: {missing}"
+        );
+        let missing_short =
+            explain_youtube_failure("ERROR: The channel/playlist does not exist").unwrap();
+        assert!(
+            missing_short.contains("频道或播放列表"),
+            "got: {missing_short}"
+        );
+
+        let playlist = youtube_list_error_message("ERROR: This playlist is private");
+        assert!(playlist.contains("播放列表"), "got: {playlist}");
     }
 
     #[tokio::test]
@@ -3531,6 +3696,102 @@ mod tests {
         assert!(!err.contains("YouTube 视频处理失败"), "got: {err}");
     }
 
+    /// R1-3: local fatal errors on the YouTube download path keep their own
+    /// actionable copy; only yt-dlp stderr failures go through
+    /// `youtube_error_message`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn youtube_download_keeps_local_errors_and_maps_stderr_failures() {
+        use std::os::unix::fs::PermissionsExt;
+
+        async fn run(dir: &std::path::Path, script_body: &str) -> String {
+            let script = dir.join("fake-yt-dlp");
+            let deno = dir.join("deno");
+            std::fs::write(&deno, b"x").unwrap();
+            std::fs::write(&script, script_body).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let output_dir = dir.join("out");
+            std::fs::create_dir_all(&output_dir).unwrap();
+            let children: DownloadChildren = Arc::new(ChildRegistry::new());
+            let stop_flags: StopFlags = Arc::new(Mutex::new(HashMap::new()));
+            let cfg = YtDlpConfig {
+                yt_dlp_path: script,
+                ffmpeg_path: None,
+                deno_path: Some(deno),
+            };
+            download(
+                DownloadRequest {
+                    cfg: &cfg,
+                    platform: "youtube",
+                    job_id: "job-yt-local",
+                    token: 1,
+                    url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    format_id: "299+bestaudio[ext=m4a]/299+bestaudio/best",
+                    audio_format: None,
+                    output_template: "%(title)s.%(ext)s",
+                    output_dir: &output_dir,
+                    cookies_path: None,
+                    children: &children,
+                    stop_flags: &stop_flags,
+                },
+                |_| {},
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let unmerged = run(
+            dir.path(),
+            "#!/bin/sh\n\
+             o=\"\"\n\
+             prev=\"\"\n\
+             for a in \"$@\"; do\n\
+               if [ \"$prev\" = \"-o\" ]; then o=\"$a\"; fi\n\
+               prev=\"$a\"\n\
+             done\n\
+             printf '%s\\n' \"$(dirname \"$o\")/Title.f299.mp4\"\n",
+        )
+        .await;
+        assert!(
+            unmerged.contains("未合成"),
+            "local unmerged copy lost: {unmerged}"
+        );
+        assert!(
+            unmerged.contains("重新安装影取"),
+            "local unmerged copy lost: {unmerged}"
+        );
+        assert!(
+            !unmerged.contains("YouTube 视频处理失败"),
+            "local error was remapped: {unmerged}"
+        );
+
+        let missing = run(dir.path(), "#!/bin/sh\nexit 0\n").await;
+        assert!(
+            missing.contains("未返回输出路径"),
+            "local missing-path copy lost: {missing}"
+        );
+        assert!(
+            !missing.contains("YouTube 视频处理失败"),
+            "local error was remapped: {missing}"
+        );
+
+        let stderr = run(
+            dir.path(),
+            "#!/bin/sh\necho 'ERROR: Video unavailable' >&2\nexit 1\n",
+        )
+        .await;
+        assert!(
+            stderr.contains("不可用"),
+            "stderr failure must still map: {stderr}"
+        );
+        assert!(
+            !stderr.contains("ERROR:"),
+            "raw stderr must not leak: {stderr}"
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn resolve_meta_youtube_passes_no_playlist_and_explicit_runtime() {
@@ -3568,6 +3829,7 @@ mod tests {
             "https://youtu.be/dQw4w9WgXcQ?t=42&list=PL1",
             Some(cookies.as_path()),
             Platform::YouTube,
+            &|| true,
         )
         .await
         .unwrap();
@@ -3592,11 +3854,125 @@ mod tests {
             "https://youtu.be/dQw4w9WgXcQ",
             None,
             Platform::YouTube,
+            &|| true,
         )
         .await
         .unwrap_err()
         .to_string();
         assert!(err.contains("Deno"), "got: {err}");
+    }
+
+    /// SW-2: the YouTube resolve path awaits the Deno digest gate before
+    /// spawning; a request superseded meanwhile must return Cancelled and
+    /// never spawn yt-dlp.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn superseded_youtube_resolve_does_not_spawn_ytdlp() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp");
+        let marker = dir.path().join("spawned");
+        let deno = dir.path().join("deno");
+        std::fs::write(&deno, b"x").unwrap();
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\n: > \"{}\"\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let cfg = YtDlpConfig {
+            yt_dlp_path: script,
+            ffmpeg_path: None,
+            deno_path: Some(deno),
+        };
+        let err = resolve_meta(
+            &children,
+            &cfg,
+            "https://youtu.be/dQw4w9WgXcQ",
+            None,
+            Platform::YouTube,
+            &|| false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AppError::Ipc {
+                    kind: crate::error::ErrorKind::Cancelled,
+                    ..
+                }
+            ),
+            "a superseded resolve must be cancelled, got: {err:?}"
+        );
+        assert!(
+            !marker.exists(),
+            "a superseded YouTube resolve must not spawn yt-dlp"
+        );
+    }
+
+    /// SW-2 sibling: a multi-P Bilibili resolve superseded between the `-J`
+    /// result and the probe fan-out must not spawn stale probe children.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn superseded_bilibili_resolve_does_not_fan_out_probes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp");
+        let calls = dir.path().join("calls");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho x >> \"{}\"\n\
+                 printf '%s' '{{\"id\":\"BV1xx411c7mD\",\"title\":\"collection\",\
+                 \"webpage_url\":\"https://www.bilibili.com/video/BV1xx411c7mD\",\
+                 \"formats\":[],\"entries\":[\
+                 {{\"id\":\"BV1xx411c7mD\",\"title\":\"P1\",\"playlist_index\":1}},\
+                 {{\"id\":\"BV1xx411c7mD\",\"title\":\"P2\",\"playlist_index\":2}}\
+                 ]}}'\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let cfg = YtDlpConfig {
+            yt_dlp_path: script,
+            ffmpeg_path: None,
+            deno_path: None,
+        };
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let is_current = || checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        let err = resolve_meta(
+            &children,
+            &cfg,
+            "https://www.bilibili.com/video/BV1xx411c7mD",
+            None,
+            Platform::Bilibili,
+            &is_current,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AppError::Ipc {
+                    kind: crate::error::ErrorKind::Cancelled,
+                    ..
+                }
+            ),
+            "a superseded multi-P resolve must be cancelled, got: {err:?}"
+        );
+        let invocations = std::fs::read_to_string(&calls).unwrap().lines().count();
+        assert_eq!(
+            invocations, 1,
+            "the stale multi-P resolve must not fan out probe children"
+        );
     }
 
     #[cfg(unix)]
@@ -3633,6 +4009,7 @@ mod tests {
             "https://www.bilibili.com/video/BV1xx411c7mD?p=2",
             None,
             Platform::Bilibili,
+            &|| true,
         )
         .await
         .unwrap();
@@ -4299,14 +4676,31 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         // A shell wrapping a background grandchild: killing the direct
         // child (sh) alone leaves the grandchild alive, while the tree kill
         // takes the whole process group down. The observable difference is
-        // group liveness (`kill -0 -- -<pgid>`).
+        // group liveness (`pgrep -g`). Wait for the grandchild to exist so a
+        // sweep that lands before the shell's fork cannot pass vacuously.
+        let ready_dir = tempfile::tempdir().unwrap();
+        let ready_file = ready_dir.path().join("grandchild-ready");
         let resolve_child = tokio::process::Command::new("sh")
-            .args(["-c", "sleep 30 & wait $!"])
+            .args([
+                "-c",
+                &format!(
+                    "sleep 30 & printf ready > '{}'; wait $!",
+                    ready_file.display()
+                ),
+            ])
             .process_group(0)
             .kill_on_drop(true)
             .spawn()
             .unwrap();
         let pgid = resolve_child.id().expect("pid");
+        let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ready_file.exists() {
+            assert!(
+                std::time::Instant::now() < ready_deadline,
+                "the background grandchild never started"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         register_child(&children, "meta:resolve:1", 0, resolve_child)
             .expect("resolve registration");
 
@@ -4326,7 +4720,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             .unwrap();
         register_child(&children, "job-1", 7, download_child).expect("download registration");
 
-        let killed = kill_stale_resolves(&children, None).await;
+        let killed = kill_stale_resolves(&children, None, None).await;
         assert_eq!(
             killed, 2,
             "exactly the resolve-flow registrations (resolve + probe) are killed"
@@ -4346,18 +4740,25 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         // Give the SIGKILL a moment to take the group down; then nothing in
         // the process group may survive. pgrep -g filters by process group
         // (portable across macOS/Linux); /bin/kill -0 rejects negative pids
-        // on macOS.
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        let group_alive = tokio::process::Command::new("pgrep")
-            .args(["-g", &pgid.to_string()])
-            .output()
-            .await
-            .unwrap();
-        assert!(
-            group_alive.stdout.is_empty(),
-            "the superseded resolve's whole process group must be dead — a drop-only kill would leave the grandchild alive; pgrep -g {pgid} found: {}",
-            String::from_utf8_lossy(&group_alive.stdout)
-        );
+        // on macOS. Polling keeps a loaded parallel test run from flaking
+        // while an unkilled grandchild still misses the deadline.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let group_alive = tokio::process::Command::new("pgrep")
+                .args(["-g", &pgid.to_string()])
+                .output()
+                .await
+                .unwrap();
+            if group_alive.stdout.is_empty() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the superseded resolve's whole process group must be dead — a drop-only kill would leave the grandchild alive; pgrep -g {pgid} found: {}",
+                String::from_utf8_lossy(&group_alive.stdout)
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     #[cfg(unix)]
@@ -4374,21 +4775,111 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         for key in [
             "meta:resolve:bilibili:1",
             "meta:probe:bilibili:1",
+            "meta:space:1",
             "meta:resolve:youtube:1",
             "meta:probe:youtube:1",
+            "meta:list:youtube:1",
+            "meta:probe:download:1",
         ] {
             register_child(&children, key, 0, spawn()).expect("registration");
         }
 
-        let killed = kill_stale_resolves(&children, Some("bilibili")).await;
+        let killed = kill_stale_resolves(&children, Some("bilibili"), None).await;
         assert_eq!(
-            killed, 2,
-            "only Bilibili's resolve/probe children are swept"
+            killed, 3,
+            "only Bilibili's resolve/probe/space children are swept"
         );
         let remaining: Vec<String> = children.lock().unwrap().keys().cloned().collect();
         assert!(remaining.contains(&"meta:resolve:youtube:1".to_string()));
         assert!(remaining.contains(&"meta:probe:youtube:1".to_string()));
-        assert!(!remaining.iter().any(|k| k.contains("bilibili")));
+        assert!(remaining.contains(&"meta:list:youtube:1".to_string()));
+        assert!(remaining.contains(&"meta:probe:download:1".to_string()));
+        assert!(
+            !remaining
+                .iter()
+                .any(|k| k.contains("bilibili") || k.starts_with("meta:space:"))
+        );
+
+        let killed = kill_stale_resolves(&children, Some("youtube"), None).await;
+        assert_eq!(
+            killed, 3,
+            "YouTube's resolve/probe/list children are swept, never the space or download probe"
+        );
+        let remaining: Vec<String> = children.lock().unwrap().keys().cloned().collect();
+        assert_eq!(remaining, ["meta:probe:download:1"]);
+    }
+
+    /// RT-3: a claim-time sweep is bounded by the metadata sequence snapshot,
+    /// so a newer request's child (registered at or after the snapshot)
+    /// survives an older claim resuming late.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_stale_resolves_spares_children_registered_after_the_snapshot() {
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let spawn = || {
+            tokio::process::Command::new("sleep")
+                .arg("30")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap()
+        };
+        for key in [
+            "meta:resolve:youtube:5",
+            "meta:probe:youtube:6",
+            "meta:list:youtube:7",
+            "meta:resolve:youtube:8",
+            "meta:resolve:youtube:not-a-seq",
+        ] {
+            register_child(&children, key, 0, spawn()).expect("registration");
+        }
+
+        let killed = kill_stale_resolves(&children, Some("youtube"), Some(8)).await;
+        assert_eq!(
+            killed, 3,
+            "only entries stamped below the snapshot are reaped"
+        );
+        let remaining: Vec<String> = children.lock().unwrap().keys().cloned().collect();
+        assert!(remaining.contains(&"meta:resolve:youtube:8".to_string()));
+        assert!(
+            remaining.contains(&"meta:resolve:youtube:not-a-seq".to_string()),
+            "an entry without a parseable sequence has no ownership proof"
+        );
+        assert!(
+            !remaining
+                .iter()
+                .any(|k| k.ends_with(":5") || k.ends_with(":6") || k.ends_with(":7"))
+        );
+    }
+
+    /// R1-5: superseding a list fetch reaps only older `meta:list:<platform>:*`
+    /// children; a newer list fetch's child and other purposes stay put.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_stale_list_fetches_reaps_only_older_list_children() {
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let spawn = || {
+            tokio::process::Command::new("sleep")
+                .arg("30")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap()
+        };
+        for key in [
+            "meta:list:youtube:4",
+            "meta:list:youtube:9",
+            "meta:resolve:youtube:4",
+            "meta:list:other:4",
+        ] {
+            register_child(&children, key, 0, spawn()).expect("registration");
+        }
+
+        let killed = kill_stale_list_fetches(&children, "youtube", Some(8)).await;
+        assert_eq!(killed, 1, "only the older YouTube list child is reaped");
+        let remaining: Vec<String> = children.lock().unwrap().keys().cloned().collect();
+        assert!(remaining.contains(&"meta:list:youtube:9".to_string()));
+        assert!(remaining.contains(&"meta:resolve:youtube:4".to_string()));
+        assert!(remaining.contains(&"meta:list:other:4".to_string()));
+        assert!(!remaining.contains(&"meta:list:youtube:4".to_string()));
     }
 
     /// B18: a group kill that lands reports the whole tree confirmed.
@@ -5626,7 +6117,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         .join();
 
         assert_eq!(
-            kill_stale_resolves(&children, None).await,
+            kill_stale_resolves(&children, None, None).await,
             1,
             "the sweep must still count and reap the superseded parse"
         );

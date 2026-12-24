@@ -1,6 +1,6 @@
 import { Check, Download as DownloadIcon, RefreshCw } from "lucide-react";
 import { toErrorMessage } from "../lib/asyncAction";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { logUi } from "../lib/activityLog";
 import { videoFormatsHint } from "../lib/videoFormatsHint";
 import { api } from "../lib/tauri";
@@ -35,6 +35,10 @@ export function VideoCard({
   formatsLoading = false,
   formatsError = null,
 }: VideoCardProps) {
+  const idPrefix = useId();
+  const formatSelectId = `${idPrefix}-format-select`;
+  const audioFormatSelectId = `${idPrefix}-audio-format-select`;
+  const audioContainerSelectId = `${idPrefix}-audio-container-select`;
   const [selectedFormatId, setSelectedFormatId] = useState("");
   const [mode, setMode] = useState<"video" | "audio">("video");
   const [selectedAudioId, setSelectedAudioId] = useState("");
@@ -270,14 +274,14 @@ export function VideoCard({
       {mode === "video" ? (
         <div className="form-block">
           <div className="form-row">
-            <label className="form-label" htmlFor="format-select">
+            <label className="form-label" htmlFor={formatSelectId}>
               清晰度
             </label>
             {formatsLoading && meta.formats.length === 0 ? (
               <p className="loading-text">正在获取清晰度…</p>
             ) : (
               <select
-                id="format-select"
+                id={formatSelectId}
                 className="format-select"
                 value={selectedFormatId}
                 onChange={(e) => setSelectedFormatId(e.target.value)}
@@ -311,7 +315,7 @@ export function VideoCard({
       ) : (
         <div className="audio-format-row">
           <div className="form-block">
-            <label className="form-label" htmlFor="audio-format-select">
+            <label className="form-label" htmlFor={audioFormatSelectId}>
               音质
             </label>
             {formatsLoading && sortedAudioFormats.length === 0 ? (
@@ -332,7 +336,7 @@ export function VideoCard({
               <p className="loading-text">该视频暂无可下载的音频</p>
             ) : (
               <select
-                id="audio-format-select"
+                id={audioFormatSelectId}
                 className="format-select"
                 value={selectedAudioId}
                 onChange={(e) => setSelectedAudioId(e.target.value)}
@@ -346,11 +350,11 @@ export function VideoCard({
             )}
           </div>
           <div className="form-block">
-            <label className="form-label" htmlFor="audio-container-select">
+            <label className="form-label" htmlFor={audioContainerSelectId}>
               格式
             </label>
             <select
-              id="audio-container-select"
+              id={audioContainerSelectId}
               className="format-select audio-container-select"
               value={audioFormat}
               disabled={sortedAudioFormats.length === 0}

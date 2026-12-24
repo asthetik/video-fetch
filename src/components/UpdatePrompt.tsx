@@ -1,4 +1,6 @@
+import { useEffect } from "react";
 import { Download } from "lucide-react";
+import { UPDATE_PROMPT_CHANGE_EVENT } from "../lib/backTop";
 import { promptJobsWarning, promptVisible } from "../lib/updateUi";
 import type { UpdateStatus } from "../types";
 
@@ -22,7 +24,23 @@ export function UpdatePrompt({
   onLater,
   onInstall,
 }: UpdatePromptProps) {
-  if (!status || !promptVisible(status, dismissedVersion)) {
+  const visible = status !== null && promptVisible(status, dismissedVersion);
+  // Announced after commit so listeners re-measure while the card is in the
+  // DOM (mount) and after it left (cleanup), matching what they can query.
+  useEffect(() => {
+    if (!visible) {
+      return;
+    }
+    window.dispatchEvent(
+      new CustomEvent<boolean>(UPDATE_PROMPT_CHANGE_EVENT, { detail: true }),
+    );
+    return () => {
+      window.dispatchEvent(
+        new CustomEvent<boolean>(UPDATE_PROMPT_CHANGE_EVENT, { detail: false }),
+      );
+    };
+  }, [visible]);
+  if (!status || !visible) {
     return null;
   }
   const version = status.availableVersion ?? "";

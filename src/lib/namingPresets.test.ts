@@ -86,8 +86,8 @@ test("NamingSection renders the shared presets list", () => {
   );
   assert.match(
     NAMING_SECTION,
-    /const activePreset = findNamingPreset\(settings\.filename_template\);/,
-    "preset selection must use the tested matcher",
+    /const activePreset = findNamingPreset\(template\);/,
+    "preset selection must use the tested matcher on the live edited template",
   );
   assert.match(NAMING_SECTION, /\{NAMING_PRESETS\.map\(\(preset\) => \{/);
   assert.doesNotMatch(

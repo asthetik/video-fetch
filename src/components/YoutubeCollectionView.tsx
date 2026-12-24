@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   YOUTUBE_CHANNEL_TABS,
   channelTabUrl,
@@ -42,6 +42,9 @@ export function YoutubeCollectionView({
   onEnqueued,
 }: YoutubeCollectionViewProps) {
   const rootRef = useRef<HTMLElement>(null);
+  const pendingFocusRef = useRef<"panel-heading" | "playlists-tab" | null>(
+    null,
+  );
   const [tab, setTab] = useState<YoutubeChannelTab>(() =>
     normalizeChannelTab(initialTab),
   );
@@ -67,6 +70,28 @@ export function YoutubeCollectionView({
     }
   }, [listKey]);
 
+  // Drilling in or returning unmounts the control that was activated along
+  // with its panel, which would drop focus to body. Hand focus to the new
+  // panel heading when a playlist opens and back to the playlists tab on
+  // return (its panel's heading may still be absent while the first page
+  // loads).
+  useLayoutEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    pendingFocusRef.current = null;
+    if (pending === "playlists-tab") {
+      rootRef.current
+        ?.querySelector<HTMLButtonElement>(
+          '[data-action="youtube-channel-tab"][data-tab="playlists"]',
+        )
+        ?.focus({ preventScroll: true });
+      return;
+    }
+    rootRef.current
+      ?.querySelector<HTMLElement>(".space-header .page-title")
+      ?.focus({ preventScroll: true });
+  }, [listKey]);
+
   function handleTabClick(next: YoutubeChannelTab) {
     if (next === tab) {
       // Clicking the active 播放列表 tab while drilled into a playlist returns
@@ -81,7 +106,13 @@ export function YoutubeCollectionView({
   }
 
   function openPlaylist(playlist: YoutubePlaylistItem) {
+    pendingFocusRef.current = "panel-heading";
     setEntered({ listId: playlist.list_id, title: playlist.title });
+  }
+
+  function backToPlaylists() {
+    pendingFocusRef.current = "playlists-tab";
+    setEntered(null);
   }
 
   if (!isChannel) {
@@ -136,7 +167,7 @@ export function YoutubeCollectionView({
           }
           header={drilldown ? "channel-playlist" : "channel-tab"}
           fallbackTitle={drilldown?.title}
-          onBackToPlaylists={() => setEntered(null)}
+          onBackToPlaylists={backToPlaylists}
           active={active}
           onEnqueued={onEnqueued}
           onUploader={setChannelName}

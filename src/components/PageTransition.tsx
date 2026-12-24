@@ -1,7 +1,9 @@
 // src/components/PageTransition.tsx
 import {
   Fragment,
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -23,6 +25,19 @@ export type AppPage = EnabledSourceId | GlobalPage;
 
 const EXIT_S = 0.15;
 const ENTER_S = 0.2;
+
+const PAGE_CONTENT_READY_NOOP = () => {};
+
+const PageContentReadyContext = createContext<(() => void) | null>(null);
+
+/**
+ * Signal that the displayed page finished the async content commit it mounts
+ * with (e.g. HistoryPage's list), so a saved scroll offset clamped by the
+ * first short frame can be applied. No-op outside the page transition.
+ */
+export function usePageContentReady(): () => void {
+  return useContext(PageContentReadyContext) ?? PAGE_CONTENT_READY_NOOP;
+}
 
 interface PageTransitionProps {
   page: AppPage;
@@ -64,23 +79,55 @@ export function PageTransition({
   const reduced = useReducedMotion();
   const shellRef = useRef<HTMLDivElement>(null);
   const savedScrollRef = useRef(new Map<AppPage, number>());
+  // A target the incoming page's first frame cannot satisfy: its content is
+  // still shorter than the saved offset (e.g. HistoryPage's loading state), so
+  // the browser clamped scrollTop. The target stays pending until the page
+  // reports its content ready instead of being lost.
+  const pendingScrollRef = useRef<{ page: AppPage; top: number } | null>(null);
   const sourceDisplayed = isSourcePage(displayed);
   const activeSource: SourceId | null = sourceDisplayed ? displayed : null;
 
   const captureScroll = useCallback((forPage: AppPage) => {
     const main = shellRef.current?.closest<HTMLElement>(".main");
-    if (main) {
-      savedScrollRef.current.set(forPage, main.scrollTop);
+    if (!main) {
+      return;
     }
+    // The page never reached its pending offset; keep that memory instead of
+    // overwriting it with the clamped frame.
+    if (pendingScrollRef.current?.page === forPage) {
+      return;
+    }
+    savedScrollRef.current.set(forPage, main.scrollTop);
   }, []);
 
   // Child layout effects (collections workbench restore) run before this
   // parent effect, so the incoming page's top-level offset settles last and
-  // before paint.
+  // before paint. A target beyond the first frame's scroll range stays
+  // pending: the page reports readiness through usePageContentReady once its
+  // async content commits, and the offset is applied before that paint.
   useLayoutEffect(() => {
     const main = shellRef.current?.closest<HTMLElement>(".main");
-    if (!main) return;
-    main.scrollTop = savedScrollRef.current.get(displayed) ?? 0;
+    if (!main) {
+      return;
+    }
+    const target = savedScrollRef.current.get(displayed) ?? 0;
+    pendingScrollRef.current = null;
+    main.scrollTop = target;
+    if (target > 0 && main.scrollHeight - main.clientHeight < target) {
+      pendingScrollRef.current = { page: displayed, top: target };
+    }
+  }, [displayed]);
+
+  const contentReady = useCallback(() => {
+    const pending = pendingScrollRef.current;
+    if (!pending || pending.page !== displayed) {
+      return;
+    }
+    const main = shellRef.current?.closest<HTMLElement>(".main");
+    pendingScrollRef.current = null;
+    if (main) {
+      main.scrollTop = pending.top;
+    }
   }, [displayed]);
 
   useEffect(() => {
@@ -144,7 +191,11 @@ export function PageTransition({
           {sourceFooter?.(activeSource)}
         </div>
       </section>
-      {!sourceDisplayed && children(displayed)}
+      {!sourceDisplayed && (
+        <PageContentReadyContext.Provider value={contentReady}>
+          {children(displayed)}
+        </PageContentReadyContext.Provider>
+      )}
     </motion.div>
   );
 }

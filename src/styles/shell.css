@@ -546,6 +546,14 @@ html.is-macos.is-fullscreen .app > .main {
   background: var(--bg-base);
 }
 
+/* WebKit before Safari 18.2 (and WebKitGTK 2.36) ignores scrollbar-gutter;
+   an always-shown custom scrollbar reserves the same 5px slot there. */
+@supports not (scrollbar-gutter: stable) {
+  .main {
+    overflow-y: scroll;
+  }
+}
+
 .page-shell {
   height: 100%;
 }

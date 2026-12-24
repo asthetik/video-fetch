@@ -1,8 +1,11 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { toErrorMessage } from "../lib/asyncAction";
 import { createListenerBag } from "../lib/listenerBag";
-import { loadJobsFromStore } from "../lib/jobListLoader";
+import {
+  invalidateJobListLoader,
+  loadJobsFromStore,
+} from "../lib/jobListLoader";
 import { toast } from "sonner";
 import {
   ArrowDown,
@@ -27,6 +30,7 @@ import {
 import { EmptyState } from "../components/EmptyState";
 import { HistoryDeleteDialog } from "../components/HistoryDeleteDialog";
 import { IconButton } from "../components/IconButton";
+import { usePageContentReady } from "../components/PageTransition";
 import { Segmented } from "../components/Segmented";
 import { SourceGlyph } from "../components/SourceGlyph";
 import { ThumbTile } from "../components/ThumbTile";
@@ -96,6 +100,9 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  // The menu item that opens the clear confirmation unmounts with the menu;
+  // the confirm dialog restores focus to the toolbar trigger instead.
+  const clearButtonRef = useRef<HTMLButtonElement>(null);
   const [pendingDelete, setPendingDelete] = useState<DownloadJob | null>(null);
   const [pendingDeleteBatch, setPendingDeleteBatch] = useState<string | null>(
     null,
@@ -152,6 +159,23 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     void loadJobs();
   }, [loadJobs]);
 
+  // Drop an in-flight list snapshot and the loader's coalescing slot, so a
+  // response started before a mutation or terminal event cannot land after
+  // the local patch and resurrect deleted rows or revert a settled status.
+  const invalidateInFlightLoad = useCallback(() => {
+    loadSeqRef.current += 1;
+    invalidateJobListLoader();
+  }, []);
+
+  // The first history frame is only the loading line; the container's scroll
+  // restore clamps there, so report readiness once the list commit exists.
+  const markPageContentReady = usePageContentReady();
+  useLayoutEffect(() => {
+    if (!loading) {
+      markPageContentReady();
+    }
+  }, [loading, markPageContentReady]);
+
   // Retry resets the loading spinner first: clicks cannot stack concurrent
   // listJobs calls, and the error block hides while the retry is in flight.
   const retryLoadJobs = useCallback(() => {
@@ -175,7 +199,9 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
         return prev.map((j) => (j.id === patch.id ? mergeJob(j, patch) : j));
       });
       if (patch.status === "done" || patch.status === "failed") {
-        void loadJobs();
+        // Force: a reload that started before this terminal write would hold
+        // a pre-terminal snapshot and overwrite the settled row.
+        void loadJobs({ force: true });
       }
     }).then(listeners.track);
 
@@ -458,6 +484,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
   async function handlePause(job: DownloadJob) {
     try {
       const updated = await api.pauseJob(job.id);
+      invalidateInFlightLoad();
       setAllJobs((prev) =>
         prev.map((j) => (j.id === updated.id ? updated : j)),
       );
@@ -478,6 +505,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
   async function handleCancel(id: string) {
     try {
       const updated = await api.cancelJob(id);
+      invalidateInFlightLoad();
       setAllJobs((prev) =>
         prev.map((j) => (j.id === updated.id ? updated : j)),
       );
@@ -489,6 +517,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
   async function handleRetry(job: DownloadJob) {
     try {
       const updated = await api.retryJob(job.id);
+      invalidateInFlightLoad();
       // Map-replace only: the retried job turns pending and moves to the
       // pinned in-progress group instead of being filtered out.
       setAllJobs((prev) =>
@@ -572,6 +601,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
 
     try {
       await api.deleteJob(job.id, choice === "record_and_file");
+      invalidateInFlightLoad();
       setAllJobs((prev) => prev.filter((j) => j.id !== job.id));
       setSelected((prev) => {
         if (!prev.has(job.id)) {
@@ -694,6 +724,9 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
       const { succeeded, firstError } = await deleteJobList(kids, deleteFile);
       const ids = new Set(succeeded.map((j) => j.id));
       if (succeeded.length > 0) {
+        // A deleted row must not be resurrected by a snapshot started before
+        // the delete loop; the optimistic filter below drops it locally.
+        invalidateInFlightLoad();
         setExpanded((prev) => {
           if (!prev.has(batchId)) {
             return prev;
@@ -754,6 +787,9 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
       const { succeeded, firstError } = await deleteJobList(jobs, false);
       const ids = new Set(succeeded.map((j) => j.id));
       if (succeeded.length > 0) {
+        // A deleted row must not be resurrected by a snapshot started before
+        // the delete loop; the optimistic filter below drops it locally.
+        invalidateInFlightLoad();
         setSelected((prev) => {
           const next = new Set(prev);
           for (const id of ids) {
@@ -854,7 +890,11 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     );
   }
 
-  function renderMeta(job: DownloadJob, active: boolean) {
+  function renderMeta(
+    job: DownloadJob,
+    active: boolean,
+    sectionAnchor: DownloadJob | null = null,
+  ) {
     if (active) {
       const pct = roundPct(job.progress);
       const speed = job.status === "running" ? formatSpeed(job.speed) : null;
@@ -883,7 +923,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
       <p className="h-meta">
         {renderByLine(job)}
         <span className="sep" aria-hidden="true">·</span>
-        <span>{formatHistoryTime(job)}</span>
+        <span>{formatHistoryTime(job, undefined, sectionAnchor)}</span>
         {renderFormatTag(job)}
         {job.file_size ? (
           <>
@@ -895,7 +935,11 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     );
   }
 
-  function renderRow(job: DownloadJob, active: boolean) {
+  function renderRow(
+    job: DownloadJob,
+    active: boolean,
+    sectionAnchor: DownloadJob | null = null,
+  ) {
     const checked = selectedIds.has(job.id);
     const pct = roundPct(job.progress);
     // P1 of a multi-P batch carries a page badge too; collection batch
@@ -989,7 +1033,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
             {showPage && <span className="p-badge">P{job.page_index}</span>}
             <span className="h-title-text">{job.title}</span>
           </p>
-          {renderMeta(job, active)}
+          {renderMeta(job, active, sectionAnchor)}
           {job.status === "failed" && job.error && (
             <p className="h-err" title={job.error}>
               <span className="h-err-t">{job.error}</span>
@@ -1171,7 +1215,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
         </div>
         {isExpanded && (
           <div className="h-children">
-            {entity.visible.map((job) => renderRow(job, false))}
+            {entity.visible.map((job) => renderRow(job, false, timeJob))}
           </div>
         )}
       </Fragment>
@@ -1196,6 +1240,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
               type="button"
               className="btn btn-ghost danger history-clear"
               data-action="clear-finished"
+              ref={clearButtonRef}
               aria-haspopup="menu"
               aria-expanded={menuOpen}
               disabled={bulkBusy}
@@ -1384,6 +1429,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
 
       <ConfirmDialog
         open={confirmClear !== null}
+        opener={clearButtonRef.current}
         title="清空下载历史"
         message={confirmClear ? clearConfirmMessage(confirmClear) : ""}
         confirmLabel="清空"

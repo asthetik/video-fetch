@@ -1003,6 +1003,8 @@ mod tests {
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE INDEX idx_jobs_dedupe
+                  ON jobs(video_id, page_index, format_id, status);
                 INSERT INTO jobs (
                     id, url, video_id, page_index, format_id, title, uploader,
                     output_template, status, progress, file_size, created_at, updated_at
@@ -1014,9 +1016,46 @@ mod tests {
             )
             .unwrap();
         }
+        {
+            // The fixture must carry the old dedupe index, or the post-open
+            // absence assertion below could never fail.
+            let conn = Connection::open(&path).unwrap();
+            let old_index: Option<String> = conn
+                .query_row(
+                    "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_jobs_dedupe'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .unwrap();
+            assert_eq!(old_index.as_deref(), Some("idx_jobs_dedupe"));
+        }
         let db = Db::open_with_outcome(&path).unwrap().0;
         assert!(column_exists(&db.conn, "jobs", "batch_id").unwrap());
         assert!(column_exists(&db.conn, "jobs", "platform").unwrap());
+        let old_index: Option<String> = db
+            .conn
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_jobs_dedupe'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert!(
+            old_index.is_none(),
+            "the previous release's dedupe index must be dropped on migration"
+        );
+        let new_index: Option<String> = db
+            .conn
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_jobs_dedupe_platform'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(new_index.as_deref(), Some("idx_jobs_dedupe_platform"));
 
         let loaded = db.get_job("prev-1").unwrap();
         assert_eq!(loaded.platform, "bilibili");
@@ -1033,6 +1072,16 @@ mod tests {
         let again = reopened.get_job("prev-1").unwrap();
         assert_eq!(again.platform, "bilibili");
         assert_eq!(again.file_size, Some(4096));
+        let old_after_reopen: Option<String> = reopened
+            .conn
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_jobs_dedupe'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert!(old_after_reopen.is_none());
     }
 
     #[test]
@@ -1782,19 +1831,6 @@ mod tests {
             .optional()
             .unwrap();
         assert_eq!(new_index.as_deref(), Some("idx_jobs_dedupe_platform"));
-        let old_index: Option<String> = db
-            .conn
-            .query_row(
-                "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_jobs_dedupe'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .unwrap();
-        assert!(
-            old_index.is_none(),
-            "superseded dedupe index must be dropped"
-        );
         let mut bili = sample_job("80");
         bili.id = "bili-done".into();
         bili.video_id = "sameid".into();

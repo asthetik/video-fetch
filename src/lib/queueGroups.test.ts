@@ -153,11 +153,12 @@ describe("groupQueueTasks", () => {
       job("g2", "paused", { batch_id: "g2" }),
     ];
     // g1 ranks with running and sits at the position of its first sorted
-    // child relative to the unbatched running row.
+    // child relative to the unbatched running row; g2's one child keeps it a
+    // plain row at the paused rank.
     assert.deepEqual(kindAndId(groupQueueTasks(jobs)), [
       "group:g1",
       "r",
-      "group:g2",
+      "g2",
       "f",
       "d",
     ]);
@@ -267,13 +268,101 @@ describe("groupQueueTasks", () => {
     );
   });
 
-  it("does not mark a single-child group as multiPage", () => {
-    const [group] = groupQueueTasks([
-      job("only", "pending", { batch_id: "s1", video_id: "BV1", title: "视频一" }),
+  it("renders a single-job batch as a plain single row", () => {
+    const only = job("only", "pending", {
+      batch_id: "s1",
+      video_id: "BV1",
+      title: "视频一",
+    });
+    const tasks = groupQueueTasks([only]);
+    assert.equal(tasks.length, 1, "a one-item batch must not become a group");
+    assert.equal(tasks[0].kind, "single");
+    assert.equal(tasks[0].id, "only");
+    if (tasks[0].kind === "single") {
+      assert.equal(tasks[0].job, only);
+      assert.equal(tasks[0].status, "pending");
+    }
+  });
+
+  it("unwraps single-job batches in every status while keeping real batches grouped", () => {
+    const jobs = [
+      job("only-active", "running", { batch_id: "b-active" }),
+      job("only-failed", "failed", { batch_id: "b-failed" }),
+      job("only-done", "done", { batch_id: "b-done" }),
+      job("big1", "pending", {
+        batch_id: "b-big",
+        video_id: "BV1",
+        title: "一",
+      }),
+      job("big2", "pending", {
+        batch_id: "b-big",
+        video_id: "BV2",
+        title: "二",
+      }),
+    ];
+    const tasks = groupQueueTasks(jobs);
+    assert.deepEqual(kindAndId(tasks), [
+      "only-active",
+      "group:b-big",
+      "only-failed",
+      "only-done",
     ]);
-    if (group.kind !== "group") return assert.fail("expected group");
-    assert.equal(group.multiPage, false, "a one-item batch has no P badge");
-    assert.equal(group.title, "视频一");
+    const part = partitionQueueTasks(tasks);
+    assert.deepEqual(
+      part.active.map((t) => t.id),
+      ["only-active", "batch:b-big"],
+    );
+    assert.deepEqual(
+      part.failed.map((t) => t.id),
+      ["only-failed"],
+    );
+    assert.equal(part.failed[0].kind, "single");
+    assert.deepEqual(
+      part.doneJobs.map((j) => j.id),
+      ["only-done"],
+    );
+  });
+
+  it("keeps a multi-child batch grouped when some children already ended", () => {
+    const jobs = [
+      job("done-child", "done", { batch_id: "b", page_index: 1 }),
+      job("running-child", "running", { batch_id: "b", page_index: 2 }),
+      job("failed-child", "failed", { batch_id: "b", page_index: 3 }),
+    ];
+    const [group] = groupQueueTasks(jobs);
+    assert.equal(group.kind, "group");
+    if (group.kind !== "group") {
+      return;
+    }
+    assert.equal(group.total, 3);
+    assert.equal(group.doneCount, 1);
+    assert.equal(group.failedCount, 1);
+    const part = partitionQueueTasks([group]);
+    assert.equal(part.active.length, 1);
+    assert.deepEqual(
+      part.doneJobs.map((j) => j.id),
+      ["done-child"],
+    );
+  });
+
+  it("previews a completed single-job batch once while idle", () => {
+    const jobs = [
+      job("only", "done", {
+        batch_id: "b",
+        updated_at: "2026-12-21 13:51:39",
+      }),
+    ];
+    const part = partitionQueueTasks(groupQueueTasks(jobs));
+    assert.equal(part.active.length, 0);
+    assert.equal(part.failed.length, 0);
+    assert.deepEqual(
+      part.doneJobs.map((j) => j.id),
+      ["only"],
+    );
+    assert.deepEqual(
+      part.recentDone.map((j) => j.id),
+      ["only"],
+    );
   });
 
   it("treats a legacy null/absent batch_id as a standalone row", () => {
@@ -537,7 +626,107 @@ describe("partitionQueueTasks", () => {
     ];
     const part = partitionQueueTasks(groupQueueTasks(jobs));
     assert.equal(part.failed.length, RECENT_FAILED_LIMIT);
+    assert.deepEqual(
+      part.failed.map((t) => t.id),
+      ["f4", "f1", "f2"],
+      "the newest failure must survive the slice at the top of 最近失败",
+    );
     assert.equal(part.recentDoneFirst, false);
+  });
+
+  it("orders 最近失败 by actual failure time, not backend creation order", () => {
+    // Restart snapshot: B was created later (list_jobs order is created_at
+    // DESC) but A failed an hour after B.
+    const jobs = [
+      job("f-b", "failed", { updated_at: "2026-12-21 10:02:00" }),
+      job("f-a", "failed", { updated_at: "2026-12-21 11:00:00" }),
+      job("f-undated", "failed"),
+    ];
+    const part = partitionQueueTasks(groupQueueTasks(jobs));
+    assert.deepEqual(
+      part.failed.map((t) => t.id),
+      ["f-a", "f-b", "f-undated"],
+      "timestamped failures sort newest first; undated rows keep their order after them",
+    );
+  });
+
+  it("orders failed batches by their newest failed child's failure time", () => {
+    const jobs = [
+      // b1 failed earlier but its done sibling finished later: the batch's
+      // failure time is its failed child's, not its latest write.
+      job("b1-fail", "failed", {
+        batch_id: "b1",
+        updated_at: "2026-12-21 09:00:00",
+      }),
+      job("b1-done", "done", {
+        batch_id: "b1",
+        updated_at: "2026-12-21 12:00:00",
+      }),
+      job("b2-fail", "failed", {
+        batch_id: "b2",
+        updated_at: "2026-12-21 11:00:00",
+      }),
+      job("b2-done", "done", {
+        batch_id: "b2",
+        updated_at: "2026-12-21 08:00:00",
+      }),
+    ];
+    const part = partitionQueueTasks(groupQueueTasks(jobs));
+    assert.deepEqual(
+      part.failed.map((t) => (t.kind === "group" ? t.batchId : t.id)),
+      ["b2", "b1"],
+    );
+  });
+
+  it("decides the idle flip from the failures the 最近失败 section shows", () => {
+    // The only failure newer than the completion belongs to an active batch:
+    // its failed child is not in 最近失败, so the visible failure head is
+    // older than the completion and the preview stays above the failed section.
+    const jobs = [
+      job("g-run", "running", {
+        batch_id: "b",
+        updated_at: "2026-12-21 12:00:00",
+      }),
+      job("g-fail", "failed", {
+        batch_id: "b",
+        updated_at: "2026-12-21 12:30:00",
+      }),
+      job("f", "failed", { updated_at: "2026-12-21 09:00:00" }),
+      job("d", "done", { updated_at: "2026-12-21 10:00:00" }),
+    ];
+    const part = partitionQueueTasks(groupQueueTasks(jobs));
+    assert.equal(part.active.length, 1);
+    assert.deepEqual(
+      part.failed.map((t) => t.id),
+      ["f"],
+    );
+    assert.equal(part.recentDoneFirst, true);
+  });
+
+  it("flips from the sorted failure head when an older-created row failed latest", () => {
+    // The backend list is created_at DESC, so the early-created row that
+    // failed at 11:00 sorts to the visible head above the completion at 10:30.
+    const jobs = [
+      job("f-created-late", "failed", {
+        updated_at: "2026-12-21 09:00:00",
+      }),
+      job("f-created-early", "failed", {
+        updated_at: "2026-12-21 11:00:00",
+      }),
+      job("f-old-1", "failed", { updated_at: "2026-12-20 08:00:00" }),
+      job("f-old-2", "failed", { updated_at: "2026-12-20 09:00:00" }),
+      job("d", "done", { updated_at: "2026-12-21 10:30:00" }),
+    ];
+    const part = partitionQueueTasks(groupQueueTasks(jobs));
+    assert.deepEqual(
+      part.failed.map((t) => t.id),
+      ["f-created-early", "f-created-late", "f-old-2"],
+    );
+    assert.equal(
+      part.recentDoneFirst,
+      false,
+      "the visible newest failure is newer than the completion",
+    );
   });
 
   it("orders sub-second stamps by milliseconds and treats second-precision stamps as their second's start", () => {

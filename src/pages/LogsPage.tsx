@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDownToLine, ChevronDown, FolderOpen, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../lib/tauri";
@@ -7,19 +7,45 @@ import { formatBytes } from "../lib/format";
 import { logTimeLabel, parseLogLine } from "../lib/activityLog";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { IconButton } from "../components/IconButton";
+import { usePageContentReady } from "../components/PageTransition";
 import type { LogFileInfo } from "../types";
+
+interface LoadedLogTail {
+  /** File the lines were read from; a response for another file never renders. */
+  file: string;
+  lines: string[];
+}
+
+const NO_LINES: string[] = [];
 
 export function LogsPage() {
   const [dir, setDir] = useState("");
   const [files, setFiles] = useState<LogFileInfo[]>([]);
   const [selected, setSelected] = useState("");
-  const [lines, setLines] = useState<string[]>([]);
+  const [tail, setTail] = useState<LoadedLogTail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const logViewRef = useRef<HTMLDivElement>(null);
+  const clearButtonRef = useRef<HTMLButtonElement>(null);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+
+  // A switch drops the previous file's lines in the same render; the tail
+  // request for `selected` fills them once it lands.
+  const lines =
+    tail !== null && tail.file === selected ? tail.lines : NO_LINES;
+  const loadingTail =
+    selected !== "" && (tail === null || tail.file !== selected);
+
+  // The page mounts with an empty toolbar; signal the scroll-restore owner
+  // only once the file list and the selected tail have actually committed.
+  const markPageContentReady = usePageContentReady();
+  useLayoutEffect(() => {
+    if (!loadingTail && (selected !== "" || dir !== "")) {
+      markPageContentReady();
+    }
+  }, [dir, loadingTail, markPageContentReady, selected]);
 
   const refresh = useCallback(async () => {
     try {
@@ -80,17 +106,20 @@ export function LogsPage() {
 
   useEffect(() => {
     if (!selected) {
-      setLines([]);
+      setTail(null);
       return;
     }
     let cancelled = false;
     api
       .readLogTail(selected)
       .then((next) => {
-        if (!cancelled) setLines(next);
+        if (!cancelled) setTail({ file: selected, lines: next });
       })
       .catch((err) => {
-        if (!cancelled) setError(toErrorMessage(err));
+        if (!cancelled) {
+          setError(toErrorMessage(err));
+          setTail({ file: selected, lines: NO_LINES });
+        }
       });
     return () => {
       cancelled = true;
@@ -137,6 +166,7 @@ export function LogsPage() {
             type="button"
             className="btn btn-ghost danger"
             data-action="clear-logs"
+            ref={clearButtonRef}
             disabled={files.length === 0}
             onClick={() => setConfirmOpen(true)}
           >
@@ -168,8 +198,13 @@ export function LogsPage() {
           <ChevronDown size={14} strokeWidth={2} aria-hidden="true" />
         </label>
         <div className="logs-toolbar-meta">
-          {selected && (
-            <span className="logs-line-count">{lines.length} 行</span>
+          {selected && !loadingTail && (
+            <span
+              className="logs-line-count"
+              title="仅显示日志末尾，较早的行可能已被截断"
+            >
+              最近 {lines.length} 行
+            </span>
           )}
           <IconButton
             icon={RefreshCw}
@@ -181,7 +216,9 @@ export function LogsPage() {
       </div>
       <section className="logs-viewer">
         <div className="log-view" ref={logViewRef} onScroll={updateJumpVisibility}>
-          {lines.length === 0 ? (
+          {loadingTail ? (
+            <p className="logs-viewer-empty">加载中…</p>
+          ) : lines.length === 0 ? (
             <p className="logs-viewer-empty">
               {selected ? "该文件暂无内容" : "暂无日志"}
             </p>
@@ -226,6 +263,7 @@ export function LogsPage() {
       </section>
       <ConfirmDialog
         open={confirmOpen}
+        opener={clearButtonRef.current}
         title="清空全部日志？"
         message="将清空所有本地日志文件（包括今天），此操作不可撤销。"
         confirmLabel="清空"

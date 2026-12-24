@@ -166,6 +166,19 @@ fn claim_resolve_id(active: &AtomicU64, seq: &AtomicU64, request_id: u64) -> boo
     }
 }
 
+/// Arm the stale-resolve sweep for a just-claimed request id. The metadata
+/// sequence is snapshotted before the claim re-check and before any newer
+/// claim can allocate a child: a request preempted between its CAS and here
+/// gets `None` and must neither sweep nor run.
+fn claim_sweep_bound(
+    active: &AtomicU64,
+    request_id: u64,
+    snapshot: impl FnOnce() -> u64,
+) -> Option<u64> {
+    let before = snapshot();
+    is_resolve_current(active.load(Ordering::SeqCst), request_id).then_some(before)
+}
+
 /// Event contract for `resolve_url`: once formats are known, the request must
 /// not return without a terminal `complete` or `formats_failed` emission for
 /// its request_id. The cache-write failure path used to `?` out raw — Err with
@@ -619,19 +632,11 @@ pub async fn resolve_url(
         .unwrap_or(0);
 
     // Cookies are a Bilibili-only capability in v1: YouTube never reads,
-    // materializes, or sends the Bilibili cookie jar.
+    // materializes, or sends the Bilibili cookie jar. Both the jar and the
+    // request header come from one locked session read so a concurrent
+    // logout/login cannot pair them across revisions.
     let (cookies, cookie_header) = if kind == platform::Platform::Bilibili {
-        // Load cookies once: the same snapshot feeds the yt-dlp fallback file and the
-        // playurl/nav Cookie header (avoids two cookie-file reads per resolve).
-        let stored_cookies = state.auth.usable_cookies()?;
-        let cookies = state
-            .auth
-            .materialize_cookies_file_from(stored_cookies.as_deref())?;
-        let cookie_header = stored_cookies
-            .as_deref()
-            .map(cookies::cookie_header_for_bilibili)
-            .filter(|s| !s.is_empty());
-        (cookies, cookie_header)
+        state.auth.materialize_cookies_with_header()?
     } else {
         (None, None)
     };
@@ -746,12 +751,27 @@ async fn run_resolve(task: ResolveTask<'_>) -> AppResult<VideoMeta> {
     };
 
     // A new resolve supersedes the in-flight one: claim already marked it
-    // stale, so kill its full yt-dlp parse before any cache lookup — a cache
-    // hit returns early and must not leave an orphaned parse running to
-    // completion for a result that can no longer be committed. (The fast
-    // view/playurl path is HTTP-only and cheap; the is_current guards already
-    // discard its stale results.)
-    crate::ytdlp::kill_stale_resolves(downloads.child_registry(), Some(kind.as_str())).await;
+    // stale, so kill its full yt-dlp parse (and platform list fallbacks)
+    // before any cache lookup — a cache hit returns early and must not leave
+    // an orphaned parse running to completion for a result that can no
+    // longer be committed. Only registrations older than the claim snapshot
+    // are swept, and a claim preempted since its CAS does not sweep at all:
+    // a newer request's children must survive an older claim resuming late.
+    // (The fast view/playurl path is HTTP-only and cheap; the is_current
+    // guards already discard its stale results.)
+    let Some(sweep_before) = claim_sweep_bound(active, request_id, crate::ytdlp::meta_seq_snapshot)
+    else {
+        return Err(AppError::with_kind(
+            crate::error::ErrorKind::Cancelled,
+            "解析已取消（有更新的请求）",
+        ));
+    };
+    crate::ytdlp::kill_stale_resolves(
+        downloads.child_registry(),
+        Some(kind.as_str()),
+        Some(sweep_before),
+    )
+    .await;
 
     let scope = platform.cache_scope(cookies_path.is_some());
 
@@ -826,6 +846,7 @@ async fn run_resolve(task: ResolveTask<'_>) -> AppResult<VideoMeta> {
                 &url,
                 cookies_path,
                 kind,
+                &is_current,
             )
             .await
             {
@@ -924,10 +945,9 @@ pub async fn space_list_videos(
                 return Err(crate::space::degraded_reject_error(&keyword));
             }
             // Only the yt-dlp fallback reads the cookies file; the primary
-            // path talks to the API with the header alone.
-            let cookies_path = state
-                .auth
-                .materialize_cookies_file_from(stored_cookies.as_deref())?;
+            // path talks to the API with the header alone. Materialize from
+            // the authoritative store, not the pre-request header snapshot.
+            let cookies_path = state.auth.materialize_cookies_file()?;
             let page = pn as u64;
             let size = crate::space::SPACE_PAGE_SIZE as u64;
             let start = (page - 1) * size + 1;
@@ -1482,19 +1502,40 @@ fn validate_bilibili_batch_args(
     Ok(())
 }
 
-/// Per-item uploader wins when present; otherwise fall back to the batch
-/// uploader so legacy space batches keep their single-uploader prediction.
-fn effective_batch_uploader(args: &BilibiliBatchArgs, item: &models::BatchEnqueueItem) -> String {
-    item.uploader
-        .as_deref()
+/// Refusal copy shared by both batch enqueues when `%(uploader)` cannot be
+/// predicted: an empty uploader would make skip-existing dedup disagree with
+/// the real uploader directory yt-dlp writes.
+const MISSING_UPLOADER_TEMPLATE_ERROR: &str =
+    "缺少 UP 主信息，无法按当前命名模板预测文件名，请单独解析后下载";
+
+/// Item uploader wins when present after trimming; otherwise fall back to
+/// the batch uploader so legacy space batches keep their single-uploader
+/// prediction. Shared by both platforms so the skip-existing prediction
+/// expands `%(uploader)s` exactly like the single-video path.
+fn effective_uploader<'a>(item_uploader: Option<&'a str>, batch_uploader: &'a str) -> &'a str {
+    item_uploader
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            let name = args.uploader.trim();
-            (!name.is_empty()).then(|| name.to_string())
-        })
-        .unwrap_or_default()
+        .unwrap_or_else(|| batch_uploader.trim())
+}
+
+fn effective_batch_uploader(args: &BilibiliBatchArgs, item: &models::BatchEnqueueItem) -> String {
+    effective_uploader(item.uploader.as_deref(), &args.uploader).to_string()
+}
+
+fn effective_youtube_batch_uploader(
+    args: &YoutubeBatchArgs,
+    item: &models::YoutubeBatchItem,
+) -> String {
+    effective_uploader(item.uploader.as_deref(), &args.uploader).to_string()
+}
+
+/// Whether an item's resolved uploader cannot predict a `%(uploader)`
+/// template under skip-existing dedup, so the batch must refuse it up front.
+fn missing_uploader_for_template(uploader: &str, settings: &AppSettings) -> bool {
+    uploader.is_empty()
+        && settings.skip_existing
+        && settings.filename_template.contains("%(uploader")
 }
 
 /// Build the DownloadJob for one batch item from the shared batch args. Pure
@@ -1588,13 +1629,10 @@ async fn bilibili_enqueue_batch_impl(
             });
             continue;
         }
-        if effective_batch_uploader(&args, item).is_empty()
-            && settings.skip_existing
-            && settings.filename_template.contains("%(uploader")
-        {
+        if missing_uploader_for_template(&effective_batch_uploader(&args, item), &settings) {
             result.failed.push(models::BatchEnqueueFailed {
                 bvid: item.bvid.clone(),
-                error: "缺少 UP 主信息，无法按当前命名模板预测文件名，请单独解析后下载".into(),
+                error: MISSING_UPLOADER_TEMPLATE_ERROR.into(),
             });
             continue;
         }
@@ -1689,12 +1727,7 @@ pub(crate) fn youtube_batch_item_to_job(
     } else {
         item.title.clone()
     };
-    let uploader = item
-        .uploader
-        .as_deref()
-        .filter(|name| !name.is_empty())
-        .unwrap_or(&args.uploader)
-        .to_string();
+    let uploader = effective_youtube_batch_uploader(args, item);
     DownloadJob {
         id: String::new(),
         url: format!("https://www.youtube.com/watch?v={}", item.video_id),
@@ -1759,6 +1792,14 @@ async fn youtube_enqueue_batch_impl(
             result.failed.push(models::YoutubeBatchEnqueueFailed {
                 video_id: item.video_id.clone(),
                 error: "无效的视频 ID".into(),
+            });
+            continue;
+        }
+        if missing_uploader_for_template(&effective_youtube_batch_uploader(&args, item), &settings)
+        {
+            result.failed.push(models::YoutubeBatchEnqueueFailed {
+                video_id: item.video_id.clone(),
+                error: MISSING_UPLOADER_TEMPLATE_ERROR.into(),
             });
             continue;
         }
@@ -3148,6 +3189,18 @@ pub fn install_update(
     state.updater.request_install(force)
 }
 
+/// Cancel an in-flight update download or drop a ready package without
+/// touching the auto-update switch (manual cancel/discard while it is off).
+#[tauri::command]
+pub fn discard_update(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> AppResult<crate::updater::UpdateStatus> {
+    ensure_main_window_label(window.label())?;
+    state.updater.discard_pending();
+    Ok(state.updater.snapshot())
+}
+
 #[cfg(test)]
 mod engine_version_tests {
     use super::*;
@@ -3736,8 +3789,8 @@ mod tests {
         let src = include_str!("commands.rs");
         assert_eq!(
             src.matches(&needle).count(),
-            18,
-            "exactly eighteen commands must guard on the caller's window label"
+            19,
+            "exactly nineteen commands must guard on the caller's window label"
         );
     }
 
@@ -3907,6 +3960,61 @@ mod tests {
         assert!(!claim_resolve_id(&active, &seq, 5));
         assert_eq!(active.load(Ordering::SeqCst), 7);
         assert!(claim_resolve_id(&active, &seq, 7));
+    }
+
+    /// RT-3: the sweep guard snapshots the metadata sequence before
+    /// re-checking the claim, so a request preempted while or after the
+    /// snapshot is taken gets None and neither sweeps nor proceeds.
+    #[test]
+    fn claim_sweep_bound_refuses_a_preempted_claim() {
+        let active = AtomicU64::new(5);
+        let before = crate::ytdlp::meta_seq_snapshot();
+        let bound = claim_sweep_bound(&active, 5, crate::ytdlp::meta_seq_snapshot)
+            .expect("the current claim may sweep");
+        assert!(bound >= before);
+
+        active.store(8, Ordering::SeqCst);
+        assert!(
+            claim_sweep_bound(&active, 5, crate::ytdlp::meta_seq_snapshot).is_none(),
+            "a claim preempted before the sweep must not sweep"
+        );
+        assert!(
+            claim_sweep_bound(&active, 8, crate::ytdlp::meta_seq_snapshot).is_some(),
+            "the preempting claim owns the sweep"
+        );
+
+        // A newer claim landing while the snapshot is taken must still
+        // prevent the older claim from sweeping (snapshot before recheck).
+        let racing = AtomicU64::new(5);
+        let preempted = claim_sweep_bound(&racing, 5, || {
+            racing.store(8, Ordering::SeqCst);
+            42
+        });
+        assert!(
+            preempted.is_none(),
+            "a claim preempted during the snapshot must not sweep"
+        );
+    }
+
+    #[test]
+    fn the_claim_sweep_rechecks_current_and_is_sequence_bounded() {
+        let src = include_str!("commands.rs").replace("\r\n", "\n");
+        let (before_sweep, after_sweep) = src
+            .split_once("crate::ytdlp::kill_stale_resolves(")
+            .expect("the stale-resolve sweep call is present");
+        assert!(
+            before_sweep
+                .contains("claim_sweep_bound(active, request_id, crate::ytdlp::meta_seq_snapshot)"),
+            "the sweep must be armed by the post-claim is_current recheck"
+        );
+        let call_args = after_sweep
+            .split(".await;")
+            .next()
+            .expect("the sweep call is awaited");
+        assert!(
+            call_args.contains("Some(sweep_before)"),
+            "the production sweep must carry the claim-time sequence bound: {call_args}"
+        );
     }
 
     /// Event contract: a cache-write failure must end the request in a
@@ -4680,6 +4788,122 @@ mod space_batch_tests {
         assert_eq!(second.uploader, "Other Channel");
         assert_eq!(second.thumbnail_url, None, "off-host cover is dropped");
         assert_eq!(second.batch_id.as_deref(), Some(batch.as_str()));
+    }
+
+    /// SW-8: per-item uploader wins after trimming; blank/missing items fall
+    /// back to the trimmed batch uploader, and both blank stays empty.
+    #[test]
+    fn youtube_batch_item_uploader_trims_and_falls_back() {
+        let args: YoutubeBatchArgs = serde_json::from_value(serde_json::json!({
+            "format_id": "vh1080",
+            "uploader": "  List Owner  ",
+            "items": [
+                { "video_id": "AAAAAAAAAAA", "title": "a", "uploader": "  Item Channel  " },
+                { "video_id": "BBBBBBBBBBB", "title": "b", "uploader": "   " },
+                { "video_id": "CCCCCCCCCCC", "title": "c" }
+            ]
+        }))
+        .unwrap();
+        let selector = crate::ytdlp::youtube_batch_format_selector("vh1080").unwrap();
+        let job = |i: usize| {
+            youtube_batch_item_to_job(
+                &args,
+                &args.items[i],
+                &None,
+                "%(uploader)s/%(title)s [%(id)s].%(ext)s",
+                &selector,
+            )
+        };
+        assert_eq!(job(0).uploader, "Item Channel");
+        assert_eq!(job(1).uploader, "List Owner");
+        assert_eq!(job(2).uploader, "List Owner");
+
+        let blank: YoutubeBatchArgs = serde_json::from_value(serde_json::json!({
+            "format_id": "vh1080",
+            "uploader": "   ",
+            "items": [{ "video_id": "AAAAAAAAAAA", "title": "a", "uploader": "  " }]
+        }))
+        .unwrap();
+        assert_eq!(
+            youtube_batch_item_to_job(
+                &blank,
+                &blank.items[0],
+                &None,
+                "%(uploader)s/%(title)s [%(id)s].%(ext)s",
+                &selector,
+            )
+            .uploader,
+            ""
+        );
+    }
+
+    #[tokio::test]
+    async fn youtube_enqueue_batch_rejects_missing_uploader_with_uploader_template() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        state.settings.lock().unwrap().filename_template =
+            "%(uploader)s/%(title)s [%(id)s].%(ext)s".into();
+        let args: YoutubeBatchArgs = serde_json::from_value(serde_json::json!({
+            "format_id": "vh1080",
+            "uploader": "   ",
+            "items": [
+                { "video_id": "dQw4w9WgXcQ", "title": "missing" },
+                { "video_id": "ABCDEFGHIJK", "title": "blank item", "uploader": "   " }
+            ]
+        }))
+        .unwrap();
+        let result = youtube_enqueue_batch_impl(&state, args).await.unwrap();
+        assert_eq!(result.enqueued, 0);
+        assert_eq!(result.failed.len(), 2);
+        assert!(
+            result
+                .failed
+                .iter()
+                .all(|failed| failed.error.contains("UP 主信息"))
+        );
+        assert!(state.downloads.list().unwrap().is_empty());
+
+        // Without skip-existing the prediction is not consulted, so the item
+        // is allowed through with its empty expansion.
+        state.settings.lock().unwrap().skip_existing = false;
+        let allowed: YoutubeBatchArgs = serde_json::from_value(serde_json::json!({
+            "format_id": "vh1080",
+            "uploader": "",
+            "items": [{ "video_id": "dQw4w9WgXcQ", "title": "allowed" }]
+        }))
+        .unwrap();
+        let result = youtube_enqueue_batch_impl(&state, allowed).await.unwrap();
+        assert_eq!(result.enqueued, 1);
+        assert!(result.failed.is_empty());
+        assert_eq!(state.downloads.list().unwrap()[0].uploader, "");
+    }
+
+    #[tokio::test]
+    async fn youtube_enqueue_batch_trims_uploader_for_uploader_template() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        state.settings.lock().unwrap().filename_template =
+            "%(uploader)s/%(title)s [%(id)s].%(ext)s".into();
+        let args: YoutubeBatchArgs = serde_json::from_value(serde_json::json!({
+            "format_id": "vh1080",
+            "uploader": "  List Owner  ",
+            "items": [
+                { "video_id": "dQw4w9WgXcQ", "title": "item", "uploader": "  Item Channel  " },
+                { "video_id": "ABCDEFGHIJK", "title": "fallback" }
+            ]
+        }))
+        .unwrap();
+        let result = youtube_enqueue_batch_impl(&state, args).await.unwrap();
+        assert_eq!(result.enqueued, 2);
+        assert!(result.failed.is_empty());
+        let rows = state.downloads.list().unwrap();
+        let uploader_for = |video_id: &str| {
+            rows.iter()
+                .find(|row| row.video_id == video_id)
+                .unwrap()
+                .uploader
+                .as_str()
+        };
+        assert_eq!(uploader_for("dQw4w9WgXcQ"), "Item Channel");
+        assert_eq!(uploader_for("ABCDEFGHIJK"), "List Owner");
     }
 
     fn yt_batch_test_job(
@@ -6214,6 +6438,57 @@ mod resolve_orchestrator_tests {
             "the newer active id must stay in place"
         );
         assert!(h.events.meta_events().is_empty());
+    }
+
+    /// RT-3: run_resolve's sweep is bounded by the claim-time metadata
+    /// sequence, so a child registered after the snapshot (a newer request's)
+    /// survives while an older registration is reaped.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn resolve_sweep_spares_a_newer_requests_child() {
+        let h = harness();
+        let children = h.downloads.child_registry();
+
+        // Bump META_SEQ so sequence 0 is provably older than any snapshot.
+        let mut bump = tokio::process::Command::new("printf");
+        bump.arg("x");
+        crate::ytdlp::run_registered_output(
+            children,
+            "test",
+            bump,
+            Duration::from_secs(5),
+            crate::ytdlp::WAIT_EXIT_GRACE,
+        )
+        .await
+        .unwrap();
+        let older_key = "meta:resolve:bilibili:0".to_string();
+        let newer_key = format!("meta:resolve:bilibili:{}", u64::MAX);
+        let spawn = || {
+            tokio::process::Command::new("sleep")
+                .arg("30")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap()
+        };
+        crate::ytdlp::register_child(children, &older_key, 0, spawn()).unwrap();
+        crate::ytdlp::register_child(children, &newer_key, 0, spawn()).unwrap();
+
+        let platform = FakePlatform::new(true);
+        h.seq.store(1, Ordering::SeqCst);
+        h.active.store(1, Ordering::SeqCst);
+        let meta = run(&platform, &h, true, Some(1)).await.unwrap();
+        assert_eq!(meta.id, "FAKE1");
+
+        let remaining: Vec<String> = children.lock().unwrap().keys().cloned().collect();
+        assert!(
+            !remaining.contains(&older_key),
+            "the older registration must be swept: {remaining:?}"
+        );
+        assert!(
+            remaining.contains(&newer_key),
+            "a newer request's child must survive the older claim's sweep: {remaining:?}"
+        );
+        assert!(crate::ytdlp::kill_registered_child(children, &newer_key, 0).await);
     }
 
     #[test]

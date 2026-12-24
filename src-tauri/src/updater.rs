@@ -865,9 +865,17 @@ impl UpdaterService {
         }
     }
 
-    /// Discard a download in flight or a ready package when the user turns
-    /// auto-update off (explicitly not wanting the update).
+    /// Discard a download in flight or a ready package. This is the switch's
+    /// on -> off transition path and the manual cancel/discard path when
+    /// auto-update is off (explicitly not wanting the update).
     pub fn apply_auto_disabled(&self) {
+        self.discard_pending();
+    }
+
+    /// Discard an in-flight download or a ready package directly (manual
+    /// cancel/discard when auto-update is off). Emits a status update when
+    /// the phase changed.
+    pub fn discard_pending(&self) {
         let changed = {
             let mut state = self.lock_state();
             match state.phase {

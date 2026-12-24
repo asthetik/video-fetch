@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { findNamingPreset, NAMING_PRESETS } from "../../lib/namingPresets";
 import { NamingPreview } from "../NamingPreview";
 import { SettingsGate } from "./SettingsGate";
+import { validateFilenameTemplate } from "../../lib/namingTemplate";
 import type { SettingsDraftController } from "./useSettingsDraft";
 
 interface NamingSectionProps {
@@ -12,6 +13,10 @@ interface NamingSectionProps {
 export function NamingSection({ active, draft }: NamingSectionProps) {
   const { state, patch, reload } = draft;
   const [customOpen, setCustomOpen] = useState(false);
+  // Invalid intermediate text stays local: the shared draft keeps the last
+  // valid template so nothing invalid is queued for save_settings.
+  const [editingTemplate, setEditingTemplate] = useState<string | null>(null);
+  const templateErrorId = useId();
 
   return (
     <section
@@ -25,7 +30,9 @@ export function NamingSection({ active, draft }: NamingSectionProps) {
       </h2>
       <SettingsGate state={state} onRetry={() => void reload()}>
         {(settings) => {
-          const activePreset = findNamingPreset(settings.filename_template);
+          const template = editingTemplate ?? settings.filename_template;
+          const validationError = validateFilenameTemplate(template);
+          const activePreset = findNamingPreset(template);
           return (
             <div className="mcard">
               <div className="set-row col">
@@ -48,7 +55,10 @@ export function NamingSection({ active, draft }: NamingSectionProps) {
                         type="button"
                         className={`preset-chip${selected ? " active" : ""}`}
                         aria-pressed={selected}
-                        onClick={() => patch({ filename_template: preset.template })}
+                        onClick={() => {
+                          setEditingTemplate(null);
+                          patch({ filename_template: preset.template });
+                        }}
                       >
                         {preset.label}
                       </button>
@@ -69,21 +79,42 @@ export function NamingSection({ active, draft }: NamingSectionProps) {
                   <textarea
                     className="settings-textarea"
                     rows={2}
-                    value={settings.filename_template}
+                    value={template}
                     aria-label="自定义命名模板"
-                    onChange={(e) =>
-                      patch(
-                        { filename_template: e.target.value },
-                        { debounce: true },
-                      )
+                    aria-invalid={validationError ? true : undefined}
+                    aria-describedby={
+                      validationError ? templateErrorId : undefined
                     }
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setEditingTemplate(next);
+                      if (validateFilenameTemplate(next) === null) {
+                        patch(
+                          { filename_template: next },
+                          { debounce: true },
+                        );
+                      }
+                    }}
                     spellCheck={false}
                   />
+                  {validationError ? (
+                    <p
+                      className="url-hint error"
+                      id={templateErrorId}
+                      role="alert"
+                    >
+                      {validationError}
+                    </p>
+                  ) : null}
                 </details>
               </div>
 
               <div className="set-row col">
-                <NamingPreview template={settings.filename_template} />
+                <NamingPreview
+                  template={
+                    validationError ? settings.filename_template : template
+                  }
+                />
               </div>
             </div>
           );

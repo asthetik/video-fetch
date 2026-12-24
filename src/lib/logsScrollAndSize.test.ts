@@ -99,17 +99,62 @@ test("log rows carry their level class for message coloring", () => {
   assert.match(
     page,
     /className="log-time" title=\{parts\.timestamp\}[\s\S]{0,80}?\{logTimeLabel\(parts\.timestamp\)\}/,
-    "rows show HH:MM:SS with the full timestamp kept in a tooltip",
+    "rows show the compact timestamp with the full timestamp kept in a tooltip",
   );
   assert.match(
     page,
-    /className="logs-line-count">\{lines\.length\} 行/,
-    "the toolbar keeps the line count",
+    /className="logs-line-count"[\s\S]{0,120}?最近 \{lines\.length\} 行/,
+    "the toolbar names the loaded tail count, not a file total that truncation would falsify",
+  );
+  assert.doesNotMatch(
+    page,
+    /logs-line-count">\s*\{lines\.length\} 行/,
+    "a bare N 行 label would claim the capped tail is the whole file",
   );
   assert.match(
     page,
     /className="log-msg" title=\{parts\.message\}/,
     "log messages keep the full text in a tooltip",
+  );
+});
+
+test("switching log files drops the previous file's lines and count until the new tail lands", () => {
+  assert.match(
+    page,
+    /const lines =\s*tail !== null && tail\.file === selected \? tail\.lines : NO_LINES;/,
+    "lines must be derived against the selected file so a switch renders the new file immediately, not the previous tail",
+  );
+  assert.match(
+    page,
+    /const loadingTail =\s*selected !== "" && \(tail === null \|\| tail\.file !== selected\);/,
+  );
+  assert.match(
+    page,
+    /if \(!cancelled\) setTail\(\{ file: selected, lines: next \}\);/,
+    "a tail response is stored with the file it was read for so late responses cannot label another file",
+  );
+  assert.match(
+    page,
+    /\{loadingTail \? \(\s*<p className="logs-viewer-empty">加载中…<\/p>/,
+    "the viewer shows a loading line instead of empty-state copy while the new tail is in flight",
+  );
+  assert.match(
+    page,
+    /\{selected && !loadingTail && \(/,
+    "the line-count stat hides until the selected file's tail has loaded",
+  );
+});
+
+test("closing the clear-logs confirmation returns focus to its trigger", () => {
+  assert.match(page, /const clearButtonRef = useRef<HTMLButtonElement>\(null\);/);
+  assert.match(
+    page,
+    /data-action="clear-logs"[\s\S]{0,80}?ref=\{clearButtonRef\}/,
+  );
+  assert.match(
+    page,
+    /<ConfirmDialog\s+open=\{confirmOpen\}\s+opener=\{clearButtonRef\.current\}/,
+    "the clear dialog takes an explicit opener so dismissing it cannot strand focus on body",
   );
 });
 

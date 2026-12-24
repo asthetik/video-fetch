@@ -86,6 +86,7 @@ export function BilibiliCollectionsView({
   const [loading, setLoading] = useState(view === "watchlater");
   const [moreLoading, setMoreLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [moreError, setMoreError] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [enqueueError, setEnqueueError] = useState<string | null>(null);
   const [summary, setSummary] = useState<string | null>(null);
@@ -106,12 +107,20 @@ export function BilibiliCollectionsView({
   const lastFolderRef = useRef<number | null>(null);
   const summaryRef = useRef<HTMLParagraphElement>(null);
   const enqueueErrorRef = useRef<HTMLParagraphElement>(null);
-  const selectionNoticeRef = useRef<HTMLParagraphElement>(null);
   const rootRef = useRef<HTMLElement>(null);
   const headRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const pendingTitleFocusRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  // Live panel identity for async enqueue replies: a reply applies its
+  // summary/failure detail only while the submitted target, filter and order
+  // are still the displayed panel.
+  const activeTargetRef = useRef(activeTarget);
+  activeTargetRef.current = activeTarget;
+  const keywordRef = useRef(keyword);
+  keywordRef.current = keyword;
+  const orderRef = useRef(order);
+  orderRef.current = order;
   const activeRef = useRef(active);
   const dialogOpenRef = useRef(dialogOpen);
   const onHideRef = useRef(onHide);
@@ -241,11 +250,12 @@ export function BilibiliCollectionsView({
     } catch (err) {
       if (foldersRequestRef.current !== requestId) return;
       const message = toErrorMessage(err);
+      // Keep a retryable error when a stale -101 is reconciled against a newer
+      // logged-in session and the workbench stays open.
+      setFoldersError(message);
       if (isAuthExpiredError(err)) {
         onAuthInvalid();
-        return;
       }
-      setFoldersError(message);
     } finally {
       if (foldersRequestRef.current === requestId) {
         setFoldersLoading(false);
@@ -294,12 +304,11 @@ export function BilibiliCollectionsView({
     } catch (err) {
       if (requestIdRef.current !== requestId) return;
       const message = toErrorMessage(err);
-      if (isAuthExpiredError(err)) {
-        onAuthInvalid();
-        return;
-      }
       failed = true;
       setError(message);
+      if (isAuthExpiredError(err)) {
+        onAuthInvalid();
+      }
     } finally {
       if (requestIdRef.current === requestId) {
         inFlightRef.current = false;
@@ -328,6 +337,7 @@ export function BilibiliCollectionsView({
       const requestId = requestIdRef.current + 1;
       requestIdRef.current = requestId;
       setError(null);
+      setMoreError(null);
       if (append) {
         setMoreLoading(true);
       } else {
@@ -378,13 +388,16 @@ export function BilibiliCollectionsView({
       } catch (err) {
         if (requestIdRef.current !== requestId) return;
         const message = toErrorMessage(err);
-        if (isAuthExpiredError(err)) {
-          onAuthInvalid();
-          return;
-        }
         failedReqRef.current = { pn, append };
         failed = true;
-        setError(message);
+        if (append) {
+          setMoreError(message);
+        } else {
+          setError(message);
+        }
+        if (isAuthExpiredError(err)) {
+          onAuthInvalid();
+        }
       } finally {
         if (requestIdRef.current === requestId) {
           inFlightRef.current = false;
@@ -436,6 +449,7 @@ export function BilibiliCollectionsView({
     setLimitReached(false);
     setSkippedTotal(0);
     setError(null);
+    setMoreError(null);
     setSummary(null);
     setEnqueueError(null);
     setFailedItems([]);
@@ -487,10 +501,8 @@ export function BilibiliCollectionsView({
   }, [summary]);
 
   useEffect(() => {
-    for (const node of [enqueueErrorRef.current, selectionNoticeRef.current]) {
-      node?.scrollIntoView({ block: "nearest" });
-    }
-  }, [enqueueError, selectionNotice]);
+    enqueueErrorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [enqueueError]);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -652,7 +664,7 @@ export function BilibiliCollectionsView({
   function selectOrder(value: FavoriteOrder) {
     if (order === value) return;
     setOrder(value);
-    scrollToWorkbench({ armPending: true });
+    scrollToWorkbench({ armPending: true, focusTitle: false });
   }
 
   function submitSearch(value: string) {
@@ -743,6 +755,16 @@ export function BilibiliCollectionsView({
     );
   }
 
+  function clearSubmittedSelection(bvids: readonly string[]) {
+    const current = selectedRef.current;
+    if (!bvids.some((bvid) => current.has(bvid))) return;
+    // Only the enqueued rows leave the selection: picks toggled while the IPC
+    // call was in flight (or in a panel switched to meanwhile) stay selected.
+    const next = new Map(current);
+    for (const bvid of bvids) next.delete(bvid);
+    updateSelected(next, false);
+  }
+
   async function handleBatchSubmit(
     formatId: string,
     audioFormat: string | null,
@@ -751,9 +773,18 @@ export function BilibiliCollectionsView({
     setSummary(null);
     setEnqueueError(null);
     setFailedItems([]);
+    const submittedItems = [...selectedRef.current.values()];
+    const submittedBvids = submittedItems.map((item) => item.bvid);
+    const submittedTarget = activeTarget;
+    const submittedKeyword = keyword;
+    const submittedOrder = order;
+    const stillShowingPanel = () =>
+      activeTargetRef.current === submittedTarget &&
+      keywordRef.current === submittedKeyword &&
+      orderRef.current === submittedOrder;
     try {
       const result = await api.bilibiliEnqueueBatch({
-        items: [...selectedRef.current.values()].map((item) => ({
+        items: submittedItems.map((item) => ({
           bvid: item.bvid,
           title: item.title,
           cover: item.cover,
@@ -765,21 +796,24 @@ export function BilibiliCollectionsView({
         uploader: "",
         source: isWatch ? "watchlater" : "favorites",
       });
-      const failedNote =
-        result.failed.length > 0 ? `，失败 ${result.failed.length} 个` : "";
-      setSummary(
-        `已入队 ${result.enqueued} 个，跳过已存在 ${result.skipped_existing} 个，队列重复 ${result.skipped_active} 个${failedNote}`,
-      );
-      setFailedItems(result.failed);
-      clearSelection();
+      if (stillShowingPanel()) {
+        const failedNote =
+          result.failed.length > 0 ? `，失败 ${result.failed.length} 个` : "";
+        setSummary(
+          `已入队 ${result.enqueued} 个，跳过已存在 ${result.skipped_existing} 个，队列重复 ${result.skipped_active} 个${failedNote}`,
+        );
+        setFailedItems(result.failed);
+      }
+      clearSubmittedSelection(submittedBvids);
       onEnqueued(result.enqueued);
     } catch (err) {
       const message = toErrorMessage(err);
+      if (stillShowingPanel()) {
+        setEnqueueError(message);
+      }
       if (isAuthExpiredError(err)) {
         onAuthInvalid();
-        return;
       }
-      setEnqueueError(message);
     }
   }
 
@@ -1111,7 +1145,7 @@ export function BilibiliCollectionsView({
             </ul>
           )}
 
-          {!loading && !error && activeFolder && hasMore && (
+          {!loading && !error && !moreError && activeFolder && hasMore && (
             <div className="space-more">
               <button
                 type="button"
@@ -1127,11 +1161,22 @@ export function BilibiliCollectionsView({
             </div>
           )}
 
-          {selectionNotice && (
-            <p className="url-hint error" role="alert" ref={selectionNoticeRef}>
-              {selectionNotice}
-            </p>
+          {!loading && moreError && (
+            <div className="space-more">
+              <p className="url-hint error" role="alert">
+                {moreError}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ marginLeft: "0.5rem" }}
+                  onClick={retryLoad}
+                >
+                  重试
+                </button>
+              </p>
+            </div>
           )}
+
           {enqueueError && (
             <p className="url-hint error" role="alert" ref={enqueueErrorRef}>
               {enqueueError}
@@ -1163,6 +1208,11 @@ export function BilibiliCollectionsView({
               <span>
                 已选 <b>{selected.size}</b> 项
               </span>
+              {selectionNotice && (
+                <p className="url-hint error" role="alert">
+                  {selectionNotice}
+                </p>
+              )}
               <div className="space-batch-actions">
                 <button
                   type="button"

@@ -107,6 +107,7 @@ export const api = {
   getUpdateStatus: () => invoke<UpdateStatus>("get_update_status"),
   checkUpdate: () => invoke<UpdateStatus>("check_update"),
   startUpdateDownload: () => invoke<UpdateStatus>("start_update_download"),
+  discardUpdate: () => invoke<UpdateStatus>("discard_update"),
   installUpdate: (force: boolean) =>
     invoke<InstallOutcome>("install_update", { force }),
   saveSettings: (settings: AppSettings) => invoke<void>("save_settings", { settings }),

@@ -31,6 +31,19 @@ test("the modal hook traps Tab while the panel is open", () => {
   );
 });
 
+test("IME composition keys stay with the input instead of closing the modal", () => {
+  assert.match(
+    src,
+    /import \{ isImeComposing \} from "\.\/bilibiliScroll";/,
+    "the modal guard must reuse the shared WebKit keyCode 229 helper",
+  );
+  assert.match(
+    src,
+    /const onKeyDown = \(e: KeyboardEvent\) => \{[\s\S]*?if \(isImeComposing\(e\)\) \{\s*return;\s*\}[\s\S]*?if \(e\.key === "Escape"\) \{/,
+    "an IME-cancelling Escape (or Tab) must be left for the composed input before the modal consumes it",
+  );
+});
+
 test("the trap cycles through focusable controls with wrap-around", () => {
   assert.match(
     src,
