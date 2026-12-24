@@ -1,4 +1,4 @@
-# Stable rustfmt settings for Rust 1.97 / edition 2024.
+# Stable rustfmt settings for Rust 1.101 / edition 2024.
 edition = "2024"
 style_edition = "2024"
 

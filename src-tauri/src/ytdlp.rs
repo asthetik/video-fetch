@@ -2299,8 +2299,7 @@ async fn download_once<F: Fn(ProgressUpdate) + Send>(
     if let Some(fmt) = extract_audio {
         cmd.arg("-x").arg("--audio-format").arg(fmt);
     }
-    cmd
-        .arg("-o")
+    cmd.arg("-o")
         .arg(output_spec)
         .arg("--no-playlist")
         .arg("--newline")

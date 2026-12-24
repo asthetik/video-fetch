@@ -123,14 +123,14 @@ App data folder locations:
 
 ### Tech stack
 
-- Desktop framework: Tauri 2 — Rust backend (edition 2024, minimum 1.92), React 19 + TypeScript + Vite frontend
+- Desktop framework: Tauri 2 — Rust backend (edition 2024, minimum 1.101), React 19 + TypeScript + Vite frontend
 - Download engine: yt-dlp + ffmpeg plus the Deno JavaScript runtime used by yt-dlp for YouTube, shipped as sidecar subprocesses inside the installers (sidecar: an external binary bundled with the app)
 - Local storage: SQLite (download history and queue) plus log files
 
 ### Local environment
 
 - Node.js 24
-- Rust 1.92 or newer
+- Rust 1.101 or newer
 - Python 3.14 (pinned in `.python-version`, used to fetch the sidecars)
 - Linux also needs the Tauri system dependencies (Ubuntu / Debian): libwebkit2gtk-4.1-dev, libappindicator3-dev, librsvg2-dev, patchelf, xdg-utils
 
