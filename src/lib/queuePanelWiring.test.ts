@@ -125,7 +125,7 @@ test("source pages filter the queue and scope bulk actions to their platform", (
   );
   assert.doesNotMatch(
     queue,
-    /来源/,
+    /当前来源|其他来源|对应来源|该来源|全部来源/,
     "platform-scoped copy names the platform instead of the internal 来源 term",
   );
   assert.match(queue, /api\.resumeAllJobs\(platform\)/);
@@ -133,10 +133,33 @@ test("source pages filter the queue and scope bulk actions to their platform", (
   assert.match(queue, /api\.clearFinishedJobs\(platform\)/);
   assert.match(
     queue,
-    /「\{otherActiveLabel\}」页面还有 \{otherActiveCount\} 个未完成任务，切换到该页面查看/,
+    /const scopeLabel = platformScope\s*\?\s*\(sourceLabelForPlatform\(platformScope\) \?\? platformScope\)\s*:\s*null;/,
+    "the scope label resolves from the platform id, not the raw scope",
   );
-  assert.match(queue, /const otherActiveLabel =/);
-  assert.match(queue, /取消「\$\{scopeLabel\}」的全部下载/);
+  assert.match(
+    queue,
+    /const otherActivePlatforms = \[\s*\.\.\.new Set\(otherActiveJobs\.map\(\(job\) => job\.platform\)\),\s*\];/,
+    "the hint collects the platforms of all unfinished jobs outside the scope",
+  );
+  assert.match(
+    queue,
+    /otherActivePlatforms\.length === 1\s*\?\s*\(sourceLabelForPlatform\(otherActivePlatforms\[0\]\) \?\?/,
+    "a single other platform resolves its page label from the platform id",
+  );
+  assert.match(
+    queue,
+    /`「\$\{otherActiveLabel\}」页面还有 \$\{otherActiveCount\} 个未完成任务，切换到该页面查看`/,
+  );
+  assert.match(
+    queue,
+    /`其他页面还有 \$\{otherActiveCount\} 个未完成任务，切换到对应页面查看`/,
+    "several other platforms fall back to a neutral page hint",
+  );
+  assert.match(
+    queue,
+    /scopeLabel \? `取消「\$\{scopeLabel\}」的全部下载` : "取消全部下载"/,
+    "the cancel-all title keeps the global wording when no scope label exists",
+  );
   assert.match(queue, /const cancellableCount = scopedJobs\.filter/);
   assert.match(queue, /const pausableCount = scopedJobs\.filter/);
   assert.match(queue, /const resumableCount = scopedJobs\.filter/);

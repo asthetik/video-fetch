@@ -54,10 +54,10 @@ test("sourceLabelForPlatform maps known platform ids to their source labels", ()
   assert.equal(sourceLabelForPlatform("bilibili"), "哔哩哔哩");
   assert.equal(sourceLabelForPlatform("youtube"), "YouTube");
   assert.equal(sourceLabelForPlatform(""), null);
+  assert.equal(sourceLabelForPlatform(null), null);
   assert.equal(sourceLabelForPlatform(undefined), null);
   assert.equal(sourceLabelForPlatform("history"), null);
 });
-
 
 test("sourceIdForUrl routes exact host allowlists and rejects foreign/unsupported URLs", () => {
   assert.equal(sourceIdForUrl("https://www.bilibili.com/video/BV1xx411c7mD"), "bilibili");

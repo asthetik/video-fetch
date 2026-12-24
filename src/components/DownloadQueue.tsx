@@ -102,10 +102,13 @@ export function DownloadQueue({
       )
     : [];
   const otherActiveCount = otherActiveJobs.length;
+  const otherActivePlatforms = [
+    ...new Set(otherActiveJobs.map((job) => job.platform)),
+  ];
   const otherActiveLabel =
-    otherActiveJobs.length > 0
-      ? (sourceLabelForPlatform(otherActiveJobs[0].platform) ??
-        otherActiveJobs[0].platform)
+    otherActivePlatforms.length === 1
+      ? (sourceLabelForPlatform(otherActivePlatforms[0]) ??
+        otherActivePlatforms[0])
       : null;
   const tasks = groupQueueTasks(scopedJobs);
   // Group dialogs track the live group, not the snapshot captured when the
@@ -576,7 +579,9 @@ export function DownloadQueue({
       </div>
       {otherActiveCount > 0 && (
         <p className="queue-other-active">
-          「{otherActiveLabel}」页面还有 {otherActiveCount} 个未完成任务，切换到该页面查看
+          {otherActiveLabel === null
+            ? `其他页面还有 ${otherActiveCount} 个未完成任务，切换到对应页面查看`
+            : `「${otherActiveLabel}」页面还有 ${otherActiveCount} 个未完成任务，切换到该页面查看`}
         </p>
       )}
       {loading && <p className="queue-empty">加载中…</p>}
