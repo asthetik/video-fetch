@@ -489,6 +489,7 @@ html.is-macos.is-fullscreen .app > .main {
 }
 
 .sidebar-inner.rail .nav-item {
+  position: relative;
   height: 36px;
   min-height: 36px;
   padding: 0;
@@ -503,10 +504,6 @@ html.is-macos.is-fullscreen .app > .main {
 /* Rail: the text pill becomes a 6px dot on the icon button's top-right
    corner (the badge's title attribute carries the full state). The selector
    outranks the rail rule that hides every nav-item span. */
-.sidebar-inner.rail .nav-item {
-  position: relative;
-}
-
 .sidebar-inner.rail .nav-item > .nav-badge {
   display: block;
   position: absolute;
