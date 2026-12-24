@@ -46,6 +46,19 @@ test("failed history rows expose an inline text retry button", () => {
 test("the history clear action uses the 清空记录 label", () => {
   assert.match(
     src,
-    /data-action="clear-finished"[\s\S]{0,160}?清空记录/,
+    /data-action="clear-finished"[\s\S]{0,260}?清空记录/,
   );
+});
+
+test("the clear menu offers failed, completed, and all scopes", () => {
+  for (const scope of ["failed", "done", "all"]) {
+    assert.match(
+      src,
+      new RegExp(`data-action="clear-scope"\\s+data-scope="${scope}"`),
+      `the clear menu must expose the ${scope} scope`,
+    );
+  }
+  assert.match(src, /清空失败记录/);
+  assert.match(src, /清空已完成记录/);
+  assert.match(src, /清空全部记录/);
 });

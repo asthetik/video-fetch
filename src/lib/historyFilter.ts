@@ -7,22 +7,31 @@ export interface HistoryFilterOptions {
   status: HistoryStatusFilter;
 }
 
-/** Client-side history filtering: case-insensitive match on title or output path. */
+/**
+ * Client-side history search: case-insensitive match against title, uploader,
+ * output path, and failure reason. The status filter only narrows by row
+ * status; query matching is shared with the toolbar counts.
+ */
+export function historyMatchesQuery(job: DownloadJob, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) {
+    return true;
+  }
+  return [job.title, job.uploader ?? "", job.output_path ?? "", job.error ?? ""].some(
+    (field) => field.toLowerCase().includes(q),
+  );
+}
+
+/** Client-side history filtering: query match plus optional status scope. */
 export function filterHistoryJobs(
   jobs: DownloadJob[],
   { query, status }: HistoryFilterOptions,
 ): DownloadJob[] {
-  const q = query.trim().toLowerCase();
   return jobs.filter((job) => {
     if (status !== "all" && job.status !== status) {
       return false;
     }
-    if (!q) {
-      return true;
-    }
-    const title = job.title.toLowerCase();
-    const path = (job.output_path ?? "").toLowerCase();
-    return title.includes(q) || path.includes(q);
+    return historyMatchesQuery(job, query);
   });
 }
 

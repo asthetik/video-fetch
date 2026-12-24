@@ -34,7 +34,14 @@ function NoteBadge() {
 }
 
 /** History-row thumbnail: 16:9 for video, square tile for audio-only. */
-export function ThumbTile({ job }: { job: DownloadJob }) {
+export function ThumbTile({
+  job,
+  badge,
+}: {
+  job: DownloadJob;
+  /** Overrides the corner badge (batch rows show "N P"). */
+  badge?: string | null;
+}) {
   const audio = job.audio_format != null;
   const [failed, setFailed] = useState(false);
   // A different thumbnail (recycled row) deserves a fresh load attempt.
@@ -64,7 +71,9 @@ export function ThumbTile({ job }: { job: DownloadJob }) {
           )}
         </span>
       )}
-      {audio ? (
+      {badge ? (
+        <span className="thumb-badge">{badge}</span>
+      ) : audio ? (
         <NoteBadge />
       ) : (
         duration && <span className="thumb-dur">{duration}</span>

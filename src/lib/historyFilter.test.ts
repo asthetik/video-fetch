@@ -42,6 +42,24 @@ test("query matches title or output path, case-insensitive, trimmed", () => {
   assert.deepEqual(hits.map((j) => j.id), ["a", "b"]);
 });
 
+test("query also matches uploader and failure reason", () => {
+  const jobs = [
+    job({ id: "a", uploader: "无损音乐分享厅" }),
+    job({ id: "b", status: "failed", error: "B站返回 412，请稍后重试" }),
+    job({ id: "c", title: "无关" }),
+  ];
+  assert.deepEqual(
+    filterHistoryJobs(jobs, { query: "音乐", status: "all" }).map((j) => j.id),
+    ["a"],
+  );
+  assert.deepEqual(
+    filterHistoryJobs(jobs, { query: "412", status: "all" }).map((j) => j.id),
+    ["b"],
+  );
+  const combined = filterHistoryJobs(jobs, { query: "疑无此词", status: "done" });
+  assert.equal(combined.length, 0);
+});
+
 test("empty query returns everything in input order", () => {
   const jobs = [job({ id: "a" }), job({ id: "b", status: "failed" })];
   assert.equal(filterHistoryJobs(jobs, { query: "", status: "all" }).length, 2);

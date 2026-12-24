@@ -46,17 +46,30 @@ test("the active section filters exactly pending/running", () => {
 test("cancel is wired for pending/running only", () => {
   const markers = [...src.matchAll(/action="cancel-job"/g)];
   assert.equal(markers.length, 1, "history rows keep a single cancel entry point");
-  const at = markers[0].index;
-  // Anchor on the actions container rather than a magic-length window: the
-  // gate sits between it and the button, while the failed/done-only buttons
-  // live after the marker and stay out of the slice.
-  const start = src.lastIndexOf('<div className="history-row-actions">', at);
-  assert.notEqual(start, -1, "actions container not found above the cancel button");
-  const window = src.slice(start, at);
-  assert.match(window, /status === "pending"/, "cancel must be wired for pending");
-  assert.match(window, /status === "running"/, "cancel must be wired for running");
+  const actionsStart = src.indexOf("const actions = active ? (");
+  const activeBranchEnd = src.indexOf(
+    ') : job.status === "failed" ? (',
+    actionsStart,
+  );
+  assert.notEqual(actionsStart, -1, "active actions branch not found");
+  assert.notEqual(activeBranchEnd, -1, "active actions branch boundary not found");
+  const activeBranch = src.slice(actionsStart, activeBranchEnd);
+  assert.match(
+    activeBranch,
+    /action="pause-job"/,
+    "active rows offer pause next to cancel",
+  );
+  assert.match(
+    activeBranch,
+    /action="cancel-job"/,
+    "cancel must live in the active (pending/running) branch",
+  );
+  assert.ok(
+    markers[0].index > actionsStart && markers[0].index < activeBranchEnd,
+    "the only cancel button must sit inside the active branch",
+  );
   assert.doesNotMatch(
-    window,
+    activeBranch,
     /status === "(paused|done|failed)"/,
     "cancel must not be wired for statuses the active section cannot show",
   );

@@ -12,7 +12,18 @@ const src = readFileSync(SOURCE, "utf8");
 test("the ellipsized history row title exposes itself via a title tooltip", () => {
   assert.match(
     src,
-    /className="history-row-title" title=\{jobLabel\(job\)\}/,
-    "the row title must carry title={jobLabel(job)}; ellipsis alone hides the full text",
+    /const showPage = historyJobShowsPage\(job, multiPageIds\);/,
+    "page badges follow the shared multi-P rule, paused rows included",
+  );
+  assert.match(
+    src,
+    /const label = jobLabel\(job\);/,
+    "row labels share the dialog and toast label rule",
+  );
+  assert.doesNotMatch(src, /batchPages/);
+  assert.match(
+    src,
+    /className="h-title" title=\{label\}/,
+    "the row title must carry the full label as a tooltip; ellipsis alone hides the full text",
   );
 });

@@ -448,7 +448,8 @@ describe("useJobFeed wiring", () => {
     assert.match(hook, /const FAILURE_RECENCY_ABSENCE_TTL_MS = 60_000;/);
     assert.match(
       hook,
-      /"download:\/\/restored", \(\) => \{[\s\S]{0,160}?void reload\(\{ force: true \}\);/,
+      /"download:\/\/restored", \(\) => \{[\s\S]{0,240}?invalidateInFlightReload\(\);[\s\S]{0,120}?scheduleForcedReload\(\);/,
+      "a restore drops pre-restore snapshots and coalesces bulk-undo bursts into one trailing forced reload",
     );
     const removeStart = hook.indexOf("const removeJob = useCallback");
     const removeBlock = hook.slice(

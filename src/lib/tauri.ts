@@ -75,8 +75,14 @@ export const api = {
   cancelJob: (id: string) => invoke<DownloadJob>("cancel_job", { id }),
   cancelAllJobs: (platform?: string | null) =>
     invoke<CancelAllResult>("cancel_all_jobs", { platform: platform ?? null }),
-  clearFinishedJobs: (platform?: string | null) =>
-    invoke<ClearFinishedResult>("clear_finished_jobs", { platform: platform ?? null }),
+  clearFinishedJobs: (
+    platform?: string | null,
+    status?: "done" | "failed" | null,
+  ) =>
+    invoke<ClearFinishedResult>("clear_finished_jobs", {
+      platform: platform ?? null,
+      status: status ?? null,
+    }),
   listLogFiles: () => invoke<[string, LogFileInfo[]]>("list_log_files"),
   readLogTail: (name: string) => invoke<string[]>("read_log_tail", { name }),
   clearLogs: () => invoke<number>("clear_logs"),
