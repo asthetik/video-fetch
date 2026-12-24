@@ -126,6 +126,12 @@ html[data-theme="dark"] .sidebar {
   justify-content: space-between;
 }
 
+/* Clear the UA button padding so the 17px toggle icon is not squeezed to the
+   .icon-btn 28px box's 16px content width. */
+.icon-btn.sidebar-toggle {
+  padding: 0;
+}
+
 /* macOS runs with an overlay titlebar (tauri.macos.conf.json): the webview
    covers the top of the window, so a real 32px strip element at the top holds
    the native traffic lights (deepseek-harness's topStrip pattern, spanning
@@ -295,8 +301,8 @@ html.is-macos.is-fullscreen .app > .main {
 }
 
 .new-task > svg {
-  width: 14px;
-  height: 14px;
+  width: 17px;
+  height: 17px;
   flex: none;
 }
 
@@ -306,13 +312,15 @@ html.is-macos.is-fullscreen .app > .main {
 
 .new-task-shortcut {
   position: absolute;
-  right: 8px;
+  /* 10px text with a 4px inset keeps Ctrl+N clear of the 17px-icon label;
+     11px at 8px overlapped the last glyph by about 3px on Windows/Linux. */
+  right: 4px;
   top: 50%;
   transform: translateY(-50%);
   opacity: 0;
   font-weight: 400;
   color: var(--ink-2);
-  font-size: 11px;
+  font-size: 10px;
   transition: opacity var(--micro-ms) var(--ease);
 }
 

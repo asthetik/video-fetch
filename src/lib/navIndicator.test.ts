@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 // Guards the sidebar navigation against the regressions the top-bar guard
@@ -13,7 +13,8 @@ import { join } from "node:path";
 //    transition, so listing only `.nav-item` leaves the active row fading.
 // 3. Collapsing changes the sidebar width (180 ↔ 56) and nothing else: the
 //    pages stay mounted (App wires every source unconditionally).
-const SHELL_CSS = join(import.meta.dirname, "..", "styles", "shell.css");
+const STYLES_DIR = join(import.meta.dirname, "..", "styles");
+const SHELL_CSS = join(STYLES_DIR, "shell.css");
 const css = readFileSync(SHELL_CSS, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 const TOKENS_CSS = join(import.meta.dirname, "..", "styles", "tokens.css");
 const tokens = readFileSync(TOKENS_CSS, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
@@ -154,14 +155,16 @@ test("sidebar collapse phases the fade, rail swap and 300ms slide", () => {
   const rail = cssBlock(css, ".sidebar-inner.rail");
   assert.match(rail, /width:\s*var\(--sidebar-rail-w\);/);
   assert.match(rail, /padding:\s*0 10px 6px;/);
-  for (const selector of [
-    ".sidebar-inner.rail .new-task > svg",
-    ".sidebar-inner.rail .nav-item > svg",
-  ]) {
+  for (const [selector, size] of [
+    [".new-task > svg", 17],
+    [".nav-item > svg", 17],
+    [".sidebar-inner.rail .new-task > svg", 20],
+    [".sidebar-inner.rail .nav-item > svg", 20],
+  ] as const) {
     assert.match(
       cssBlock(css, selector),
-      /width:\s*20px;\s*height:\s*20px;/,
-      `${selector} draws 20px icons inside the 36px rail controls`,
+      new RegExp(`width:\\s*${size}px;\\s*height:\\s*${size}px;`),
+      `${selector} draws a ${size}px sidebar icon`,
     );
   }
   const railItem = cssBlock(css, ".sidebar-inner.rail .nav-item");
@@ -171,24 +174,65 @@ test("sidebar collapse phases the fade, rail swap and 300ms slide", () => {
     /justify-content:\s*center;/,
     "rail nav rows clear the expanded padding so 20px icons center in the 36px control",
   );
-  const railIconSizing = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-    .filter(
-      ([, selector, body]) =>
-        selector.includes(".sidebar-inner.rail") &&
-        /\bsvg\b|\.nav-glyph/.test(selector) &&
-        /(?:^|;)\s*(?:width|height)\s*:/.test(body),
-    )
-    .map(([, selector]) => selector.trim())
-    .sort();
+  const sidebarIconRules = readdirSync(STYLES_DIR)
+    .filter((file) => file.endsWith(".css"))
+    .flatMap((file) => {
+      const source = readFileSync(join(STYLES_DIR, file), "utf8").replace(
+        /\/\*[\s\S]*?\*\//g,
+        "",
+      );
+      return [...source.matchAll(/([^{}]+)\{([^{}]*)\}/g)].flatMap(
+        ([, selector, body]) =>
+          selector
+            .split(",")
+            .map((part) => part.trim())
+            .filter(
+              (part) =>
+                /\.(?:nav-item|new-task)(?![\w-])(?:[.:][\w-]+)*[^,{}]*>\s*svg$/.test(part) ||
+                part.endsWith(".nav-glyph"),
+            )
+            .filter(() =>
+              /(?:^|;)\s*(?:min-width|max-width|min-height|max-height|width|height)\s*:/.test(
+                body,
+              ),
+            )
+            .map((part) => ({ file, selector: part, body })),
+      );
+    });
   assert.deepEqual(
-    railIconSizing,
-    [".sidebar-inner.rail .nav-item > svg", ".sidebar-inner.rail .new-task > svg"],
-    "rail icon sizes come only from these two rules",
+    sidebarIconRules.map(({ selector }) => selector).sort(),
+    [
+      ".nav-item > svg",
+      ".new-task > svg",
+      ".sidebar-inner.rail .nav-item > svg",
+      ".sidebar-inner.rail .new-task > svg",
+    ],
+    "sidebar icon sizes come only from these four rules across all stylesheets",
+  );
+  for (const { file, selector, body } of sidebarIconRules) {
+    const size = selector.includes(".sidebar-inner.rail") ? 20 : 17;
+    assert.match(
+      body,
+      new RegExp(`(?:^|;)\\s*width:\\s*${size}px;\\s*height:\\s*${size}px;`),
+      `${file} ${selector} draws a ${size}px sidebar icon`,
+    );
+    assert.doesNotMatch(
+      body,
+      /\b(?:min|max)-(?:width|height)\s*:/,
+      `${file} ${selector} adds no min/max icon bounds`,
+    );
+  }
+  const newTaskShortcut = cssBlock(css, ".new-task-shortcut");
+  assert.match(newTaskShortcut, /right:\s*4px;/);
+  assert.match(
+    newTaskShortcut,
+    /font-size:\s*10px;/,
+    "the shortcut hint keeps Ctrl+N clear of the 17px-icon label",
   );
   assert.match(
-    cssBlock(css, ".nav-item > svg"),
-    /width:\s*17px;\s*height:\s*17px;/,
-    "expanded nav icons keep their 17px size",
+    cssBlock(css, ".icon-btn.sidebar-toggle"),
+    /padding:\s*0;/,
+    "the sidebar toggle outranks .icon-btn and clears UA padding so its 17px icon fits the 28px button",
   );
   assert.match(
     cssBlock(css, ".sidebar-inner.rail-in > *"),
@@ -244,10 +288,22 @@ test("Sidebar swaps to the rail layout at the 150ms fade settle", () => {
   assert.match(sidebar, /const animateRail = useRef\(!collapsed\);/);
   const railExpandAt = sidebar.indexOf('className="rail-expand"');
   assert.notEqual(railExpandAt, -1, "Sidebar.tsx lost the rail expand button");
+  const railExpandEnd = sidebar.indexOf("</button>", railExpandAt);
+  assert.ok(railExpandEnd > railExpandAt, "the rail expand button is closed");
+  const railExpand = sidebar.slice(railExpandAt, railExpandEnd);
   assert.match(
-    sidebar.slice(railExpandAt, sidebar.indexOf("</button>", railExpandAt)),
+    railExpand,
     /<PanelLeft size=\{20\}/,
-    "the rail expand toggle draws the same 20px icon as the other rail controls",
+    "the rail expand toggle draws the 20px rail icon",
+  );
+  const expandedIconSizes = [
+    ...sidebar.slice(0, railExpandAt).matchAll(/\bsize=\{(\d+)\}/g),
+    ...sidebar.slice(railExpandEnd).matchAll(/\bsize=\{(\d+)\}/g),
+  ].map((m) => Number(m[1]));
+  assert.ok(expandedIconSizes.length >= 6, "Sidebar.tsx declares its expanded icon sizes");
+  assert.ok(
+    expandedIconSizes.every((size) => size === 17),
+    "every expanded sidebar icon draws at 17px to match the 14px label scale",
   );
 });
 

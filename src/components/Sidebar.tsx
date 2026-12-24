@@ -214,7 +214,7 @@ export function Sidebar({
             aria-expanded={!collapsed}
             onClick={() => toggle(true)}
           >
-            <PanelLeft size={16} strokeWidth={1.75} aria-hidden="true" />
+            <PanelLeft size={17} strokeWidth={1.75} aria-hidden="true" />
           </button>
           <button
             ref={expandBtnRef}
@@ -239,7 +239,7 @@ export function Sidebar({
             title="新建下载"
             onClick={onNewDownload}
           >
-            <CirclePlus size={14} strokeWidth={1.6} aria-hidden="true" />
+            <CirclePlus size={17} strokeWidth={1.6} aria-hidden="true" />
             <span className="new-task-label">新建下载</span>
             <span className="new-task-shortcut" aria-hidden="true">
               {SHORTCUT_LABEL}
