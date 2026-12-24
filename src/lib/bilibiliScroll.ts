@@ -157,30 +157,3 @@ export function isEscapeBlockedTarget(target: EventTarget | null): boolean {
     .toLowerCase();
   return value !== "false";
 }
-
-export interface ScrollToTarget {
-  scrollTop: number;
-  scrollTo?: (options: { top: number; behavior: ScrollBehavior }) => void;
-}
-
-export function scrollElementToTop(
-  target: ScrollToTarget,
-  top: number,
-  smooth: boolean,
-  reducedMotion: boolean,
-): void {
-  const nextTop = Math.max(0, top);
-  if (!smooth || reducedMotion || typeof target.scrollTo !== "function") {
-    target.scrollTop = nextTop;
-    return;
-  }
-  target.scrollTo({ top: nextTop, behavior: "smooth" });
-}
-
-export function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
-}

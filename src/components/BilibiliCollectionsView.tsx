@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, Clock, Lock, PanelRightClose, Search } from "lucide-react";
+import { Clock, Lock, PanelRightClose, Search } from "lucide-react";
 import { useBilibiliSelection } from "../hooks/useBilibiliSelection";
 import { toErrorMessage } from "../lib/asyncAction";
 import {
@@ -8,8 +8,6 @@ import {
   isImeComposing,
   isWorkbenchHeadStuck,
   pageShellTransformOffset,
-  prefersReducedMotion,
-  scrollElementToTop,
   shouldCloseWorkbenchOnEscape,
   workbenchOffsetTop,
 } from "../lib/bilibiliScroll";
@@ -29,6 +27,7 @@ import { formatDate, formatDuration, formatPlayCount } from "../lib/spaceFormat"
 import { api } from "../lib/tauri";
 import type { CollectionVideoItem, FavoriteFolder } from "../types";
 import { BatchFormatDialog } from "./BatchFormatDialog";
+import { BackToTopButton } from "./BackToTopButton";
 import { CoverThumb } from "./CoverThumb";
 
 export type CollectionViewKind = "favorites" | "watchlater";
@@ -110,9 +109,6 @@ export function BilibiliCollectionsView({
   const selectionNoticeRef = useRef<HTMLParagraphElement>(null);
   const rootRef = useRef<HTMLElement>(null);
   const headRef = useRef<HTMLDivElement>(null);
-  const topBtnRef = useRef<HTMLButtonElement>(null);
-  const hideBtnRef = useRef<HTMLButtonElement>(null);
-  const headStuckRef = useRef(false);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const pendingTitleFocusRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -133,7 +129,6 @@ export function BilibiliCollectionsView({
   activeRef.current = active;
   dialogOpenRef.current = dialogOpen;
   onHideRef.current = onHide;
-  headStuckRef.current = headStuck;
   const {
     selected,
     selectedRef,
@@ -170,13 +165,7 @@ export function BilibiliCollectionsView({
         pageShellTop: shellRect?.top ?? null,
       }),
     );
-    const wasStuck = headStuckRef.current;
-    headStuckRef.current = next;
     setHeadStuck((prev) => (prev === next ? prev : next));
-    if (wasStuck && !next && document.activeElement === topBtnRef.current) {
-      // Hiding the top control while it owns focus would drop focus to body.
-      hideBtnRef.current?.focus({ preventScroll: true });
-    }
   }, []);
 
   const scheduleScrollUi = useCallback(() => {
@@ -189,10 +178,9 @@ export function BilibiliCollectionsView({
 
   const scrollToWorkbench = useCallback(
     ({
-      smooth = false,
       focusTitle = true,
       armPending = false,
-    }: { smooth?: boolean; focusTitle?: boolean; armPending?: boolean } = {}) => {
+    }: { focusTitle?: boolean; armPending?: boolean } = {}) => {
       const root = rootRef.current;
       const main = root?.closest<HTMLElement>(".main") ?? null;
       if (!root || !main) return;
@@ -214,7 +202,7 @@ export function BilibiliCollectionsView({
         main.scrollTop,
       );
       const targetTop = Math.max(0, top);
-      scrollElementToTop(main, targetTop, smooth, prefersReducedMotion());
+      main.scrollTop = targetTop;
       pageScrollRef.current = targetTop;
       if (armPending) {
         pendingScrollTopRef.current = targetTop;
@@ -629,7 +617,7 @@ export function BilibiliCollectionsView({
     setRestoreMinHeight(null);
     const main = rootRef.current?.closest<HTMLElement>(".main") ?? null;
     if (main) {
-      scrollElementToTop(main, 0, false, true);
+      main.scrollTop = 0;
       pageScrollRef.current = 0;
       scheduleScrollUi();
     }
@@ -926,22 +914,8 @@ export function BilibiliCollectionsView({
           <div className="bili-wb-head-actions">
             <button
               type="button"
-              className="bili-top-btn"
-              data-action="collections-scroll-top"
-              ref={topBtnRef}
-              aria-label="回到收藏夹顶部"
-              aria-hidden={headStuck ? undefined : true}
-              tabIndex={headStuck ? 0 : -1}
-              title="回到顶部"
-              onClick={() => scrollToWorkbench({ smooth: true })}
-            >
-              <ArrowUp size={15} strokeWidth={1.9} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
               className="btn btn-ghost btn-sm bili-hide-btn"
               data-action="collections-hide"
-              ref={hideBtnRef}
               aria-keyshortcuts="Escape"
               title="隐藏收藏夹（Esc）"
               onClick={onHide}
@@ -1219,6 +1193,8 @@ export function BilibiliCollectionsView({
           void handleBatchSubmit(formatId, audioFormat)
         }
       />
+
+      <BackToTopButton active={active} lifted={selected.size > 0} />
     </section>
   );
 }

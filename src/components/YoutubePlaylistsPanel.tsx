@@ -110,7 +110,7 @@ export function YoutubePlaylistsPanel({
   return (
     <>
       <div className="space-header">
-        <h2 className="page-title">
+        <h2 className="page-title" tabIndex={-1}>
           {total !== null
             ? `共 ${total} 个播放列表`
             : `已加载 ${items.length} 个播放列表`}

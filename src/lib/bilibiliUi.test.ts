@@ -366,12 +366,11 @@ test("HomePage restores source scroll and entry focus after an explicit hide", (
 });
 
 test("D workbench renders sticky header controls and guarded scroll keys", () => {
-  assert.match(collections, /ArrowUp,\s*Clock,\s*Lock,\s*PanelRightClose,\s*Search/);
+  assert.match(collections, /import \{ BackToTopButton \} from "\.\/BackToTopButton";/);
+  assert.match(collections, /Clock,\s*Lock,\s*PanelRightClose,\s*Search/);
   assert.match(collections, /isEscapeBlockedTarget/);
   assert.match(collections, /isImeComposing/);
   assert.match(collections, /isWorkbenchHeadStuck/);
-  assert.match(collections, /prefersReducedMotion/);
-  assert.match(collections, /scrollElementToTop/);
   assert.match(collections, /shouldCloseWorkbenchOnEscape/);
   assert.match(collections, /workbenchOffsetTop/);
   assert.match(collections, /const \[headStuck, setHeadStuck\] = useState\(false\);/);
@@ -379,10 +378,6 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
   assert.match(collections, /const \[restoreMinHeight, setRestoreMinHeight\] = useState<number \| null>\(null\);/);
   assert.match(collections, /const rootRef = useRef<HTMLElement>\(null\);/);
   assert.match(collections, /const headRef = useRef<HTMLDivElement>\(null\);/);
-  assert.match(collections, /const topBtnRef = useRef<HTMLButtonElement>\(null\);/);
-  assert.match(collections, /const hideBtnRef = useRef<HTMLButtonElement>\(null\);/);
-  assert.match(collections, /const headStuckRef = useRef\(false\);/);
-  assert.match(collections, /headStuckRef\.current = headStuck;/);
   assert.match(collections, /const titleRef = useRef<HTMLHeadingElement>\(null\);/);
   assert.match(collections, /const pendingTitleFocusRef = useRef\(false\);/);
   assert.match(collections, /const searchInputRef = useRef<HTMLInputElement>\(null\);/);
@@ -396,14 +391,10 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
     collections,
     /const failedRestoreTopRef = useRef<number \| null>\(null\);/,
   );
-  assert.match(
-    collections,
-    /if \(wasStuck && !next && document\.activeElement === topBtnRef\.current\) \{[\s\S]{0,200}hideBtnRef\.current\?\.focus\(\{ preventScroll: true \}\);\s*\}/,
-  );
   assert.match(collections, /armPending = false,/);
   assert.match(
     collections,
-    /const targetTop = Math\.max\(0, top\);\s*scrollElementToTop\(main, targetTop, smooth, prefersReducedMotion\(\)\);\s*pageScrollRef\.current = targetTop;\s*if \(armPending\) \{\s*pendingScrollTopRef\.current = targetTop;\s*pendingRestoreRef\.current = null;/,
+    /const targetTop = Math\.max\(0, top\);\s*main\.scrollTop = targetTop;\s*pageScrollRef\.current = targetTop;\s*if \(armPending\) \{\s*pendingScrollTopRef\.current = targetTop;\s*pendingRestoreRef\.current = null;/,
   );
   assert.match(
     collections,
@@ -478,19 +469,18 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
     /<h2 className="bili-wb-title" ref=\{titleRef\} tabIndex=\{-1\}>/,
   );
   assert.match(collections, /className="bili-wb-head-actions"/);
-  assert.match(collections, /data-action="collections-scroll-top"/);
-  assert.match(collections, /ref=\{topBtnRef\}/);
-  assert.match(collections, /ref=\{hideBtnRef\}/);
-  assert.match(collections, /aria-label="回到收藏夹顶部"/);
-  assert.match(collections, /aria-hidden=\{headStuck \? undefined : true\}/);
-  assert.match(collections, /tabIndex=\{headStuck \? 0 : -1\}/);
-  assert.match(collections, /onClick=\{\(\) => scrollToWorkbench\(\{ smooth: true \}\)\}/);
+  // Back-to-top is the shared floating control used by YouTube collections.
+  assert.match(
+    collections,
+    /<BackToTopButton active=\{active\} lifted=\{selected\.size > 0\} \/>/,
+  );
+  assert.doesNotMatch(collections, /bili-top-btn|collections-scroll-top/);
   assert.match(collections, /title="隐藏收藏夹（Esc）"/);
   assert.match(collections, /aria-keyshortcuts="Escape"/);
   assert.match(collections, /<PanelRightClose size=\{14\} strokeWidth=\{1\.8\} aria-hidden="true" \/>/);
   assert.match(
     collections,
-    /const scrollToWorkbench = useCallback\([\s\S]*?scrollElementToTop\(main, targetTop, smooth, prefersReducedMotion\(\)\);[\s\S]*?titleRef\.current\?\.focus\(\{ preventScroll: true \}\);/,
+    /const scrollToWorkbench = useCallback\([\s\S]*?main\.scrollTop = targetTop;[\s\S]*?titleRef\.current\?\.focus\(\{ preventScroll: true \}\);/,
   );
   assert.match(
     collections,
@@ -578,7 +568,7 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
   );
   assert.match(
     collections,
-    /pendingScrollTopRef\.current = null;\s*pendingRestoreRef\.current = null;[\s\S]{0,200}scrollElementToTop\(main, 0, false, true\);\s*pageScrollRef\.current = 0;/,
+    /pendingScrollTopRef\.current = null;\s*pendingRestoreRef\.current = null;[\s\S]{0,200}main\.scrollTop = 0;\s*pageScrollRef\.current = 0;/,
   );
   const loadMore =
     /function loadMore\(\) \{[\s\S]*?\n  \}/.exec(collections)?.[0] ?? "";
@@ -594,14 +584,7 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
     pagesCss,
     /\.bili-wb-head\.is-stuck\s*\{[^}]*border-radius: 0;[^}]*box-shadow:/,
   );
-  assert.match(
-    pagesCss,
-    /\.bili-top-btn\s*\{[^}]*width: 28px;[^}]*height: 28px;[^}]*visibility: hidden;[^}]*opacity: 0;[^}]*pointer-events: none;/,
-  );
-  assert.match(
-    pagesCss,
-    /\.bili-wb-head\.is-stuck \.bili-top-btn\s*\{[^}]*visibility: visible;[^}]*opacity: 1;[^}]*pointer-events: auto;/,
-  );
+  assert.doesNotMatch(pagesCss, /\.bili-top-btn/);
   // Keyboard focus must stay clear of the sticky header when the browser
   // scrolls a tabbable control into view.
   assert.match(
@@ -622,7 +605,7 @@ test("D workbench renders sticky header controls and guarded scroll keys", () =>
   assert.doesNotMatch(pagesCss, /\.bili-wb-title:focus\s*\{\s*outline: none;/);
   assert.match(
     pagesCss,
-    /@media \(prefers-reduced-motion: reduce\) \{\s*\.bili-wb-head,\s*\.bili-top-btn \{\s*transition: none;/,
+    /@media \(prefers-reduced-motion: reduce\) \{\s*\.bili-wb-head \{\s*transition: none;/,
   );
   assert.match(
     pagesCss,

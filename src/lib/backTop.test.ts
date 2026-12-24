@@ -4,6 +4,7 @@ import {
   BACK_TOP_EDGE_OFFSET_PX,
   BACK_TOP_THRESHOLD_PX,
   BATCH_BAR_GAP_PX,
+  batchBarFor,
   liftedBottomPx,
   shouldShowBackTop,
 } from "./backTop.ts";
@@ -28,4 +29,47 @@ test("lifted bottom parks the button a fixed gap above the measured bar top", ()
   // Never below the default corner offset.
   assert.equal(liftedBottomPx(400, 397), BACK_TOP_EDGE_OFFSET_PX);
   assert.equal(liftedBottomPx(400, 500), BACK_TOP_EDGE_OFFSET_PX);
+});
+
+function stubScope(className: string, bars: Record<string, object>) {
+  return {
+    matches(selector: string) {
+      return selector === className;
+    },
+    querySelector(selector: string) {
+      return bars[selector] ?? null;
+    },
+  };
+}
+
+function stubButton(scope: ReturnType<typeof stubScope> | null): Element {
+  return {
+    closest(selector: string) {
+      return selector === ".bilibili-workbench, .space-list-block"
+        ? scope
+        : null;
+    },
+  } as unknown as Element;
+}
+
+test("batch bar resolves from the button's own view scope", () => {
+  const workbenchBar = { id: "bili" };
+  const listBar = { id: "youtube" };
+  const workbench = stubButton(
+    stubScope(".bilibili-workbench", { ".bili-batch-bar": workbenchBar }),
+  );
+  assert.equal(batchBarFor(workbench), workbenchBar);
+
+  const listOnly = stubButton(
+    stubScope(".space-list-block", { ".space-batch-bar": listBar }),
+  );
+  assert.equal(batchBarFor(listOnly), listBar);
+
+  assert.equal(batchBarFor(stubButton(null)), null);
+  // Each scope resolves only its own bar class: a stray list bar inside the
+  // workbench must not lift the workbench button.
+  const wrongBar = stubButton(
+    stubScope(".bilibili-workbench", { ".space-batch-bar": listBar }),
+  );
+  assert.equal(batchBarFor(wrongBar), null);
 });

@@ -1,6 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpToLine } from "lucide-react";
-import { liftedBottomPx, shouldShowBackTop } from "../lib/backTop";
+import { batchBarFor, liftedBottomPx, shouldShowBackTop } from "../lib/backTop";
+
+function focusViewHeading(button: HTMLButtonElement): void {
+  const scope = button.closest<HTMLElement>(
+    ".bilibili-workbench, .space-list-block",
+  );
+  const heading =
+    scope?.querySelector<HTMLElement>(
+      ".bili-wb-title, .space-header .page-title",
+    ) ??
+    scope?.querySelector<HTMLElement>(".page-title") ??
+    scope;
+  if (!heading) {
+    return;
+  }
+  if (!heading.hasAttribute("tabindex")) {
+    heading.tabIndex = -1;
+  }
+  heading.focus({ preventScroll: true });
+}
 
 /**
  * Floating「回到顶部」button for a scrolling `.main` view, using the same
@@ -12,6 +31,10 @@ import { liftedBottomPx, shouldShowBackTop } from "../lib/backTop";
  * screen, the button lifts above the bar's measured top edge — the bar's real
  * position depends on the scroller's bottom padding and any wrapping, so a
  * fixed offset would overlap it.
+ *
+ * Hiding the button while it owns focus would drop focus to `<body>`; the
+ * view's heading takes focus instead so keyboard users land at the top of the
+ * list they returned to.
  */
 export function BackToTopButton({
   active = true,
@@ -34,13 +57,15 @@ export function BackToTopButton({
       return;
     }
     const update = () => {
-      const bar = button
-        .closest(".space-list-block")
-        ?.querySelector<HTMLElement>(".space-batch-bar");
+      const bar = batchBarFor(button);
       button.style.bottom = bar
         ? `${liftedBottomPx(window.innerHeight, bar.getBoundingClientRect().top)}px`
         : "";
-      setVisible(shouldShowBackTop(scroller.scrollTop));
+      const nextVisible = shouldShowBackTop(scroller.scrollTop);
+      if (!nextVisible && document.activeElement === button) {
+        focusViewHeading(button);
+      }
+      setVisible(nextVisible);
     };
     update();
     scroller.addEventListener("scroll", update, { passive: true });
@@ -50,9 +75,7 @@ export function BackToTopButton({
     observer?.observe(scroller);
     // The bar can grow or wrap while the button stays lifted (selecting more
     // items does not re-run this effect), so observe its box too.
-    const bar = button
-      .closest(".space-list-block")
-      ?.querySelector<HTMLElement>(".space-batch-bar");
+    const bar = batchBarFor(button);
     if (bar) {
       observer?.observe(bar);
     }
@@ -78,7 +101,7 @@ export function BackToTopButton({
       ref={buttonRef}
       type="button"
       className={`btn btn-sm back-top${lifted ? " lifted" : ""}`}
-      data-action="youtube-back-top"
+      data-action="back-top"
       aria-label="回到顶部"
       hidden={!visible}
       onClick={scrollToTop}

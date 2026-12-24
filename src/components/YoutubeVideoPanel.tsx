@@ -257,7 +257,7 @@ export function YoutubeVideoPanel({
       {header === "channel-tab" ? (
         showCount ? (
           <div className="space-header">
-            <h2 className="page-title">{countLabel}</h2>
+            <h2 className="page-title" tabIndex={-1}>{countLabel}</h2>
           </div>
         ) : null
       ) : header === "channel-playlist" ? (
@@ -271,11 +271,11 @@ export function YoutubeVideoPanel({
             <ChevronLeft size={15} strokeWidth={1.8} aria-hidden="true" />
             返回播放列表
           </button>
-          <h2 className="page-title">{playlistHeading}</h2>
+          <h2 className="page-title" tabIndex={-1}>{playlistHeading}</h2>
         </div>
       ) : (
         <div className="space-header">
-          <h2 className="page-title">
+          <h2 className="page-title" tabIndex={-1}>
             {headerTitle ? `${headerTitle} · ` : ""}
             {countLabel}
           </h2>

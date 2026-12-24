@@ -7,11 +7,9 @@ import {
   isImeComposing,
   isWorkbenchHeadStuck,
   pageShellTransformOffset,
-  scrollElementToTop,
   shouldCloseWorkbenchOnEscape,
   workbenchOffsetTop,
   type EscapeCloseContext,
-  type ScrollToTarget,
   type WorkbenchScrollGeometry,
 } from "./bilibiliScroll.ts";
 
@@ -122,35 +120,6 @@ test("Escape closes collections only from a clean, active workbench context", ()
       JSON.stringify(override),
     );
   }
-});
-
-test("scrollElementToTop uses smooth scrolling only when motion is allowed", () => {
-  const calls: Array<{ top: number; behavior: ScrollBehavior }> = [];
-  const target: ScrollToTarget = {
-    scrollTop: 500,
-    scrollTo(options) {
-      calls.push(options);
-      this.scrollTop = options.top;
-    },
-  };
-
-  scrollElementToTop(target, 122, true, false);
-  assert.deepEqual(calls, [{ top: 122, behavior: "smooth" }]);
-  assert.equal(target.scrollTop, 122);
-
-  target.scrollTop = 500;
-  scrollElementToTop(target, 122, true, true);
-  assert.equal(calls.length, 1, "reduced motion must bypass scrollTo");
-  assert.equal(target.scrollTop, 122);
-
-  target.scrollTop = 500;
-  scrollElementToTop(target, -30, false, false);
-  assert.equal(calls.length, 1, "instant scroll must assign scrollTop");
-  assert.equal(target.scrollTop, 0);
-
-  const fallback: ScrollToTarget = { scrollTop: 300 };
-  scrollElementToTop(fallback, 140, true, false);
-  assert.equal(fallback.scrollTop, 140);
 });
 
 class StubEscapeTarget {
