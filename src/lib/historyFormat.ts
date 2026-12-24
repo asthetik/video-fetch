@@ -40,7 +40,7 @@ const BILIBILI_QN_RESOLUTION: Record<string, string> = {
  */
 export function historyResolution(
   formatId: string,
-  platform?: string | null,
+  platform: string | null,
 ): string | null {
   const trimmed = formatId.trim();
   if (!trimmed) {

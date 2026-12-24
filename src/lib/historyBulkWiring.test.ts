@@ -116,6 +116,21 @@ test("active rows pause through pauseJob and only a parked row toasts success", 
   assert.match(row, /action="pause-job"/);
 });
 
+test("history reloads drop stale responses that settle after a newer reload", () => {
+  const load = sliceBetween("const loadJobs = useCallback(", "useEffect(() => {\n    void loadJobs();");
+  assert.match(load, /const seq = \+\+loadSeqRef\.current;/);
+  assert.equal(
+    (load.match(/if \(seq !== loadSeqRef\.current\) \{\n\s+return;\n\s+\}/g) ?? []).length,
+    2,
+    "success and error paths must drop a stale list response",
+  );
+  assert.match(
+    load,
+    /if \(seq === loadSeqRef\.current\) \{\n\s+setLoading\(false\);\n\s+\}/,
+    "a stale response must not settle the loading state of a newer reload",
+  );
+});
+
 test("the chosen clear scope reaches the backend and forces a fresh reload", () => {
   const clear = sliceBetween(
     "async function handleClearFinished(",
@@ -145,4 +160,9 @@ test("batch checkbox drives indeterminate state and toggles the whole terminal b
   assert.match(batch, /onChange=\{\(\) => toggleSelectedJobs\(selectionIds, !allSel\)\}/);
   assert.match(batch, /aria-expanded=\{isExpanded\}/);
   assert.match(batch, /data-check="batch"/);
+  assert.match(
+    batch,
+    /renderRow\(job, false, entity\.multiPage\)/,
+    "collection children must not inherit the multi-P page badge",
+  );
 });

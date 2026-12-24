@@ -2111,12 +2111,13 @@ pub async fn delete_job(
 async fn delete_job_impl(state: &AppState, id: &str, delete_file: bool) -> AppResult<()> {
     tracing::info!(target: "core", "download: 删除 {}（含文件={}）", id, delete_file);
     // Only terminal record-only rows are undoable (see undoable_row); read
-    // the row before the delete consumes it.
+    // the row before the delete consumes it. Single-row lookup keeps bulk
+    // deletes from re-reading the whole jobs table per row.
     let undo_row = state
         .downloads
-        .list()
+        .find(id)
         .ok()
-        .and_then(|rows| rows.into_iter().find(|job| job.id == id))
+        .flatten()
         .and_then(|job| RecentDeletedJobs::undoable_row(job, delete_file));
     state
         .downloads

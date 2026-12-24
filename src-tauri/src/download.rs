@@ -1081,6 +1081,13 @@ impl DownloadManager {
         lock_db(&self.db).list_jobs()
     }
 
+    /// Single-row lookup (`None` when the row is gone). Bulk delete uses this
+    /// to capture the undo graveyard row without scanning the whole table per
+    /// row.
+    pub fn find(&self, id: &str) -> AppResult<Option<DownloadJob>> {
+        lock_db(&self.db).find_job(id)
+    }
+
     /// Stored platform for a job id (`None` when the row is gone).
     pub fn job_platform(&self, id: &str) -> AppResult<Option<String>> {
         Ok(lock_db(&self.db).find_job(id)?.map(|j| j.platform))

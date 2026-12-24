@@ -48,6 +48,8 @@ import { historyFormatTag } from "../lib/historyFormat";
 import {
   formatHistoryTime,
   groupHistoryByDate,
+  historyBatchTitle,
+  latestHistoryJob,
   type HistoryBatchEntity,
 } from "../lib/historyGroup";
 import { pendingCancelStillCancelable } from "../lib/pendingCancel";
@@ -72,13 +74,8 @@ function parentDir(filePath: string): string {
   return idx > 0 ? filePath.slice(0, idx) : filePath;
 }
 
-/** Batch children and legacy multi-P rows carry a page badge even for P1. */
-function hasPageBadge(job: DownloadJob): boolean {
-  return job.batch_id !== null || job.page_index > 1;
-}
-
 function jobLabel(job: DownloadJob): string {
-  return hasPageBadge(job) ? `${job.title} · P${job.page_index}` : job.title;
+  return job.page_index > 1 ? `${job.title} · P${job.page_index}` : job.title;
 }
 
 /// Rows per render batch for the finished list; 显示更多 widens by 200.
@@ -109,6 +106,10 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
   const [confirmClear, setConfirmClear] = useState<ClearScope | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const bulkBusyRef = useRef(false);
+  // Request sequence for loadJobs: a list response started before a newer
+  // reload (e.g. a progress-triggered load from before a mutation) must not
+  // overwrite the post-mutation state when it settles late.
+  const loadSeqRef = useRef(0);
   // A multi-row undo reloads once after its loop; per-row restored events
   // during the loop would force redundant list_jobs calls.
   const multiUndoRef = useRef(false);
@@ -116,6 +117,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
 
   const loadJobs = useCallback(
     async (options: { force?: boolean } = {}) => {
+      const seq = ++loadSeqRef.current;
       try {
         // The shared loader merges concurrent reloads (terminal-event
         // storms) into one list_jobs call; history keeps backend order.
@@ -125,15 +127,23 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
           async () => api.listJobs(),
           options,
         );
+        if (seq !== loadSeqRef.current) {
+          return;
+        }
         // Keep backend order (created_at DESC); no done/failed filtering here.
         setAllJobs(list);
         setLoadError(null);
       } catch (err) {
+        if (seq !== loadSeqRef.current) {
+          return;
+        }
         // The persistent error state below replaces the old transient toast:
         // a failed load must not masquerade as an empty history.
         setLoadError(toErrorMessage(err));
       } finally {
-        setLoading(false);
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [],
@@ -325,10 +335,9 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     // Batch delete targets the batch's finished history rows only: active
     // children are still downloading and history offers no per-row delete
     // for them, so they keep running in the pinned in-progress group.
-    const kids = visibleJobs.filter(
-      (j) =>
-        j.batch_id === pendingDeleteBatch &&
-        (j.status === "done" || j.status === "failed"),
+    const allKids = visibleJobs.filter((j) => j.batch_id === pendingDeleteBatch);
+    const kids = allKids.filter(
+      (j) => j.status === "done" || j.status === "failed",
     );
     if (kids.length === 0) {
       return null;
@@ -340,7 +349,15 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
           .map((j) => parentDir(j.output_path as string)),
       ),
     ];
-    return { title: kids[0].title, count: kids.length, dirs };
+    // Same pure title rule the clicked batch row uses, so collection batches
+    // (space / favorites / watch-later / YouTube lists) and mixed-title
+    // batches name the entity the user clicked even when its newest row is
+    // still active.
+    const title =
+      allKids.length > 0
+        ? historyBatchTitle(allKids, pendingDeleteBatch)
+        : kids[0].title;
+    return { title, count: kids.length, dirs };
   }, [pendingDeleteBatch, visibleJobs]);
 
   useEffect(() => {
@@ -758,7 +775,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     }
   }
 
-  function renderByLine(job: DownloadJob) {
+  function renderByLine(job: DownloadJob, uploaderOverride?: string) {
     return (
       <span className="h-by">
         <span className="src-glyph">
@@ -766,7 +783,9 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
             icon={job.platform === "youtube" ? "youtube" : "bilibili"}
           />
         </span>
-        <span className="h-uploader">{job.uploader || "上传者未知"}</span>
+        <span className="h-uploader">
+          {uploaderOverride ?? (job.uploader || "上传者未知")}
+        </span>
       </span>
     );
   }
@@ -862,9 +881,13 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     );
   }
 
-  function renderRow(job: DownloadJob, active: boolean) {
+  function renderRow(job: DownloadJob, active: boolean, batchPages = false) {
     const checked = selectedIds.has(job.id);
     const pct = roundPct(job.progress);
+    // P1 of a multi-P batch carries a page badge too; collection batch
+    // children are distinct videos and never do.
+    const showPage = job.page_index > 1 || (batchPages && job.batch_id !== null);
+    const label = showPage ? `${job.title} · P${job.page_index}` : job.title;
     const actions = active ? (
       <>
         <IconButton
@@ -942,16 +965,14 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
             data-id={job.id}
             checked={checked}
             onChange={(e) => toggleSelected(job.id, e.target.checked)}
-            aria-label={`选择 ${jobLabel(job)}`}
+            aria-label={`选择 ${label}`}
           />
         )}
         {renderStatusBadge(job)}
         <ThumbTile job={job} />
         <div className="h-main">
-          <p className="h-title" title={jobLabel(job)}>
-            {hasPageBadge(job) && (
-              <span className="p-badge">P{job.page_index}</span>
-            )}
+          <p className="h-title" title={label}>
+            {showPage && <span className="p-badge">P{job.page_index}</span>}
             <span className="h-title-text">{job.title}</span>
           </p>
           {renderMeta(job, active)}
@@ -1020,6 +1041,17 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     const someSel = selectionIds.some((id) => selectedIds.has(id));
     const hasFolder = entity.jobs.some((j) => j.output_path);
     const formatTag = historyFormatTag(first);
+    // Under a filter the visible rows may be older than summary.latest; the
+    // row sits in the section of its newest visible child, so show that time.
+    const timeJob = latestHistoryJob(entity.visible) ?? summary.latest;
+    const countBadge = entity.multiPage
+      ? `${summary.total} P`
+      : `${summary.total} 项`;
+    const uploaders = new Set(
+      entity.jobs.map((j) => j.uploader.trim()).filter(Boolean),
+    );
+    const uploaderOverride =
+      !entity.multiPage && uploaders.size > 1 ? "多位 UP 主" : undefined;
     return (
       <Fragment key={`batch-${entity.batchId}`}>
         <div
@@ -1042,20 +1074,20 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
             aria-label="选择批次全部记录"
           />
           {renderBatchBadge(entity)}
-          <ThumbTile job={first} badge={`${summary.total} P`} />
+          <ThumbTile job={first} badge={countBadge} />
           <div
             className="h-main h-click"
             data-action="toggle-expand"
             onClick={() => toggleExpanded(entity.batchId)}
           >
-            <p className="h-title" title={first.title}>
-              <span className="h-title-text">{first.title}</span>
-              <span className="p-badge">{summary.total} P</span>
+            <p className="h-title" title={entity.title}>
+              <span className="h-title-text">{entity.title}</span>
+              <span className="p-badge">{countBadge}</span>
             </p>
             <p className="h-meta">
-              {renderByLine(first)}
+              {renderByLine(first, uploaderOverride)}
               <span className="sep" aria-hidden="true">·</span>
-              <span>{formatHistoryTime(summary.latest)}</span>
+              <span>{formatHistoryTime(timeJob)}</span>
               <span className="sep" aria-hidden="true">·</span>
               <span>
                 完成 {summary.done} / {summary.total}
@@ -1118,7 +1150,9 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
         </div>
         {isExpanded && (
           <div className="h-children">
-            {entity.visible.map((job) => renderRow(job, false))}
+            {entity.visible.map((job) =>
+              renderRow(job, false, entity.multiPage),
+            )}
           </div>
         )}
       </Fragment>

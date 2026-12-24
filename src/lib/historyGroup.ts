@@ -21,9 +21,13 @@ export interface HistoryJobEntity {
 export interface HistoryBatchEntity {
   kind: "batch";
   batchId: string;
-  /** Every non-paused job of the batch, in page order. */
+  /** True when every kid is a page of the same video (multi-P enqueue). */
+  multiPage: boolean;
+  /** Row title: the video title for multi-P, a source label + count for collections. */
+  title: string;
+  /** Every non-paused job of the batch (page order for multi-P, newest first for collections). */
   jobs: DownloadJob[];
-  /** Filtered, windowed rows rendered as expandable children, in page order. */
+  /** Filtered, windowed rows rendered as expandable children (same order rule). */
   visible: DownloadJob[];
   summary: HistoryBatchSummary;
 }
@@ -64,6 +68,20 @@ function createdMs(job: DownloadJob): number {
   return job.created_at ? (parseUtc(job.created_at)?.getTime() ?? 0) : 0;
 }
 
+/** Row with the newest created_at; ties keep the first supplied row. */
+export function latestHistoryJob(jobs: DownloadJob[]): DownloadJob | null {
+  if (jobs.length === 0) {
+    return null;
+  }
+  let latest = jobs[0];
+  for (const job of jobs) {
+    if (createdMs(job) > createdMs(latest)) {
+      latest = job;
+    }
+  }
+  return latest;
+}
+
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
 function dayLabel(day: Date, days: number): string {
@@ -75,6 +93,51 @@ function dayLabel(day: Date, days: number): string {
     return `昨天 · ${md}`;
   }
   return `${md} ${WEEKDAYS[day.getDay()]}`;
+}
+
+/**
+ * True when every kid is a page of the same video (multi-P enqueue). Batch ids
+ * are also minted for collection enqueues (space / favorites / watch-later /
+ * YouTube lists), where every kid is a different video with page_index 1.
+ */
+export function historyBatchIsMultiPage(kids: DownloadJob[]): boolean {
+  if (kids.length < 2) {
+    return false;
+  }
+  const first = kids[0];
+  return kids.every((job) => job.video_id === first.video_id);
+}
+
+function collectionBatchLabel(platform: string, batchId: string): string {
+  if (platform === "youtube") {
+    return "批量下载";
+  }
+  if (batchId.startsWith("batch-favorites-")) {
+    return "收藏夹批量";
+  }
+  if (batchId.startsWith("batch-watchlater-")) {
+    return "稍后再看批量";
+  }
+  return "空间批量";
+}
+
+/**
+ * Display title for a batch row: the first page's video title for a multi-P
+ * batch, or "<source>批量 · N 项" for a collection batch. Mirrors the queue's
+ * group title vocabulary (src/lib/queueGroups.ts).
+ */
+export function historyBatchTitle(kids: DownloadJob[], batchId: string): string {
+  if (kids.length === 0) {
+    return "";
+  }
+  if (historyBatchIsMultiPage(kids)) {
+    const firstPage = kids.reduce(
+      (lowest, job) => (job.page_index < lowest.page_index ? job : lowest),
+      kids[0],
+    );
+    return firstPage.title;
+  }
+  return `${collectionBatchLabel(kids[0].platform, batchId)} · ${kids.length} 项`;
 }
 
 /**
@@ -240,12 +303,16 @@ export function groupHistoryByDate(
       const allKids = byBatch.get(job.batch_id) ?? [job];
       const summary = summarizeHistoryBatch(allKids);
       if (summary) {
+        const historyKids = allKids.filter((k) => k.status !== "paused");
+        const multiPage = historyBatchIsMultiPage(historyKids);
         const entity: HistoryBatchEntity = {
           kind: "batch",
           batchId: job.batch_id,
-          jobs: [...allKids]
-            .filter((k) => k.status !== "paused")
-            .sort((a, b) => a.page_index - b.page_index),
+          multiPage,
+          title: historyBatchTitle(historyKids, job.batch_id),
+          jobs: multiPage
+            ? [...historyKids].sort((a, b) => a.page_index - b.page_index)
+            : [...historyKids].sort((a, b) => createdMs(b) - createdMs(a)),
           visible: [job],
           summary,
         };
@@ -266,7 +333,7 @@ export function groupHistoryByDate(
   const sections: { meta: BucketMeta; section: HistorySection }[] = [];
   for (const bucket of buckets.values()) {
     for (const { entity } of bucket.entities) {
-      if (entity.kind === "batch") {
+      if (entity.kind === "batch" && entity.multiPage) {
         entity.visible.sort((a, b) => a.page_index - b.page_index);
       }
     }

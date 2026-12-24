@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import {
   formatHistoryTime,
   groupHistoryByDate,
+  historyBatchIsMultiPage,
+  historyBatchTitle,
+  latestHistoryJob,
   summarizeHistoryBatch,
 } from "./historyGroup.ts";
 import type { DownloadJob } from "../types.ts";
@@ -190,6 +193,128 @@ test("a batch whose rows span two days renders once under its newest row", () =>
     ["b-p1", "b-p2"],
   );
   assert.equal(entity.summary.total, 2);
+});
+
+test("a filtered batch anchors under its visible row, not a hidden newer sibling", () => {
+  const newerDone = job("b-p2", stampAt(12, 24, 9), {
+    batch_id: "b",
+    page_index: 2,
+    status: "done",
+  });
+  const olderFailed = job("b-p1", stampAt(12, 23, 9), {
+    batch_id: "b",
+    page_index: 1,
+    status: "failed",
+  });
+  const sections = groupHistoryByDate([olderFailed], {
+    now: NOW,
+    allJobs: [newerDone, olderFailed],
+  });
+  assert.deepEqual(
+    sections.map((s) => s.label),
+    ["昨天 · 12月23日"],
+  );
+  const entity = sections[0].entities[0];
+  assert.equal(entity.kind, "batch");
+  if (entity.kind !== "batch") {
+    return;
+  }
+  // Aggregates describe the whole batch, while the displayed time follows
+  // the windowed child the section actually shows.
+  assert.equal(entity.summary.total, 2);
+  assert.equal(latestHistoryJob(entity.visible)?.id, "b-p1");
+});
+
+test("multi-P batches share one video_id, show the video title, and order children by page", () => {
+  const jobs = [
+    job("p2", stampAt(12, 24, 10), { batch_id: "b", page_index: 2, title: "Same" }),
+    job("p1", stampAt(12, 24, 10), { batch_id: "b", page_index: 1, title: "Same" }),
+  ];
+  const sections = groupHistoryByDate(jobs, { now: NOW });
+  const entity = sections[0].entities[0];
+  assert.equal(entity.kind, "batch");
+  if (entity.kind !== "batch") {
+    return;
+  }
+  assert.equal(entity.multiPage, true);
+  assert.equal(entity.title, "Same");
+  assert.deepEqual(
+    entity.jobs.map((j) => j.id),
+    ["p1", "p2"],
+  );
+  assert.deepEqual(
+    entity.visible.map((j) => j.id),
+    ["p1", "p2"],
+  );
+});
+
+test("collection batches label their source and keep children newest first", () => {
+  const jobs = [
+    job("c1", stampAt(12, 24, 9), {
+      batch_id: "batch-favorites-1",
+      video_id: "BV1",
+      title: "第一",
+      uploader: "A",
+    }),
+    job("c2", stampAt(12, 24, 10), {
+      batch_id: "batch-favorites-1",
+      video_id: "BV2",
+      title: "第二",
+      uploader: "B",
+    }),
+  ];
+  const sections = groupHistoryByDate(jobs, { now: NOW });
+  const entity = sections[0].entities[0];
+  assert.equal(entity.kind, "batch");
+  if (entity.kind !== "batch") {
+    return;
+  }
+  assert.equal(entity.multiPage, false);
+  assert.equal(entity.title, "收藏夹批量 · 2 项");
+  assert.deepEqual(
+    entity.visible.map((j) => j.id),
+    ["c2", "c1"],
+  );
+  assert.deepEqual(
+    entity.jobs.map((j) => j.id),
+    ["c2", "c1"],
+  );
+});
+
+test("historyBatchTitle covers each collection source prefix", () => {
+  const yt = [
+    job("y1", stampAt(12, 24, 9), { batch_id: "batch-x", video_id: "YT1", platform: "youtube" }),
+    job("y2", stampAt(12, 24, 10), { batch_id: "batch-x", video_id: "YT2", platform: "youtube" }),
+  ];
+  assert.equal(historyBatchTitle(yt, "batch-x"), "批量下载 · 2 项");
+  const bili = [
+    job("b1", stampAt(12, 24, 9), { batch_id: "batch-space-1", video_id: "BV1" }),
+    job("b2", stampAt(12, 24, 10), { batch_id: "batch-space-1", video_id: "BV2" }),
+  ];
+  assert.equal(historyBatchTitle(bili, "batch-space-1"), "空间批量 · 2 项");
+  const watchLater = [
+    job("w1", stampAt(12, 24, 9), { batch_id: "batch-watchlater-1", video_id: "BV1" }),
+    job("w2", stampAt(12, 24, 10), { batch_id: "batch-watchlater-1", video_id: "BV2" }),
+  ];
+  assert.equal(
+    historyBatchTitle(watchLater, "batch-watchlater-1"),
+    "稍后再看批量 · 2 项",
+  );
+  // A single queued item from a collection is still a batch-shaped row, but
+  // not multi-P.
+  const single = [job("s1", stampAt(12, 24, 9), { batch_id: "batch-space-1", video_id: "BV1" })];
+  assert.equal(historyBatchIsMultiPage(single), false);
+  assert.equal(historyBatchTitle(single, "batch-space-1"), "空间批量 · 1 项");
+});
+
+test("latestHistoryJob picks the newest created_at and tolerates empty input", () => {
+  const rows = [
+    job("old", stampAt(12, 23, 9)),
+    job("new", stampAt(12, 24, 9)),
+    job("mid", stampAt(12, 24, 8)),
+  ];
+  assert.equal(latestHistoryJob(rows)?.id, "new");
+  assert.equal(latestHistoryJob([]), null);
 });
 
 test("summarizeHistoryBatch excludes paused rows and counts active ones", () => {

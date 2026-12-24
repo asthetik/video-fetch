@@ -260,8 +260,11 @@ export function useJobFeed(): JobFeed {
     // reload keeps the row's failure rank (still inside the absence grace
     // window) so a restored failed row returns to its old 最近失败 slot.
     void listen<string>("download://restored", () => {
-      // A restore is a mutation (a row came back): force a fresh fetch.
-      void reload({ force: true });
+      // A restore is a mutation (a row came back): drop any pre-restore
+      // snapshot and debounce a burst (bulk undo restores rows one by one)
+      // into one trailing forced fetch.
+      invalidateInFlightReload();
+      scheduleForcedReload();
     }).then(listeners.track);
 
     return () => {

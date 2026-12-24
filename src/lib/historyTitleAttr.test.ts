@@ -12,7 +12,12 @@ const src = readFileSync(SOURCE, "utf8");
 test("the ellipsized history row title exposes itself via a title tooltip", () => {
   assert.match(
     src,
-    /className="h-title" title=\{jobLabel\(job\)\}/,
-    "the row title must carry title={jobLabel(job)}; ellipsis alone hides the full text",
+    /const label = showPage \? `\$\{job\.title\} · P\$\{job\.page_index\}` : job\.title;/,
+    "row labels carry the P suffix only for multi-P rows",
+  );
+  assert.match(
+    src,
+    /className="h-title" title=\{label\}/,
+    "the row title must carry the full label as a tooltip; ellipsis alone hides the full text",
   );
 });
