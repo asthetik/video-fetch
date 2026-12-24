@@ -1380,6 +1380,97 @@
 }
 
 /* ─── About update card ─── */
+/* The 自动更新 description is revealed from an info icon beside the row
+   label on hover or keyboard focus instead of occupying a permanent line. */
+.set-name-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.set-hint {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.set-hint-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: help;
+}
+
+/* 24px hit target around the 14px glyph without growing the label row. */
+.set-hint-trigger::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+}
+
+.set-hint-trigger:hover {
+  color: var(--ink);
+}
+
+.set-hint-trigger:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+  color: var(--ink);
+}
+
+.set-hint-tip {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 8px);
+  z-index: 10;
+  width: max-content;
+  /* Keeps the bubble inside the settings panel down to narrow layouts: the
+     icon sits 150px from the viewport edge and the panel keeps a 32px margin. */
+  max-width: min(280px, calc(100vw - 182px));
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  background: var(--toast-bg);
+  color: var(--toast-ink);
+  box-shadow: var(--elev-panel);
+  font-size: 12px;
+  line-height: 17px;
+  font-weight: 400;
+  text-align: left;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-50%);
+  transition: opacity var(--micro-ms) var(--ease),
+    visibility var(--micro-ms) var(--ease);
+}
+
+/* Transparent bridge across the 8px gap keeps the bubble hoverable. */
+.set-hint-tip::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -10px;
+  width: 10px;
+}
+
+.set-hint:hover .set-hint-tip,
+.set-hint:focus-within .set-hint-tip {
+  opacity: 1;
+  visibility: visible;
+}
+
 .mcard .set-row.update-block {
   flex-direction: column;
   align-items: stretch;
@@ -1504,6 +1595,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   .about-link {
+    transition: none;
+  }
+
+  .set-hint-tip {
     transition: none;
   }
 }

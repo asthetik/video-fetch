@@ -140,7 +140,7 @@ test("the update card owns the version line and the auto-update switch", () => {
     about,
     /<div className="set-name">版本<\/div>\s*<div className="set-desc">\{copy\.desc\}<\/div>/,
   );
-  assert.match(about, /<div className="set-name">自动更新<\/div>/);
+  assert.match(about, /<div className="set-name-row">\s*<div className="set-name">自动更新<\/div>/);
   assert.match(about, /describeUpdate\(status\)/);
   assert.match(about, /role="switch"[\s\S]{0,400}?aria-checked=\{autoUpdateOn\}/);
   assert.match(
@@ -157,6 +157,76 @@ test("the update card owns the version line and the auto-update switch", () => {
   // version display.
   assert.equal(about.includes("versionLabel"), false);
   assert.doesNotMatch(about, /ver-pill|about-ver/);
+});
+
+test("the auto-update description lives in a hover/focus hint beside the label", () => {
+  assert.match(
+    about,
+    /<button\s+type="button"\s+className="set-hint-trigger"\s+aria-label="自动更新说明"\s+aria-describedby="auto-update-hint"\s*>\s*<Info size=\{14\} strokeWidth=\{1\.8\} aria-hidden="true" \/>\s*<\/button>/,
+  );
+  assert.match(
+    about,
+    /<span\s+className="set-hint-tip"\s+id="auto-update-hint"\s+role="tooltip"\s*>\s*检测到新版本后在后台自动下载；下载完成后提示你重启安装\s*<\/span>/,
+  );
+  // The switch shares the hint as its accessible description.
+  assert.match(
+    about,
+    /role="switch"\s+aria-checked=\{autoUpdateOn\}\s+aria-label="自动更新"\s+aria-describedby="auto-update-hint"/,
+  );
+  const hintStart = about.indexOf('<div className="set-name-row">');
+  const switchStart = about.indexOf('role="switch"', hintStart);
+  const autoUpdateRow = about.slice(hintStart, switchStart);
+  assert.match(autoUpdateRow, /检测到新版本后在后台自动下载；下载完成后提示你重启安装/);
+  assert.doesNotMatch(
+    autoUpdateRow,
+    /className="set-desc"/,
+    "the auto-update row keeps no permanently visible description line",
+  );
+  assert.equal(
+    (about.match(/检测到新版本后在后台自动下载/g) ?? []).length,
+    1,
+    "the auto-update copy appears once, inside the tooltip",
+  );
+  const tip = cssBlock(".set-hint-tip");
+  assert.equal(lastValue(tip, "visibility"), "hidden");
+  assert.equal(lastValue(tip, "opacity"), "0");
+  assert.equal(lastValue(tip, "background"), "var(--toast-bg)");
+  assert.equal(lastValue(tip, "color"), "var(--toast-ink)");
+  assert.equal(
+    lastValue(tip, "max-width"),
+    "min(280px, calc(100vw - 182px))",
+    "the bubble narrows on small viewports instead of overflowing the panel",
+  );
+  assert.equal(lastValue(cssBlock(".set-hint-trigger"), "color"), "var(--ink-3)");
+  assert.equal(
+    lastValue(cssBlock(".set-hint-trigger::before"), "inset"),
+    "-3px",
+    "the trigger pads its 18px glyph to a 24px hit target",
+  );
+  assert.equal(
+    lastValue(cssBlock(".set-hint-tip::before"), "left"),
+    "-10px",
+    "a transparent bridge keeps the bubble hoverable",
+  );
+  for (const selector of [
+    ".set-hint:hover .set-hint-tip",
+    ".set-hint:focus-within .set-hint-tip",
+  ]) {
+    const block = cssBlock(selector);
+    assert.equal(lastValue(block, "opacity"), "1");
+    assert.equal(lastValue(block, "visibility"), "visible");
+  }
+  assert.equal(
+    lastValue(tip, "top"),
+    "50%",
+    "the tooltip opens to the right of the icon, clear of the scroll viewport edge",
+  );
+  assert.equal(lastValue(tip, "left"), "calc(100% + 8px)");
+  assert.match(
+    pages,
+    /@media \(prefers-reduced-motion: reduce\) \{[\s\S]{0,160}?\.set-hint-tip \{\s*transition: none;/,
+    "the tooltip fade respects reduced motion",
+  );
 });
 
 test("all external actions are real buttons wired through openExternal", () => {

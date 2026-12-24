@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Download, ExternalLink, Loader2, RefreshCw } from "lucide-react";
+import { Download, ExternalLink, Info, Loader2, RefreshCw } from "lucide-react";
 import { logUi } from "../../lib/activityLog";
 import { toErrorMessage } from "../../lib/asyncAction";
 import {
@@ -273,9 +273,27 @@ export function AboutSection({
           </div>
           <div className="set-row">
             <div className="set-label">
-              <div className="set-name">自动更新</div>
-              <div className="set-desc">
-                检测到新版本后在后台自动下载；下载完成后提示你重启安装
+              <div className="set-name-row">
+                <div className="set-name">自动更新</div>
+                {/* The hint shows on hover or keyboard focus; Escape closes the
+                    settings modal and unmounts it together with the hint. */}
+                <span className="set-hint">
+                  <button
+                    type="button"
+                    className="set-hint-trigger"
+                    aria-label="自动更新说明"
+                    aria-describedby="auto-update-hint"
+                  >
+                    <Info size={14} strokeWidth={1.8} aria-hidden="true" />
+                  </button>
+                  <span
+                    className="set-hint-tip"
+                    id="auto-update-hint"
+                    role="tooltip"
+                  >
+                    检测到新版本后在后台自动下载；下载完成后提示你重启安装
+                  </span>
+                </span>
               </div>
             </div>
             <div className="set-control">
@@ -284,6 +302,7 @@ export function AboutSection({
                 role="switch"
                 aria-checked={autoUpdateOn}
                 aria-label="自动更新"
+                aria-describedby="auto-update-hint"
                 title="自动更新"
                 className={`switch${autoUpdateOn ? " on" : ""}`}
                 disabled={!settings || !status?.supported}
