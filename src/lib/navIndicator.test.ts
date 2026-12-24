@@ -155,16 +155,16 @@ test("sidebar collapse phases the fade, rail swap and 300ms slide", () => {
   const rail = cssBlock(css, ".sidebar-inner.rail");
   assert.match(rail, /width:\s*var\(--sidebar-rail-w\);/);
   assert.match(rail, /padding:\s*0 10px 6px;/);
-  for (const selector of [
-    ".new-task > svg",
-    ".nav-item > svg",
-    ".sidebar-inner.rail .new-task > svg",
-    ".sidebar-inner.rail .nav-item > svg",
-  ]) {
+  for (const [selector, size] of [
+    [".new-task > svg", 17],
+    [".nav-item > svg", 17],
+    [".sidebar-inner.rail .new-task > svg", 20],
+    [".sidebar-inner.rail .nav-item > svg", 20],
+  ] as const) {
     assert.match(
       cssBlock(css, selector),
-      /width:\s*20px;\s*height:\s*20px;/,
-      `${selector} draws 20px sidebar icons`,
+      new RegExp(`width:\\s*${size}px;\\s*height:\\s*${size}px;`),
+      `${selector} draws a ${size}px sidebar icon`,
     );
   }
   const railItem = cssBlock(css, ".sidebar-inner.rail .nav-item");
@@ -210,10 +210,11 @@ test("sidebar collapse phases the fade, rail swap and 300ms slide", () => {
     "sidebar icon sizes come only from these four rules across all stylesheets",
   );
   for (const { file, selector, body } of sidebarIconRules) {
+    const size = selector.includes(".sidebar-inner.rail") ? 20 : 17;
     assert.match(
       body,
-      /(?:^|;)\s*width:\s*20px;\s*height:\s*20px;/,
-      `${file} ${selector} draws a 20px sidebar icon`,
+      new RegExp(`(?:^|;)\\s*width:\\s*${size}px;\\s*height:\\s*${size}px;`),
+      `${file} ${selector} draws a ${size}px sidebar icon`,
     );
     assert.doesNotMatch(
       body,
@@ -226,12 +227,12 @@ test("sidebar collapse phases the fade, rail swap and 300ms slide", () => {
   assert.match(
     newTaskShortcut,
     /font-size:\s*10px;/,
-    "the shortcut hint keeps Ctrl+N clear of the 20px-icon label",
+    "the shortcut hint keeps Ctrl+N clear of the 17px-icon label",
   );
   assert.match(
     cssBlock(css, ".icon-btn.sidebar-toggle"),
     /padding:\s*0;/,
-    "the sidebar toggle outranks .icon-btn and clears UA padding so its 20px icon fits the 28px button",
+    "the sidebar toggle outranks .icon-btn and clears UA padding so its 17px icon fits the 28px button",
   );
   assert.match(
     cssBlock(css, ".sidebar-inner.rail-in > *"),
@@ -285,18 +286,24 @@ test("Sidebar swaps to the rail layout at the 150ms fade settle", () => {
   );
   assert.match(sidebar, /return \(\) => window\.clearTimeout\(timer\);/);
   assert.match(sidebar, /const animateRail = useRef\(!collapsed\);/);
-  const iconSizes = [...sidebar.matchAll(/\bsize=\{(\d+)\}/g)].map((m) => Number(m[1]));
-  assert.ok(iconSizes.length >= 7, "Sidebar.tsx declares its lucide icon sizes");
-  assert.ok(
-    iconSizes.every((size) => size === 20),
-    "every sidebar icon draws at 20px in both expanded and rail states",
-  );
   const railExpandAt = sidebar.indexOf('className="rail-expand"');
   assert.notEqual(railExpandAt, -1, "Sidebar.tsx lost the rail expand button");
+  const railExpandEnd = sidebar.indexOf("</button>", railExpandAt);
+  assert.ok(railExpandEnd > railExpandAt, "the rail expand button is closed");
+  const railExpand = sidebar.slice(railExpandAt, railExpandEnd);
   assert.match(
-    sidebar.slice(railExpandAt, sidebar.indexOf("</button>", railExpandAt)),
+    railExpand,
     /<PanelLeft size=\{20\}/,
-    "the rail expand toggle draws the same 20px icon as the other rail controls",
+    "the rail expand toggle draws the 20px rail icon",
+  );
+  const expandedIconSizes = [
+    ...sidebar.slice(0, railExpandAt).matchAll(/\bsize=\{(\d+)\}/g),
+    ...sidebar.slice(railExpandEnd).matchAll(/\bsize=\{(\d+)\}/g),
+  ].map((m) => Number(m[1]));
+  assert.ok(expandedIconSizes.length >= 6, "Sidebar.tsx declares its expanded icon sizes");
+  assert.ok(
+    expandedIconSizes.every((size) => size === 17),
+    "every expanded sidebar icon draws at 17px to match the 14px label scale",
   );
 });
 

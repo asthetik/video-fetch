@@ -126,7 +126,7 @@ html[data-theme="dark"] .sidebar {
   justify-content: space-between;
 }
 
-/* Clear the UA button padding so the 20px toggle icon is not squeezed to the
+/* Clear the UA button padding so the 17px toggle icon is not squeezed to the
    .icon-btn 28px box's 16px content width. */
 .icon-btn.sidebar-toggle {
   padding: 0;
@@ -301,8 +301,8 @@ html.is-macos.is-fullscreen .app > .main {
 }
 
 .new-task > svg {
-  width: 20px;
-  height: 20px;
+  width: 17px;
+  height: 17px;
   flex: none;
 }
 
@@ -312,7 +312,7 @@ html.is-macos.is-fullscreen .app > .main {
 
 .new-task-shortcut {
   position: absolute;
-  /* 10px text with a 4px inset keeps Ctrl+N clear of the 20px-icon label;
+  /* 10px text with a 4px inset keeps Ctrl+N clear of the 17px-icon label;
      11px at 8px overlapped the last glyph by about 3px on Windows/Linux. */
   right: 4px;
   top: 50%;
@@ -375,8 +375,8 @@ html.is-macos.is-fullscreen .app > .main {
 }
 
 .nav-item > svg {
-  width: 20px;
-  height: 20px;
+  width: 17px;
+  height: 17px;
   flex: none;
   color: var(--ink);
   stroke-width: 1.6;
