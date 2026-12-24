@@ -68,14 +68,15 @@ tokio = { version = "1.54.2", features = ["test-util"] }
 
 # Cargo's defaults leave a release build unstripped and without LTO, which on
 # Windows means a larger executable for Defender to scan on every launch.
-# `panic = "abort"` is deliberately not set: unwinding runs destructors on
-# the panicking thread, while abort terminates immediately after the panic
-# hook (the hook itself runs either way). Log events are written
-# synchronously and the hook appends directly to the file, so no buffered log
-# lines depend on unwinding.
+# `panic = "unwind"` is pinned rather than left to the default: the download
+# runner polls each job under `catch_unwind` and reports a panic as a task
+# failure, while abort would terminate the process immediately after the
+# panic hook. The hook appends directly to the file and log events are
+# written synchronously, so no buffered log lines depend on unwinding.
 [profile.release]
 codegen-units = 1
 lto = true
+panic = "unwind"
 strip = true
 
 [target.'cfg(unix)'.dependencies]
