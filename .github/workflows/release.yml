@@ -17,11 +17,10 @@ jobs:
   build:
     # Full release builds with bundling; generous against the cold-cache
     # case, but finite: a hung step must not sit on the runner for the
-    # platform default of 360 minutes. Only main-branch release-smoke runs
-    # may warm these buckets (PR runs never save), so a tag without a warm
-    # main entry still compiles cold; cells without a build_timeout of their
-    # own get 60, while the macOS and ARM cells override it because a
-    # cold-cache release build plus bundling there routinely outgrows 60.
+    # platform default of 360 minutes. No CI job warms a release-profile
+    # cache, so cells without a build_timeout of their own get 60; the
+    # macOS and ARM cells override it because a cold-cache release build
+    # plus bundling there routinely outgrows 60.
     timeout-minutes: ${{ matrix.build_timeout || 60 }}
     strategy:
       fail-fast: false
@@ -91,12 +90,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          # The release-profile bucket, shared with ci.yml's release-smoke
-          # main-branch runs. PR runs restore but never save; the
-          # default-branch release-smoke and tag builds are the writers, so a
-          # tag with no warm main entry compiles cold (the macOS and ARM
-          # timeouts budget that). Image-segmented by matrix platform, the
-          # way ci.yml's buckets name the runner image.
+          # The release-profile bucket. Only tag builds write it, and a
+          # GitHub cache entry is visible only to the ref that wrote it and
+          # the default branch, so every new tag compiles cold (the macOS
+          # and ARM timeouts budget that). Image-segmented by matrix
+          # platform, the way ci.yml's buckets name the runner image.
           shared-key: src-tauri-release-${{ matrix.platform }}
 
       - name: Install Tauri Linux deps
