@@ -19,6 +19,7 @@ import { cancelConfirmFor } from "../lib/cancelConfirm";
 import { pendingCancelStillCancelable } from "../lib/pendingCancel";
 import { api } from "../lib/tauri";
 import { filterJobsByPlatform, isActiveStatus } from "../lib/queueJobs";
+import { sourceLabelForPlatform } from "../lib/sources";
 import {
   groupQueueTasks,
   partitionQueueTasks,
@@ -88,15 +89,27 @@ export function DownloadQueue({
   const bulkBusyRef = useRef(false);
 
   const platformScope = platform?.trim();
+  const scopeLabel = platformScope
+    ? (sourceLabelForPlatform(platformScope) ?? platformScope)
+    : null;
   const scopedJobs = useMemo(
     () => filterJobsByPlatform(jobs, platformScope),
     [jobs, platformScope],
   );
-  const otherActiveCount = platformScope
+  const otherActiveJobs = platformScope
     ? jobs.filter(
         (job) => job.platform !== platformScope && isActiveStatus(job.status),
-      ).length
-    : 0;
+      )
+    : [];
+  const otherActiveCount = otherActiveJobs.length;
+  const otherActivePlatforms = [
+    ...new Set(otherActiveJobs.map((job) => job.platform)),
+  ];
+  const otherActiveLabel =
+    otherActivePlatforms.length === 1
+      ? (sourceLabelForPlatform(otherActivePlatforms[0]) ??
+        otherActivePlatforms[0])
+      : null;
   const tasks = groupQueueTasks(scopedJobs);
   // Group dialogs track the live group, not the snapshot captured when the
   // dialog opened: children settle or disappear while it is open.
@@ -519,7 +532,7 @@ export function DownloadQueue({
               disabled={bulkBusy}
               onClick={() => void handlePauseAll()}
             >
-              {platform ? "暂停当前来源" : "全部暂停"}
+              全部暂停
             </button>
           )}
           {resumableCount > 0 && (
@@ -530,7 +543,7 @@ export function DownloadQueue({
               disabled={bulkBusy}
               onClick={() => void handleResumeAll()}
             >
-              {platform ? "继续当前来源" : "全部继续"}
+              全部继续
             </button>
           )}
           {cancellableCount > 0 && (
@@ -543,7 +556,7 @@ export function DownloadQueue({
                 setConfirmCancelAll(true);
               }}
             >
-              {platform ? "取消当前来源" : "全部取消"}
+              全部取消
             </button>
           )}
           {finishedRecordCount > 0 && (
@@ -566,7 +579,9 @@ export function DownloadQueue({
       </div>
       {otherActiveCount > 0 && (
         <p className="queue-other-active">
-          其他来源还有 {otherActiveCount} 个未完成任务，切换到对应来源查看
+          {otherActiveLabel === null
+            ? `其他页面还有 ${otherActiveCount} 个未完成任务，切换到对应页面查看`
+            : `「${otherActiveLabel}」页面还有 ${otherActiveCount} 个未完成任务，切换到该页面查看`}
         </p>
       )}
       {loading && <p className="queue-empty">加载中…</p>}
@@ -612,9 +627,11 @@ export function DownloadQueue({
 
       <ConfirmDialog
         open={confirmCancelAll && active}
-        title={platform ? "取消当前来源下载" : "取消全部下载"}
+        title={
+          scopeLabel ? `取消「${scopeLabel}」的全部下载` : "取消全部下载"
+        }
         message={`将取消 ${cancellableCount} 个未完成的任务（含暂停中的）；未完成任务的已下载部分会被删除，已保存到本地的成品不受影响。`}
-        confirmLabel={platform ? "取消当前来源" : "全部取消"}
+        confirmLabel="全部取消"
         cancelLabel="关闭"
         busy={bulkBusy}
         onCancel={() => {
@@ -694,7 +711,7 @@ export function DownloadQueue({
       <ConfirmDialog
         open={confirmClearDone && active}
         title="清空记录"
-        message={`将清除${platform ? "该来源" : "全部来源"}的 ${finishedRecordCount} 条已完成/失败记录，并同时从下载历史中移除。本地已下载的文件不会被删除。`}
+        message={`将清除${scopeLabel ? `「${scopeLabel}」的` : ""} ${finishedRecordCount} 条已完成/失败记录，并同时从下载历史中移除。本地已下载的文件不会被删除。`}
         confirmLabel="清空"
         cancelLabel="关闭"
         danger

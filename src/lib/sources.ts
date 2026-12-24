@@ -12,8 +12,22 @@ export type SourceId = "bilibili" | "youtube";
 export const SOURCE_IDS = ["bilibili", "youtube"] as const satisfies readonly SourceId[];
 export type EnabledSourceId = (typeof SOURCE_IDS)[number];
 
+function isEnabledSourceId(id: string): id is EnabledSourceId {
+  return (SOURCE_IDS as readonly string[]).includes(id);
+}
+
 export function isSourcePage(page: string): page is EnabledSourceId {
-  return (SOURCE_IDS as readonly string[]).includes(page);
+  return isEnabledSourceId(page);
+}
+
+/** User-facing label for a platform id, or null when no enabled source owns it. */
+export function sourceLabelForPlatform(
+  platform: string | null | undefined,
+): string | null {
+  if (!platform) {
+    return null;
+  }
+  return isEnabledSourceId(platform) ? SOURCE_CONFIGS[platform].label : null;
 }
 
 /** Increment one source's "new download" reset counter without touching others. */
