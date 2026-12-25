@@ -11,7 +11,6 @@ import {
   UPDATE_PROMPT_CHANGE_EVENT,
   backTopBottomPx,
   batchBarFor,
-  liftedBottomPx,
   promptCardFor,
   shouldShowBackTop,
 } from "./backTop.ts";
@@ -25,37 +24,7 @@ test("back-to-top shows only past the 300px scroll threshold", () => {
   assert.equal(shouldShowBackTop(5000), true);
 });
 
-test("lifted bottom parks the button a fixed gap above the measured bar top", () => {
-  // Bar flush with the viewport bottom (57px tall in a 900px viewport).
-  assert.equal(liftedBottomPx(900, 843), 57 + BATCH_BAR_GAP_PX);
-  // A wrapped, taller bar moves its top edge up and lifts the button further.
-  assert.equal(liftedBottomPx(900, 830), 70 + BATCH_BAR_GAP_PX);
-  assert.ok(liftedBottomPx(900, 830) > liftedBottomPx(900, 843));
-  // Scroller bottom padding above the bar (bar top 86px above the bottom).
-  assert.equal(liftedBottomPx(900, 814), 86 + BATCH_BAR_GAP_PX);
-  // Never below the default corner offset.
-  assert.equal(liftedBottomPx(400, 397), BACK_TOP_EDGE_OFFSET_PX);
-  assert.equal(liftedBottomPx(400, 500), BACK_TOP_EDGE_OFFSET_PX);
-});
-
-test("a batch bar scrolled above or near the viewport top falls back to the corner", () => {
-  // Bar off the top (workbench scrolled past): the uncapped lift used to send
-  // the button past the viewport's top edge.
-  assert.equal(liftedBottomPx(900, -40), BACK_TOP_EDGE_OFFSET_PX);
-  assert.equal(liftedBottomPx(900, -1), BACK_TOP_EDGE_OFFSET_PX);
-  assert.equal(liftedBottomPx(900, 0), BACK_TOP_EDGE_OFFSET_PX);
-  // Too high to lift above without leaving the top margin: keep the corner.
-  const safeBarTop =
-    BATCH_BAR_GAP_PX + BACK_TOP_BUTTON_HEIGHT_PX + BACK_TOP_TOP_MARGIN_PX;
-  assert.equal(liftedBottomPx(900, safeBarTop - 1), BACK_TOP_EDGE_OFFSET_PX);
-  assert.equal(
-    liftedBottomPx(900, safeBarTop),
-    900 - BACK_TOP_BUTTON_HEIGHT_PX - BACK_TOP_TOP_MARGIN_PX,
-  );
-  assert.ok(liftedBottomPx(900, safeBarTop) < 900);
-});
-
-test("the button lifts above a visible obstruction taller than the bar", () => {
+test("the button lifts above a visible obstruction sharing its corner", () => {
   assert.equal(backTopBottomPx(900, []), BACK_TOP_EDGE_OFFSET_PX);
   assert.equal(backTopBottomPx(900, [null, undefined]), BACK_TOP_EDGE_OFFSET_PX);
   assert.equal(
@@ -84,11 +53,34 @@ test("the button lifts above a visible obstruction taller than the bar", () => {
     backTopBottomPx(900, [{ top: -20, height: 124 }]),
     BACK_TOP_EDGE_OFFSET_PX,
   );
+  // A bar flush with the bottom of a short viewport lifts less than the
+  // corner offset, and a bar below the viewport lifts nothing: both keep
+  // the corner.
+  assert.equal(
+    backTopBottomPx(400, [{ top: 397, height: 1 }]),
+    BACK_TOP_EDGE_OFFSET_PX,
+  );
+  assert.equal(
+    backTopBottomPx(400, [{ top: 500, height: 1 }]),
+    BACK_TOP_EDGE_OFFSET_PX,
+  );
   // A card taller than the usable band leaves the button in its corner
   // instead of pushing it past the top edge.
   assert.equal(
     backTopBottomPx(900, [{ top: 10, height: 800 }]),
     BACK_TOP_EDGE_OFFSET_PX,
+  );
+  // Too high to lift above without leaving the top margin keeps the corner;
+  // the first liftable top lands exactly on that margin.
+  const safeObstructionTop =
+    BATCH_BAR_GAP_PX + BACK_TOP_BUTTON_HEIGHT_PX + BACK_TOP_TOP_MARGIN_PX;
+  assert.equal(
+    backTopBottomPx(900, [{ top: safeObstructionTop - 1, height: 1 }]),
+    BACK_TOP_EDGE_OFFSET_PX,
+  );
+  assert.equal(
+    backTopBottomPx(900, [{ top: safeObstructionTop, height: 1 }]),
+    900 - BACK_TOP_BUTTON_HEIGHT_PX - BACK_TOP_TOP_MARGIN_PX,
   );
   // Small viewport: the lift above a card still fits the top margin.
   assert.equal(
@@ -154,6 +146,15 @@ test("back-to-top re-measures around the update prompt card", () => {
     prompt,
     /new CustomEvent<boolean>\(UPDATE_PROMPT_CHANGE_EVENT, \{ detail: false \}\)/,
   );
+  // The offset publishes in a layout effect: the card's first painted frame
+  // must already carry the lifted bars and back-to-top position (a passive
+  // effect runs after paint and lets them overlap the card for one frame).
+  assert.match(
+    prompt,
+    /useLayoutEffect\(\(\) => \{\s*if \(!visible\) \{\s*return;\s*\}[\s\S]*?publishOffset\(\);[\s\S]*?new CustomEvent<boolean>\(UPDATE_PROMPT_CHANGE_EVENT, \{ detail: true \}\)/,
+    "the offset publication and the mount announcement must both run in the layout effect",
+  );
+  assert.doesNotMatch(prompt, /\buseEffect\(/);
 });
 
 function stubScope(className: string, bars: Record<string, object>) {

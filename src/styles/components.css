@@ -621,6 +621,7 @@
   .btn,
   .icon-btn,
   .switch,
+  .switch-knob,
   .segment-item,
   .format-select {
     transition: none;

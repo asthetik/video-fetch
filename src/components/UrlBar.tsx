@@ -22,6 +22,10 @@ interface UrlBarProps {
   onDiscard: () => void;
   /** Bumped by 新建下载 / ⌘N: forget the dedup gate and pending attempt. */
   resetSignal?: number;
+  /** Bumped when the parent retires the in-flight resolve without changing
+   * the input (a source switch): the attempt is no longer running, so Enter
+   * and a re-paste must not be told the same URL is still resolving. */
+  discardSignal?: number;
   /** Bumped when another view opens: cancel only an unfired auto-resolve debounce. */
   cancelPendingSignal?: number;
   /** True while the collections workbench covers the source page. */
@@ -42,6 +46,7 @@ export function UrlBar({
   onResolve,
   onDiscard,
   resetSignal,
+  discardSignal,
   cancelPendingSignal,
   collectionsOpen = false,
   focusToken,
@@ -64,6 +69,7 @@ export function UrlBar({
   urlRef.current = url;
   const inputRef = useRef<HTMLInputElement>(null);
   const lastResetRef = useRef(resetSignal ?? 0);
+  const lastDiscardRef = useRef(discardSignal ?? 0);
   const lastCancelRef = useRef(cancelPendingSignal ?? 0);
   const cancelSignalRef = useRef(cancelPendingSignal);
   cancelSignalRef.current = cancelPendingSignal;
@@ -172,6 +178,26 @@ export function UrlBar({
     attemptRef.current += 1;
     resultShownRef.current = false;
   }, [cancelDebounce, resetSignal]);
+
+  // The parent retired the in-flight resolve itself (source switch). The
+  // superseded attempt has no outcome left to wait for: its result is already
+  // dropped, so it must stop counting as in flight — otherwise Enter and a
+  // re-paste of the same link stay ignored until the backend settle of a
+  // resolve nobody is watching. resultShownRef is left alone: it mirrors
+  // whether the screen shows the remembered URL's card, and the switch hides
+  // the page without unmounting that card — a resolve that was in flight
+  // already cleared it when it started.
+  useEffect(() => {
+    if (discardSignal === undefined || lastDiscardRef.current === discardSignal) {
+      return;
+    }
+    lastDiscardRef.current = discardSignal;
+    // A paste debounce still unfired would start its resolve on the hidden
+    // page; the switch retires it like the attempt in flight.
+    cancelDebounce();
+    attemptRef.current += 1;
+    pendingRef.current = null;
+  }, [cancelDebounce, discardSignal]);
 
   useLayoutEffect(() => {
     if (

@@ -1529,6 +1529,17 @@
   border-radius: var(--r-sm);
 }
 
+/* WebKit before Safari 18.2 (and WebKitGTK 2.36) ignores scrollbar-gutter
+   (same fallback as .main in shell.css, placed after the rules it overrides):
+   an always-shown custom scrollbar reserves the 5px slot, so queue rows and
+   release notes do not shift sideways when the list first overflows. */
+@supports not (scrollbar-gutter: stable) {
+  .q-list,
+  .update-notes-scroll {
+    overflow-y: scroll;
+  }
+}
+
 .update-notes-link {
   align-self: flex-start;
   display: inline-flex;
@@ -2100,6 +2111,12 @@
   font: inherit;
   color: inherit;
   text-align: left;
+}
+
+/* .space-list clips overflow, so the row's focus ring draws inset (like
+   .part:focus-visible) instead of being cut off at the list's edges. */
+.space-row-button:focus-visible {
+  outline-offset: -2px;
 }
 
 /* Every playlist row separates from the next and only the final row drops the
@@ -3025,6 +3042,16 @@
 
 .h-expand[aria-expanded="true"] svg {
   transform: rotate(90deg);
+}
+
+/* Placed after the rules above: the history chevron, checkbox and hover
+   actions switch instantly under reduced motion, like the queue chevron. */
+@media (prefers-reduced-motion: reduce) {
+  .h-expand svg,
+  .h-card .h-check,
+  .h-actions .icon-btn {
+    transition: none;
+  }
 }
 
 .h-children {

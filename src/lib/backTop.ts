@@ -74,14 +74,3 @@ export function backTopBottomPx(
   }
   return bottom;
 }
-
-/**
- * Fixed-position `bottom` (px) for a sticky batch bar whose top edge is
- * `barTop`. While the bar is on screen the offset parks the button
- * `BATCH_BAR_GAP_PX` above it, measured rather than hard-coded; a bar scrolled
- * off the top, below the viewport, or too high to lift above leaves the
- * button at the default corner offset.
- */
-export function liftedBottomPx(viewportHeight: number, barTop: number): number {
-  return backTopBottomPx(viewportHeight, [{ top: barTop, height: 1 }]);
-}

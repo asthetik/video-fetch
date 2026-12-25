@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   SOURCE_CONFIGS,
   SOURCE_IDS,
@@ -95,4 +97,62 @@ test("source page rejection enforces ownership and rejects unknown hosts", () =>
     sourceRejectionForUrl("youtube", "【分享】https://youtu.be/dQw4w9WgXcQ") ?? "",
     /请粘贴/,
   );
+});
+
+// The Rust classifiers (platform_for_url -> is_bilibili_url / is_youtube_host)
+// and these TS allowlists route the same pasted URL independently. A host
+// added to one side only makes the frontend refuse a URL the backend accepts
+// or accept one the backend answers Unknown for, so the sets are pinned to
+// each other through the source text.
+const SOURCES_TS = readFileSync(join(import.meta.dirname, "sources.ts"), "utf8");
+const PLATFORM_RS = join(import.meta.dirname, "..", "..", "src-tauri", "src", "platform");
+const YOUTUBE_RS = readFileSync(join(PLATFORM_RS, "youtube.rs"), "utf8");
+const BILIBILI_RS = readFileSync(join(PLATFORM_RS, "bilibili.rs"), "utf8");
+
+function literals(block: string): string[] {
+  return [...block.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+}
+
+function tsHosts(name: string): string[] {
+  const m = SOURCES_TS.match(
+    new RegExp(`const ${name} = new Set\\(\\[([\\s\\S]*?)\\]\\);`),
+  );
+  assert.ok(m, `sources.ts must keep the ${name} set literal`);
+  return literals(m[1]);
+}
+
+test("TS host allowlists mirror the Rust classifiers' hosts", () => {
+  const youtube = YOUTUBE_RS.match(
+    /const YOUTUBE_HOSTS:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/,
+  );
+  assert.ok(youtube, "youtube.rs must keep the YOUTUBE_HOSTS slice");
+  assert.deepEqual(
+    [...tsHosts("YOUTUBE_HOSTS")].sort(),
+    [...literals(youtube[1])].sort(),
+    "a YouTube host must be added to YOUTUBE_HOSTS and sources.ts together",
+  );
+
+  // Bilibili video/short hosts live in the is_bilibili_url matches! arm; the
+  // space host is classified by parse_space_mid and routes to the same page.
+  const video = BILIBILI_RS.match(
+    /fn is_bilibili_url[\s\S]*?matches!\(\s*host\.as_str\(\),\s*([\s\S]*?)\)\s*\}/,
+  );
+  assert.ok(video, "bilibili.rs is_bilibili_url must keep its host matches! arm");
+  const space = BILIBILI_RS.match(
+    /fn parse_space_mid\([\s\S]*?normalized_host\(&parsed\) != "([^"]+)"/,
+  );
+  assert.ok(space, "bilibili.rs parse_space_mid must keep its space host check");
+  assert.deepEqual(
+    [...tsHosts("BILIBILI_HOSTS")].sort(),
+    [...literals(video[1]), space[1]].sort(),
+    "a Bilibili host must be added to the Rust classifier and sources.ts together",
+  );
+
+  // Every Rust-accepted host must also route at runtime, not just in text.
+  for (const host of literals(youtube[1])) {
+    assert.equal(sourceIdForUrl(`https://${host}/x`), "youtube", host);
+  }
+  for (const host of [...literals(video[1]), space[1]]) {
+    assert.equal(sourceIdForUrl(`https://${host}/x`), "bilibili", host);
+  }
 });

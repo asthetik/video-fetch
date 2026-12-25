@@ -19,17 +19,6 @@ const FOCUSABLE_SELECTOR = [
 // nested ConfirmDialog/LogoutConfirmDialog does not fight the settings modal
 // underneath and closing it returns focus to the outer panel's control.
 const modalStack: symbol[] = [];
-const modalPanels = new Map<symbol, HTMLElement | null>();
-
-/** True when `panel` owns the topmost open modal. Escape handlers and nested
- * dialogs use this so only the top layer consumes the key. */
-export function isTopModal(panel: HTMLElement | null): boolean {
-  if (!panel) {
-    return false;
-  }
-  const top = modalStack[modalStack.length - 1];
-  return top !== undefined && modalPanels.get(top) === panel;
-}
 
 export function useModalFocus(
   open: boolean,
@@ -52,7 +41,6 @@ export function useModalFocus(
     restoreTokenRef.current += 1;
     const restoreToken = restoreTokenRef.current;
     const entry = Symbol("modal");
-    modalPanels.set(entry, panelRef.current);
     modalStack.push(entry);
     const isTop = () => modalStack[modalStack.length - 1] === entry;
     const active =
@@ -145,7 +133,6 @@ export function useModalFocus(
       if (index !== -1) {
         modalStack.splice(index, 1);
       }
-      modalPanels.delete(entry);
       const previous = previousRef.current;
       // Only the topmost modal hands focus back: a nested dialog closing
       // returns to the control inside the outer modal, while an outer modal

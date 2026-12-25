@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { Download } from "lucide-react";
 import { UPDATE_PROMPT_CHANGE_EVENT } from "../lib/backTop";
 import { promptJobsWarning, promptVisible } from "../lib/updateUi";
@@ -26,11 +26,14 @@ export function UpdatePrompt({
 }: UpdatePromptProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const visible = status !== null && promptVisible(status, dismissedVersion);
-  // Announced after commit so listeners re-measure while the card is in the
-  // DOM (mount) and after it left (cleanup), matching what they can query.
-  // The measured height also drives `--update-prompt-offset`, which lifts
-  // bottom-anchored controls (batch bars, logs jump button) clear of the card.
-  useEffect(() => {
+  // Runs in a layout effect so the card's first painted frame already lifts
+  // the bottom-anchored controls (batch bars, logs jump button) that read
+  // `--update-prompt-offset`; a passive effect runs after paint and lets
+  // them overlap the card for one frame. The mount/unmount event is sent
+  // from the same effect: React has committed the card DOM by then (on
+  // cleanup it has already removed the card), so listeners re-measure
+  // against what they can query.
+  useLayoutEffect(() => {
     if (!visible) {
       return;
     }
