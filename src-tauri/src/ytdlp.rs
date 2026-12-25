@@ -1767,8 +1767,9 @@ pub(crate) async fn run_registered_output_checked(
 /// registration it reads the job's stop flag, because a stop that landed
 /// before the registration left `kill_download` no entry to reap.
 ///
-/// Every kill of the child goes through [`kill_entry_async`]: on Windows a
-/// kill is a `taskkill` spawn-wait, which must not park the async worker
+/// Every kill of the child goes through [`kill_entry_async`]: the kill
+/// blocks on the OS (`taskkill` on Windows; on Unix the group is stopped and
+/// left to settle before the SIGKILL), so it must not park the async worker
 /// polling this future (the same rule as [`kill_download`]).
 pub(crate) async fn run_registered_output_as(
     children: &DownloadChildren,
@@ -2856,10 +2857,11 @@ pub(crate) fn register_child(
 }
 
 /// Run `kill` where it cannot park an async worker. A kill that blocks on the
-/// OS (`blocking`: the Windows `taskkill` spawn-wait) goes to the blocking
-/// pool whenever a runtime drives the calling thread — the rule
-/// [`kill_entry_async`] encodes; without a runtime it runs inline, as a
-/// fire-and-forget kill always does.
+/// OS (`blocking`: the Windows `taskkill` spawn-wait, and on Unix the group
+/// stop-settle before the SIGKILL) goes to the blocking pool whenever a
+/// runtime drives the calling thread — the rule [`kill_entry_async`]
+/// encodes; without a runtime it runs inline, as a fire-and-forget kill
+/// always does.
 fn dispatch_kill(blocking: bool, kill: impl FnOnce() + Send + 'static) {
     if blocking && let Ok(runtime) = tokio::runtime::Handle::try_current() {
         runtime.spawn_blocking(kill);
@@ -2869,12 +2871,11 @@ fn dispatch_kill(blocking: bool, kill: impl FnOnce() + Send + 'static) {
 }
 
 /// Kill a child refused by a sealed registry. The callers are synchronous, so
-/// on Windows — where the kill is a `taskkill` spawn-wait — it is handed to
-/// the blocking pool whenever a runtime is driving, instead of parking the
-/// async worker that is registering. The Unix group SIGKILL is
-/// fire-and-forget and runs inline.
+/// the blocking kill — `taskkill` on Windows; the group stop-settle on Unix —
+/// is handed to the blocking pool whenever a runtime is driving, instead of
+/// parking the async worker that is registering.
 fn kill_sealed_child(child: tokio::process::Child) {
-    dispatch_kill(cfg!(windows), move || {
+    dispatch_kill(true, move || {
         let mut child = child;
         let _ = kill_child_process_tree(&mut child);
     })
@@ -3019,7 +3020,7 @@ pub enum KillOutcome {
     /// No live child was registered for the job.
     NoChild,
     /// The whole tree is confirmed dead (Windows: `taskkill /T` succeeded;
-    /// Unix: the group SIGKILL landed).
+    /// Unix: the group stop-and-kill rounds landed).
     TreeConfirmed,
     /// Only the direct child could be signalled (the `start_kill` fallback);
     /// grandchildren may survive it.
@@ -3027,9 +3028,9 @@ pub enum KillOutcome {
 }
 
 /// Kill and unregister whatever child is registered for this job. Async so the
-/// Windows `taskkill` spawn-wait never parks the caller's thread (an async
-/// command's worker during cancel/pause, or a runner's task). The registry lock
-/// is released before the kill: a std mutex guard must not live across the await.
+/// blocking kill never parks the caller's thread (an async command's worker
+/// during cancel/pause, or a runner's task). The registry lock is released
+/// before the kill: a std mutex guard must not live across the await.
 pub async fn kill_download(children: &DownloadChildren, job_id: &str) -> KillOutcome {
     let entry = {
         // Poison recovery, same rule as kill_download_blocking: a panicked
@@ -3055,7 +3056,8 @@ pub async fn kill_download(children: &DownloadChildren, job_id: &str) -> KillOut
 
 /// Blocking variant of `kill_download` for the exit teardown: it runs on the
 /// main thread with no async runtime to await on, and must not leave the
-/// process tree behind.
+/// process tree behind. The kill — on Unix the stop-settle rounds included —
+/// runs inline.
 pub fn kill_download_blocking(children: &DownloadChildren, job_id: &str) -> bool {
     let entry = {
         // Same recovery as the exit sweep's snapshot: a poisoned lock must
@@ -3073,21 +3075,14 @@ pub fn kill_download_blocking(children: &DownloadChildren, job_id: &str) -> bool
     false
 }
 
-/// Kill one registered child's whole process tree off the registry lock. On
-/// Windows the kill blocks on `taskkill`, so it runs on the blocking pool; the
-/// Unix group SIGKILL is fire-and-forget and runs inline. Returns whether the
-/// whole tree is confirmed dead.
+/// Kill one registered child's whole process tree off the registry lock. The
+/// kill blocks on the OS on both platforms — `taskkill` on Windows, the
+/// group stop-settle on Unix — so it runs on the blocking pool instead of
+/// parking an async worker. Returns whether the whole tree is confirmed dead.
 async fn kill_entry_async(mut entry: RegisteredChild) -> bool {
-    #[cfg(windows)]
-    {
-        tokio::task::spawn_blocking(move || kill_child_process_tree(&mut entry.child))
-            .await
-            .unwrap_or(false)
-    }
-    #[cfg(unix)]
-    {
-        kill_child_process_tree(&mut entry.child)
-    }
+    tokio::task::spawn_blocking(move || kill_child_process_tree(&mut entry.child))
+        .await
+        .unwrap_or(false)
 }
 
 /// Terminate yt-dlp and any children (e.g. ffmpeg), reporting whether the
@@ -3104,19 +3099,76 @@ fn kill_child_process_tree(child: &mut tokio::process::Child) -> bool {
         #[cfg(unix)]
         {
             // The child is a process-group leader (spawned with process_group(0)):
-            // SIGKILL to -pgid reaches the PyInstaller second stage and ffmpeg.
+            // the group kill reaches the PyInstaller second stage and ffmpeg.
             // Only a confirmed group kill returns true; a failed one (e.g. a sandbox
             // denying negative-pid signals) falls through so the direct child is
             // still signalled instead of reporting a kill that never landed.
-            // SAFETY: kill(2) with a negative pid targets the group; the group
-            // belongs to the child we spawned, never to this process.
-            if unsafe { libc::kill(-(pid as i32), libc::SIGKILL) } == 0 {
+            if kill_process_group(pid as i32) {
                 return true;
             }
         }
     }
     let _ = child.start_kill();
     false
+}
+
+/// How long a SIGSTOPped group is left to settle before the group SIGKILL:
+/// long enough for a fork already in flight to finish inside the stopped
+/// group, short enough that cancel and pause still feel immediate.
+#[cfg(unix)]
+const GROUP_STOP_SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Signal the process group `pgid`, reporting whether the call succeeded.
+#[cfg(unix)]
+fn signal_process_group(pgid: i32, signal: i32) -> bool {
+    // SAFETY: every kill(2) goes through here with a negative pid, which
+    // targets the process group the child we spawned leads (process_group(0)
+    // at spawn); it never names this process or an unrelated group.
+    let result = unsafe { libc::kill(-pgid, signal) };
+    result == 0
+}
+
+/// Stop and kill the process group `pgid` (the direct child leads it,
+/// spawned with `process_group(0)`), reporting whether the group kill landed.
+///
+/// SIGKILL reaches only the members that exist when the walk runs. A member
+/// that is inside `fork()` at that instant dies, and the child it is
+/// creating is born after the walk, inherits the group and keeps running as
+/// an orphan holding the pipes its parent left open. Freezing the group
+/// with SIGSTOP first stops every member from running user code — an
+/// in-flight fork finishes inside the stopped group — and the SIGKILL after
+/// the settle wait covers the new member too.
+#[cfg(unix)]
+fn kill_process_group(pgid: i32) -> bool {
+    if !signal_process_group(pgid, libc::SIGSTOP) {
+        // Nothing could be stopped (the group is gone, or the stop was
+        // refused): the plain group SIGKILL is the pre-existing fallback.
+        return signal_process_group(pgid, libc::SIGKILL);
+    }
+    std::thread::sleep(GROUP_STOP_SETTLE);
+    if !signal_process_group(pgid, libc::SIGKILL) {
+        // Never leave the group frozen behind a kill that did not land.
+        let _ = signal_process_group(pgid, libc::SIGCONT);
+        return false;
+    }
+    // A member forked while the SIGSTOP was being taken never saw the stop:
+    // if it was itself mid-fork when the SIGKILL landed, its child missed
+    // both signals. Anything still answering in the group (such a survivor,
+    // or a member not yet reaped) gets one more full stop-settle-kill round.
+    // A group of corpses only answers EPERM for group signals on macOS, so
+    // the probe skips the round there once everything is a zombie.
+    if signal_process_group(pgid, 0) && signal_process_group(pgid, libc::SIGSTOP) {
+        std::thread::sleep(GROUP_STOP_SETTLE);
+        if !signal_process_group(pgid, libc::SIGKILL) {
+            // The first kill already landed and proved the permission, so a
+            // failure here is never a live member refusing the signal: the
+            // members stopped above were on their way out and are corpses
+            // now (macOS answers EPERM for a zombie-only group). Release any
+            // stop that took and keep the confirmed outcome.
+            let _ = signal_process_group(pgid, libc::SIGCONT);
+        }
+    }
+    true
 }
 
 /// `taskkill /PID <pid> /T /F` from the absolute System32 path: a bare
@@ -5908,6 +5960,99 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         let _ = child.wait().await.unwrap();
     }
 
+    /// A group SIGKILL reaches only the members that exist when the walk
+    /// runs: a member inside `fork()` when the signal is taken dies while
+    /// the child it is creating is born after the walk and keeps running as
+    /// an orphan. The fake yt-dlp keeps forking children that inherit its
+    /// stdout and outlive the assertion deadline; it holds a large heap so
+    /// each fork lasts long enough for the race to be hit within a few
+    /// rounds. Every kill must close the stdout pipe promptly — an escaped
+    /// child holds the write end open for its whole lifetime.
+    ///
+    /// Value: protects=the SIGSTOP-settle-SIGKILL rounds in
+    /// kill_process_group; fails_when=the group is killed without being
+    /// stopped first (a child forked at the kill escapes and holds the pipe
+    /// open past the deadline; dropping the settle wait while the retry round
+    /// remains is not independently pinned here because that round kills its
+    /// survivor); why_new=the unix kill was a single fire-and-forget SIGKILL
+    /// and no test killed a child that was forking; seam=none
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_group_kill_closes_the_pipes_of_a_child_that_keeps_forking() {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::io::AsyncReadExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp");
+        let ready = dir.path().join("ready");
+        std::fs::write(
+            &script,
+            concat!(
+                "#!/usr/bin/env python3\n",
+                "import os, sys\n",
+                "pad = bytearray(128 * 1024 * 1024)\n",
+                "for i in range(0, len(pad), 4096):\n",
+                "    pad[i] = 1\n",
+                "open(sys.argv[1], 'w').close()\n",
+                "while True:\n",
+                "    pid = os.fork()\n",
+                "    if pid == 0:\n",
+                "        os.execvp('sleep', ['sleep', '6'])\n",
+                "    os.waitpid(-1, os.WNOHANG)\n",
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        const ROUNDS: usize = 12;
+        for round in 0..ROUNDS {
+            let _ = std::fs::remove_file(&ready);
+            let children: DownloadChildren = Arc::new(ChildRegistry::new());
+            let mut cmd = tokio::process::Command::new(&script);
+            cmd.arg(&ready);
+            cmd.stdout(Stdio::piped());
+            cmd.stderr(Stdio::null());
+            cmd.kill_on_drop(true);
+            cmd.process_group(0);
+            let mut child = cmd.spawn().unwrap();
+            let mut stdout = child.stdout.take().expect("piped stdout");
+            register_child(&children, "job-fork-race", 1, child).expect("registration");
+
+            let ready_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+            while !ready.exists() {
+                assert!(
+                    tokio::time::Instant::now() < ready_deadline,
+                    "round {round}: the fake yt-dlp never reached its fork loop (python3 on PATH?)"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            // Let it sit in the fork loop so the kill lands mid-fork rather
+            // than during interpreter startup.
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+
+            assert_eq!(
+                kill_download(&children, "job-fork-race").await,
+                KillOutcome::TreeConfirmed,
+                "round {round}: the group kill must be confirmed"
+            );
+            let closed = tokio::time::timeout(std::time::Duration::from_millis(1500), async {
+                let mut buf = [0u8; 256];
+                loop {
+                    match stdout.read(&mut buf).await {
+                        Ok(0) => break,
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                }
+            })
+            .await;
+            assert!(
+                closed.is_ok(),
+                "round {round}: a child forked during the kill escaped and kept the stdout pipe open"
+            );
+        }
+    }
+
     /// B18: a reaped child has no pid, so no group exists to kill — the
     /// direct-child fallback is the only option and must report degraded.
     #[cfg(unix)]
@@ -6218,10 +6363,10 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
     }
 
     /// A kill that blocks on the OS leaves the async worker whenever a runtime
-    /// drives the calling thread: the Windows sealed-registry kill is a
-    /// `taskkill` spawn-wait that must not park the worker that is registering
-    /// (the rule `kill_entry_async` encodes). A fire-and-forget kill — the
-    /// Unix group SIGKILL — runs inline either way.
+    /// drives the calling thread: the sealed-registry kill (`taskkill` on
+    /// Windows, the group stop-settle rounds on Unix) must not park the
+    /// worker that is registering (the rule `kill_entry_async` encodes). A
+    /// fire-and-forget kill runs inline either way.
     #[tokio::test]
     async fn a_blocking_kill_runs_on_the_blocking_pool_under_a_runtime() {
         fn killer_of(blocking: bool) -> std::thread::ThreadId {
