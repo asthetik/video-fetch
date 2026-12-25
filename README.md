@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/home.png" alt="Video Fetch 主界面：粘贴视频链接后选择清晰度与分 P，一键加入下载队列" width="820" />
+  <img src="docs/images/demo.gif" alt="Video Fetch 功能导览：主界面、YouTube 频道与下载历史" width="820" />
 </p>
 
 <p align="center"><sub>界面预览 · 示例数据</sub></p>
@@ -70,25 +70,6 @@
 - **文件命名**：支持自定义文件名模板，并可实时预览。
 - **自动更新**：可在「设置 → 关于」开启（默认关闭）。
 - **开箱即用**：yt-dlp、ffmpeg 与 Deno 随安装包提供，无需额外配置。
-
-## 界面预览
-
-<p align="center">
-  <img src="docs/images/demo.gif" alt="Video Fetch 功能导览：主界面、YouTube 频道与下载历史" width="720" />
-</p>
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/youtube.png" alt="Video Fetch YouTube 频道视图：视频 / Shorts / 直播 / 播放列表页签与跨页勾选" width="100%" />
-      <br /><sub>YouTube 频道 · 四个页签与跨页勾选</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/images/history.png" alt="Video Fetch 下载历史：搜索、状态筛选与批量管理" width="100%" />
-      <br /><sub>下载历史 · 搜索、筛选与批量管理</sub>
-    </td>
-  </tr>
-</table>
 
 ## 安装
 
