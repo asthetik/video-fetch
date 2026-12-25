@@ -4,9 +4,12 @@ import {
   computeWorkbenchGeometry,
   inputTypeBlocksEscape,
   isEscapeBlockedTarget,
+  isFocusInBatchBar,
   isImeComposing,
+  isSearchSubmitKey,
   isWorkbenchHeadStuck,
   pageShellTransformOffset,
+  revealAboveBatchBar,
   shouldCloseWorkbenchOnEscape,
   workbenchOffsetTop,
   type EscapeCloseContext,
@@ -149,6 +152,27 @@ test("IME guard catches WebKit's post-composition keyCode 229 keydown", () => {
   assert.equal(isImeComposing({ isComposing: false, keyCode: 13 }), false);
 });
 
+test("search submits on Enter only outside an IME composition", () => {
+  assert.equal(
+    isSearchSubmitKey({ key: "Enter", isComposing: false, keyCode: 13 }),
+    true,
+  );
+  assert.equal(
+    isSearchSubmitKey({ key: "Enter", isComposing: true, keyCode: 13 }),
+    false,
+    "the Enter inside a composition must not search",
+  );
+  assert.equal(
+    isSearchSubmitKey({ key: "Enter", isComposing: false, keyCode: 229 }),
+    false,
+    "WebKit's composition-confirming Enter must not search",
+  );
+  assert.equal(
+    isSearchSubmitKey({ key: "a", isComposing: false, keyCode: 65 }),
+    false,
+  );
+});
+
 test("only text-entry inputs block Escape", () => {
   for (const type of [null, "", "text", "search", "url", "email", "password"]) {
     assert.equal(inputTypeBlocksEscape(type), true, String(type));
@@ -211,4 +235,64 @@ test("Escape is blocked on text controls, dialogs, and editable hosts", () => {
   } finally {
     globals.Element = previousElement;
   }
+});
+
+test("revealAboveBatchBar clears a stuck batch bar and ignores a bar in flow", () => {
+  // Viewport bottom 800 with a 57px bar stuck to it: the element aligned to
+  // the bottom edge by scrollIntoView sits under the bar.
+  let scrollTop = 300;
+  const scroller = {
+    get scrollTop() {
+      return scrollTop;
+    },
+    set scrollTop(value: number) {
+      scrollTop = value;
+    },
+  };
+  const bar = { getBoundingClientRect: () => ({ top: 743, bottom: 800 }) };
+  const scope = {
+    querySelector(selector: string) {
+      return selector.includes("batch-bar") ? bar : null;
+    },
+    closest(selector: string) {
+      return selector === ".main" ? scroller : null;
+    },
+  };
+  const element = (bottom: number) =>
+    ({
+      getBoundingClientRect: () => ({ top: bottom - 19, bottom }),
+      closest(selector: string) {
+        return selector.includes("workbench") ? scope : null;
+      },
+    }) as unknown as HTMLElement;
+  revealAboveBatchBar(element(800));
+  assert.equal(scrollTop, 357, "scrolls on by the bar height");
+  // Already clear of the bar, or below it in flow: nothing to correct.
+  revealAboveBatchBar(element(743));
+  revealAboveBatchBar(element(860));
+  assert.equal(scrollTop, 357);
+  const noBar = {
+    querySelector() {
+      return null;
+    },
+    closest(selector: string) {
+      return selector === ".main" ? scroller : null;
+    },
+  };
+  const orphan = {
+    getBoundingClientRect: () => ({ top: 781, bottom: 800 }),
+    closest(selector: string) {
+      return selector.includes("workbench") ? noBar : null;
+    },
+  } as unknown as HTMLElement;
+  revealAboveBatchBar(orphan);
+  assert.equal(scrollTop, 357, "without a mounted bar nothing occludes the element");
+});
+
+test("focus hand-off only triggers for focus inside a sticky batch bar", () => {
+  const inside = { closest: () => ({}) } as unknown as Element;
+  const outside = { closest: () => null } as unknown as Element;
+  assert.equal(isFocusInBatchBar(inside), true);
+  assert.equal(isFocusInBatchBar(outside), false);
+  assert.equal(isFocusInBatchBar(null), false);
 });

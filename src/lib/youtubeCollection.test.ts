@@ -147,7 +147,7 @@ test("playlists header hides the zero count until the first page settles", () =>
   );
   assert.match(
     playlists,
-    /\{showCount && \(\s*<div className="space-header">\s*<h2 className="page-title" tabIndex=\{-1\}>\s*\{total !== null\s*\? `共 \$\{total\} 个播放列表`\s*: `已加载 \$\{items\.length\} 个播放列表`\}\s*<\/h2>\s*<\/div>\s*\)\}/,
+    /\{showCount && \(\s*<div className="space-header">\s*<h2 className="page-title" tabIndex=\{-1\} ref=\{titleRef\}>\s*\{total !== null\s*\? `共 \$\{total\} 个播放列表`\s*: `已加载 \$\{items\.length\} 个播放列表`\}\s*<\/h2>\s*<\/div>\s*\)\}/,
   );
   assert.equal(
     (playlists.match(/<div className="space-header">/g) ?? []).length,
@@ -193,8 +193,8 @@ test("load-more failures render at the load-more position, not above the list", 
     );
     assert.match(
       src,
-      /function retryFailedRequest\(\) \{\s*const failed = failedReqRef\.current;\s*void loadPage\(failed\.page, failed\.append\);\s*\}/,
-      `${name}: retry must re-issue the exact failed request`,
+      /function retryFailedRequest\(\) \{\s*if \(titleRef\.current === null\) \{\s*pendingRetryFocusRef\.current = true;\s*\} else \{\s*titleRef\.current\.focus\(\{ preventScroll: true \}\);\s*\}\s*const failed = failedReqRef\.current;\s*void loadPage\(failed\.page, failed\.append\);\s*\}/,
+      `${name}: retry must re-issue the exact failed request behind the focus hand-off`,
     );
   }
 });
@@ -272,8 +272,8 @@ test("back-to-top appears past the threshold and clears the measured obstruction
   );
   // Headings that receive the handoff focus must accept programmatic focus.
   assert.match(container, /<h2 className="page-title" tabIndex=\{-1\}>/);
-  assert.match(playlists, /<h2 className="page-title" tabIndex=\{-1\}>/);
-  assert.match(view, /<h2 className="page-title" tabIndex=\{-1\}>/);
+  assert.match(playlists, /<h2 className="page-title" tabIndex=\{-1\} ref=\{titleRef\}>/);
+  assert.match(view, /<h2 className="page-title" tabIndex=\{-1\} ref=\{titleRef\}>/);
   assert.match(
     backTop,
     /button\.style\.bottom =\s*bottom > BACK_TOP_EDGE_OFFSET_PX \? `\$\{bottom\}px` : "";/,
@@ -302,6 +302,16 @@ test("playlist row separators survive the space-row last-child rule", () => {
   assert.match(
     pagesCss,
     /\.space-list > li:last-child > \.space-row-button \{\s*border-bottom: none;\s*\}/,
+  );
+});
+
+test("playlist rows show an inset keyboard focus ring inside the clipped list", () => {
+  // .space-list clips overflow, so the global outline (+2px offset) is cut
+  // off at the list's edges; the row draws its ring inset like .part.
+  assert.match(pagesCss, /\.space-list \{[^}]*overflow: hidden;/);
+  assert.match(
+    pagesCss,
+    /\.space-row-button:focus-visible \{\s*outline-offset: -2px;\s*\}/,
   );
 });
 

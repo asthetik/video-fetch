@@ -42,6 +42,15 @@ test("source switching retires hidden resolves and keys the shared queue", () =>
   const block = /if \(otherSourceActive && !prev\) \{([\s\S]*?)\n    \}/.exec(home)?.[1];
   assert.ok(block, "HomePage must retire in-flight resolves on source switch");
   assert.match(block, /discardResolve\(\);/);
+  // The input still holds the URL when the page returns: without retiring
+  // UrlBar's pending attempt too, Enter and a re-paste are gated as "already
+  // resolving" until the superseded backend resolve settles.
+  assert.match(
+    block,
+    /discardResolve\(\);\s*setDiscardSignal\(\(n\) => n \+ 1\);/,
+    "the same effect must bump the UrlBar discard signal",
+  );
+  assert.match(home, /<UrlBar[\s\S]{0,600}?discardSignal=\{discardSignal\}/);
   assert.match(app, /sourceKey=\{activeSource \?\? "global"\}/);
 });
 

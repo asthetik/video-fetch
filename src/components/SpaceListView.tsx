@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toErrorMessage } from "../lib/asyncAction";
+import { isFocusInBatchBar, isSearchSubmitKey } from "../lib/bilibiliScroll";
 import { Search } from "lucide-react";
 import { formatDate, formatDuration, formatPlayCount } from "../lib/spaceFormat";
 import { selectionAfterFilterChange } from "../lib/spaceSelection";
@@ -29,6 +30,10 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
   const [error, setError] = useState<string | null>(null);
   const [moreError, setMoreError] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
+  // Batch enqueue failures are not list failures: the list retry button re-issues
+  // the last page request, so this error renders without it and the kept
+  // selection lets the user enqueue the selection again.
+  const [enqueueError, setEnqueueError] = useState<string | null>(null);
   const [summary, setSummary] = useState<string | null>(null);
   const [failedItems, setFailedItems] = useState<{ bvid: string; error: string }[]>([]);
   const requestIdRef = useRef(0);
@@ -37,6 +42,12 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
   // load-more must re-append, not replace the accumulated pages with one.
   const failedReqRef = useRef<{ pn: number; append: boolean }>({ pn: 1, append: false });
   const summaryRef = useRef<HTMLParagraphElement>(null);
+  const enqueueErrorRef = useRef<HTMLParagraphElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  // Set when clearing the selection unmounts a batch bar that holds focus;
+  // the summary takes focus once it commits.
+  const pendingSummaryFocusRef = useRef(false);
   const {
     selected,
     selectedRef,
@@ -101,6 +112,7 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
     setItems([]);
     setSummary(null);
     setFailedItems([]);
+    setEnqueueError(null);
     setMoreError(null);
     // A keyword/order change replaces the visible rows; drop the selection so
     // the batch bar never acts on rows the user can no longer see.
@@ -131,9 +143,18 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
     setKeyword(value.trim());
   }
 
+  /** The empty-state clear button unmounts with its message; the search box
+   * it empties takes focus before the rows return. */
+  function clearSearch() {
+    searchInputRef.current?.focus({ preventScroll: true });
+    setKeyword("");
+    setSearchInput("");
+  }
+
   async function handleBatchSubmit(formatId: string, audioFormat: string | null) {
     setDialogOpen(false);
     setSummary(null);
+    setEnqueueError(null);
     setFailedItems([]);
     try {
       const result = await api.bilibiliEnqueueBatch({
@@ -157,29 +178,52 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
         `已入队 ${result.enqueued} 个，跳过已存在 ${result.skipped_existing} 个，队列重复 ${result.skipped_active} 个${failedNote}`,
       );
       setFailedItems(result.failed);
+      // The dialog restored focus to the enqueue button inside the bar the clear is
+      // about to unmount; hand it to the summary instead of the page body.
+      if (isFocusInBatchBar(document.activeElement)) {
+        pendingSummaryFocusRef.current = true;
+      }
       clearSelection();
       onEnqueued(result.enqueued);
     } catch (err) {
-      setError(toErrorMessage(err));
+      setEnqueueError(toErrorMessage(err));
     }
   }
 
   useEffect(() => {
     // The summary renders below a potentially very long list; pull it into view.
-    if (summary) {
-      summaryRef.current?.scrollIntoView({ block: "nearest" });
-    }
+    const pendingFocus = pendingSummaryFocusRef.current;
+    pendingSummaryFocusRef.current = false;
+    if (!summary) return;
+    summaryRef.current?.scrollIntoView({ block: "nearest" });
+    if (pendingFocus) summaryRef.current?.focus({ preventScroll: true });
   }, [summary]);
 
+  useEffect(() => {
+    enqueueErrorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [enqueueError]);
+
+  /** Retry buttons unmount with their alert on activation; the heading takes
+   * focus so keyboard users do not drop to the page body. */
   function retryFailedRequest() {
+    titleRef.current?.focus({ preventScroll: true });
     const failed = failedReqRef.current;
     void loadPage(failed.pn, failed.append, keyword, order);
+  }
+
+  /** Clearing the selection unmounts the bar it sits in: the list head's
+  * select-all takes its focus before the clear removes the focused button. */
+  function clearSelectionFromBar() {
+    if (isFocusInBatchBar(document.activeElement)) {
+      selectAllRef.current?.focus({ preventScroll: true });
+    }
+    clearSelection();
   }
 
   return (
     <div className="space-list-block">
       <div className="space-header">
-        <h2 className="page-title">
+        <h2 className="page-title" tabIndex={-1} ref={titleRef}>
           {uploader ? `${uploader} · ` : ""}
           {degraded ? `已加载 ${items.length} 个视频` : `共 ${total} 个视频`}
         </h2>
@@ -207,6 +251,7 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
         <div className="space-search-wrap">
           <Search size={14} strokeWidth={2} className="space-search-icon" />
           <input
+            ref={searchInputRef}
             className="space-search"
             type="search"
             placeholder="空间内搜索…（回车触发）"
@@ -214,7 +259,11 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
             disabled={degraded}
             onChange={(e) => setSearchInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") submitSearch(e.currentTarget.value);
+              // WebKit reports the IME-confirming Enter as key "Enter"
+              // (keyCode 229); submitting then searches the raw composition.
+              if (isSearchSubmitKey(e.nativeEvent)) {
+                submitSearch(e.currentTarget.value);
+              }
             }}
           />
         </div>
@@ -242,10 +291,7 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
             type="button"
             className="btn btn-sm"
             style={{ marginLeft: "0.5rem" }}
-            onClick={() => {
-              setKeyword("");
-              setSearchInput("");
-            }}
+            onClick={clearSearch}
           >
             清除搜索
           </button>
@@ -336,7 +382,7 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
               </p>
             )}
             <div className="space-batch-actions">
-              <button type="button" className="btn btn-sm" onClick={clearSelection}>
+              <button type="button" className="btn btn-sm" onClick={clearSelectionFromBar}>
                 清空选择
               </button>
               <button
@@ -352,8 +398,13 @@ export function SpaceListView({ mid, active = true, onEnqueued }: SpaceListViewP
         </>
       )}
 
+      {enqueueError && (
+        <p className="url-hint error" role="alert" ref={enqueueErrorRef}>
+          {enqueueError}
+        </p>
+      )}
       {summary && (
-        <p className="url-hint" ref={summaryRef}>
+        <p className="url-hint" role="status" tabIndex={-1} ref={summaryRef}>
           {summary}
         </p>
       )}

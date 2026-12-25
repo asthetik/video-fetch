@@ -101,6 +101,44 @@ export function isImeComposing(
   return event.isComposing || event.keyCode === 229;
 }
 
+/** Whether a search field's keydown submits the query: Enter outside an
+ * IME composition, so the Enter that confirms a candidate never searches
+ * the raw composition. */
+export function isSearchSubmitKey(
+  event: Pick<KeyboardEvent, "key" | "isComposing" | "keyCode">,
+): boolean {
+  return event.key === "Enter" && !isImeComposing(event);
+}
+
+/** `scrollIntoView` is not occlusion-aware: an element aligned to the
+ * scrollport bottom by `block: "nearest"` lands under the sticky batch bar
+ * mounted there. When the element's bottom edge falls inside the bar's box,
+ * scroll on by the overlap so the element clears the bar; a bar in flow
+ * above or below the element occludes nothing. */
+export function revealAboveBatchBar(el: HTMLElement): void {
+  const scope = el.closest<HTMLElement>(
+    ".bilibili-workbench, .space-list-block",
+  );
+  const bar =
+    scope?.querySelector<HTMLElement>(".bili-batch-bar, .space-batch-bar") ??
+    null;
+  if (!bar) return;
+  const elBottom = el.getBoundingClientRect().bottom;
+  const barRect = bar.getBoundingClientRect();
+  if (elBottom <= barRect.top || elBottom > barRect.bottom) return;
+  const scroller = scope?.closest<HTMLElement>(".main") ?? null;
+  if (scroller) scroller.scrollTop += elBottom - barRect.top;
+}
+
+/** Whether the focused element sits inside a sticky batch bar; clearing the
+ * selection unmounts the bar and would drop that focus to the page body. */
+export function isFocusInBatchBar(focused: Element | null): boolean {
+  return (
+    focused !== null &&
+    focused.closest(".bili-batch-bar, .space-batch-bar") !== null
+  );
+}
+
 export function shouldCloseWorkbenchOnEscape(
   context: EscapeCloseContext,
 ): boolean {
