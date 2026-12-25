@@ -1,7 +1,7 @@
 [package]
 name = "video-fetch"
 default-run = "video-fetch"
-version = "0.4.10"
+version = "0.5.0"
 description = "影取 — lightweight video downloader"
 authors = ["asthetik"]
 license = "Apache-2.0"
@@ -43,12 +43,12 @@ tauri-plugin-opener = "2.7.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11"
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 url = "2.5.9"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
-tokio = { version = "1.54.2", features = ["process", "sync", "rt", "macros", "time", "io-util"] }
+tokio = { version = "1.55.0", features = ["process", "sync", "rt", "macros", "time", "io-util"] }
 async-trait = "0.1.92"
-tauri-plugin-dialog = "2.8.4"
+tauri-plugin-dialog = "2.9.0"
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 which = "8.0.7"
 tauri-plugin-shell = "2.6.0"
@@ -56,15 +56,15 @@ tauri-plugin-single-instance = "2.5.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls"] }
 md-5 = "0.11.0"
 percent-encoding = "2.3.2"
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["fmt", "env-filter", "time", "local-time"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["fmt", "env-filter", "time", "local-time"] }
 tauri-plugin-updater = "2.14.1"
 
 [dev-dependencies]
 tempfile = "3.27.0"
 tiny_http = "0.12.0"
 # test-util (virtual clock) for the retry-wait latency pin; test builds only.
-tokio = { version = "1.54.2", features = ["test-util"] }
+tokio = { version = "1.55.0", features = ["test-util"] }
 # Process-start constructor for the test tracing subscriber: the global
 # default has to exist before the harness threads first register callsites.
 ctor = { version = "1.0.15", default-features = false }
@@ -92,7 +92,7 @@ trim-paths = "all"
 [target.'cfg(unix)'.dependencies]
 # kill(2) for process-group termination of the yt-dlp tree (PyInstaller spawns
 # a second stage; killing the direct child alone leaves it downloading).
-libc = "0.2.191"
+libc = "0.2.192"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"

@@ -46,11 +46,11 @@ Video Fetch（影取）在发版包中捆绑以下独立可执行文件与字体
 | 常量 | 当前取值 |
 |------|---------|
 | `FFMPEG_VERSION` | `9.1` |
-| `FFMPEG_BTBN_TAG` | `autobuild-2026-12-24-14-01` |
+| `FFMPEG_BTBN_TAG` | `autobuild-2026-12-25-12-42` |
 | `FFMPEG_MACOS_BUILD` | `1795207104_9.1` |
 | `FFMPEG_MACOS_SIGNER` | `Martin Riedl` |
 | `FFMPEG_MACOS_TEAM_ID` | `KU3N25YGLU` |
-| `DENO_VERSION` | `2.9.9` |
+| `DENO_VERSION` | `2.9.10` |
 
 <!-- ffmpeg-pins:end -->
 

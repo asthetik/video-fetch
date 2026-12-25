@@ -93,7 +93,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 YTDLP_DOWNLOAD_BASE = "https://github.com/yt-dlp/yt-dlp/releases/download"
-FFMPEG_BTBN_TAG = "autobuild-2026-12-24-14-01"
+FFMPEG_BTBN_TAG = "autobuild-2026-12-25-12-42"
 FFMPEG_BTBN_BASE = (
     "https://github.com/BtbN/FFmpeg-Builds/releases/download/" + FFMPEG_BTBN_TAG
 )
@@ -122,7 +122,7 @@ FFMPEG_VERSION = "9.1"
 # Deno JavaScript runtime for yt-dlp's YouTube JS challenge solver (EJS).
 # Pinned manually; release assets and per-asset .sha256sum files live under
 # v<DENO_VERSION>. The full `deno` binary is required (not `denort`).
-DENO_VERSION = "2.9.9"
+DENO_VERSION = "2.9.10"
 DENO_DOWNLOAD_BASE = "https://github.com/denoland/deno/releases/download"
 
 REQUIREMENTS_FILE = Path(__file__).resolve().parent / "requirements-sidecars.txt"
