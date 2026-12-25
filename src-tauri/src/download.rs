@@ -790,9 +790,12 @@ impl DownloadManager {
         if kill_outcome != ytdlp::KillOutcome::DirectChildOnly {
             let _ = fsutil::remove_job_work_dir(&self.work_root, &job.id);
         }
-        if job.status == JobStatus::Done {
-            // A finished row never runs the Err dispatch the marker exists for;
-            // retire it so repeated no-op cancels cannot grow the map.
+        if matches!(job.status, JobStatus::Done | JobStatus::Failed) {
+            // A terminal row is a no-op: a finished row never runs the Err
+            // dispatch the marker exists for, and a Failed row must keep the
+            // error and updated_at its terminator persisted (a cancel can race
+            // the runner's own stop-path cancel). Retire the marker so
+            // repeated no-op cancels cannot grow the map.
             drop(db);
             self.retract_stop_marker(id, StopKind::Cancel);
             return Ok(job);
@@ -4015,6 +4018,41 @@ mod tests {
             cancelled.updated_at, persisted.updated_at,
             "the returned row carries the persisted terminal timestamp"
         );
+    }
+
+    /// A cancel arriving after the row already reached Failed is a no-op: it
+    /// must not re-stamp updated_at or overwrite the error the other terminal
+    /// write persisted (the runner's stop-path cancel can race the user's).
+    #[tokio::test]
+    async fn cancel_does_not_rewrite_an_already_failed_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let mock = Arc::new(MockDownloader::slow_success(500));
+        let (manager, _rx) = test_manager(
+            dir.path(),
+            &dir.path().join("work"),
+            Arc::clone(&mock) as Arc<dyn Downloader>,
+        );
+        let job = manager
+            .enqueue(sample_job("job-cancel-again"), false)
+            .unwrap();
+        sleep(Duration::from_millis(50)).await;
+        mock.mark_cancelled(&job.id);
+        let first = manager.cancel(&job.id).await.unwrap();
+        let first_updated = first.updated_at.clone();
+        assert!(first_updated.is_some());
+
+        sleep(Duration::from_millis(5)).await;
+        let again = manager.cancel(&job.id).await.unwrap();
+        assert_eq!(again.status, JobStatus::Failed);
+        assert_eq!(again.error.as_deref(), Some("用户取消下载"));
+        assert_eq!(again.updated_at, first_updated);
+        let persisted = manager
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|j| j.id == job.id)
+            .unwrap();
+        assert_eq!(persisted.updated_at, first_updated);
     }
 
     /// B18: a degraded kill — the child was already reaped, so only the
