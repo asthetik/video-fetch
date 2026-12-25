@@ -9701,33 +9701,9 @@ mod tests {
     /// can pin the level of a swallowed write failure without a global
     /// subscriber (which would race the parallel test suite).
     fn capture_logs(f: impl FnOnce()) -> String {
-        #[derive(Clone, Default)]
-        struct Buf(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for Buf {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buf {
-            type Writer = Buf;
-            fn make_writer(&'a self) -> Self::Writer {
-                self.clone()
-            }
-        }
-
-        let buf = Buf::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(buf.clone())
-            .with_ansi(false)
-            .without_time()
-            .with_max_level(tracing::Level::TRACE)
-            .finish();
-        tracing::subscriber::with_default(subscriber, f);
-        String::from_utf8(buf.0.lock().unwrap().clone()).unwrap()
+        let capture = crate::test_tracing::ThreadLogCapture::new();
+        f();
+        capture.logs()
     }
 
     /// Like `capture_logs`, but for events emitted on other threads: installs
@@ -9770,6 +9746,11 @@ mod tests {
                 // The slot is claimed once; a failure here (a second claimer)
                 // leaves the buffer empty and the caller's assertions red.
                 let _ = tracing::subscriber::set_global_default(subscriber);
+                // Keep one trace dispatcher registered for the rest of the
+                // process: tracing-core resolves a callsite's first interest
+                // from live dispatchers, and an empty scoped list would let
+                // it cache `never` for events the global subscriber wants.
+                crate::test_tracing::leak_live_trace_dispatch();
                 buf
             })
             .clone();
