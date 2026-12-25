@@ -4127,6 +4127,7 @@ mod tests {
     }
 
     /// The fetched sidecar for `base`, located the way build.rs requires it.
+    #[cfg(unix)]
     fn fetched_sidecar(base: &str) -> PathBuf {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries");
         let prefix = format!("{base}-");
@@ -4151,6 +4152,7 @@ mod tests {
     }
 
     /// One YouTube video-only stream as `-J` reports it.
+    #[cfg(unix)]
     fn yt_video(id: u32, ext: &str, height: u32, vcodec: &str, hdr: bool) -> serde_json::Value {
         let mut format = serde_json::json!({
             "format_id": id.to_string(),
@@ -4172,6 +4174,7 @@ mod tests {
     }
 
     /// One YouTube audio-only stream as `-J` reports it.
+    #[cfg(unix)]
     fn yt_audio(id: u32, ext: &str, acodec: &str, abr: f64) -> serde_json::Value {
         serde_json::json!({
             "format_id": id.to_string(),
@@ -4188,6 +4191,7 @@ mod tests {
 
     /// The AVC ladder plus the AAC (140) and Opus (251/250/249) streams that
     /// nearly every upload carries.
+    #[cfg(unix)]
     fn yt_avc_upload() -> Vec<serde_json::Value> {
         vec![
             yt_video(137, "mp4", 1080, "avc1.640028", false),
@@ -4202,6 +4206,7 @@ mod tests {
     }
 
     /// The VP9 ladder of a pre-AV1 upload: webm only above 1080p.
+    #[cfg(unix)]
     fn yt_vp9_ladder() -> Vec<serde_json::Value> {
         vec![
             yt_video(315, "webm", 2160, "vp09.00.51.08", false),
@@ -4212,6 +4217,7 @@ mod tests {
     }
 
     /// The AV1 ladder: mp4 container at every height.
+    #[cfg(unix)]
     fn yt_av1_ladder() -> Vec<serde_json::Value> {
         vec![
             yt_video(403, "mp4", 2160, "av01.0.13M.08", false),
@@ -4221,6 +4227,7 @@ mod tests {
     }
 
     /// The HDR VP9 ladder.
+    #[cfg(unix)]
     fn yt_hdr_ladder() -> Vec<serde_json::Value> {
         vec![
             yt_video(340, "webm", 2160, "vp09.02.51.08", true),
@@ -4231,6 +4238,7 @@ mod tests {
     /// The `video+audio` ids the pinned yt-dlp picks for `formats` under
     /// `selector`, evaluated offline through `--load-info-json`: format
     /// selection runs before the simulated download skips everything else.
+    #[cfg(unix)]
     async fn ytdlp_selects(
         ytdlp: &Path,
         dir: &Path,

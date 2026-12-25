@@ -315,6 +315,7 @@ pub async fn fetch_playlists_via_ytdlp(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::sync::Arc;
 
     #[test]
