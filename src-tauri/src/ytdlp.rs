@@ -1811,8 +1811,8 @@ pub(crate) async fn run_registered_output_as(
 
     register_child(children, &key, token, child)?;
     if is_current.is_some_and(|is_current| !is_current()) {
-        if let Ok(retired) = take_entry(children, &key, token) {
-            let _ = kill_entry_async(retired).await;
+        if let Ok((retired, in_flight)) = take_entry(children, &key, token) {
+            let _ = kill_entry_async(retired.child, in_flight).await;
         }
         return Err(AppError::with_kind(
             crate::error::ErrorKind::Cancelled,
@@ -1831,7 +1831,7 @@ pub(crate) async fn run_registered_output_as(
     })
     .await;
 
-    let mut child = take_child(children, &key, token)
+    let (mut child, in_flight) = take_child(children, &key, token)
         .map_err(|e| AppError::Message(format!("元数据进程已被回收: {e}")))?;
 
     match drained {
@@ -1850,7 +1850,7 @@ pub(crate) async fn run_registered_output_as(
                 Err(_) => {
                     // Pipes closed but the process never exited: bounded
                     // here instead of parking the request forever.
-                    let _ = kill_entry_async(RegisteredChild { token, child }).await;
+                    let _ = kill_entry_async(child, in_flight).await;
                     Err(AppError::Message(
                         "yt-dlp 关闭输出后未退出，已终止（请重试）".into(),
                     ))
@@ -1858,7 +1858,7 @@ pub(crate) async fn run_registered_output_as(
             }
         }
         Ok(Err(e)) => {
-            let _ = kill_entry_async(RegisteredChild { token, child }).await;
+            let _ = kill_entry_async(child, in_flight).await;
             Err(AppError::Message(format!("读取 yt-dlp 输出失败: {e}")))
         }
         Err(_) => {
@@ -1866,7 +1866,7 @@ pub(crate) async fn run_registered_output_as(
             // included) before reporting — start_kill alone only reaches
             // the direct child, and relying on kill_on_drop alone would
             // leave the tree running until this handle's drop.
-            let _ = kill_entry_async(RegisteredChild { token, child }).await;
+            let _ = kill_entry_async(child, in_flight).await;
             Err(AppError::Message(format!(
                 "解析超时（{} 秒），请重试",
                 timeout.as_secs()
@@ -2689,7 +2689,7 @@ async fn download_once<F: Fn(ProgressUpdate) + Send>(
         }
     }
 
-    let mut child = take_child(children, job_id, token)?;
+    let (mut child, _in_flight) = take_child(children, job_id, token)?;
     let status = child
         .wait()
         .await
@@ -2767,6 +2767,10 @@ pub struct RegisteredChild {
 pub struct ChildRegistry {
     map: Mutex<HashMap<String, RegisteredChild>>,
     sealed: std::sync::atomic::AtomicBool,
+    /// Kills that took an entry off the map and have not finished yet: the
+    /// exit teardown waits on this count before the process ends.
+    in_flight_kills: Mutex<usize>,
+    in_flight_kills_done: std::sync::Condvar,
     /// Highest request id claimed per platform (see
     /// [`Self::note_active_request`]). Metadata probes run in spawned tasks
     /// holding an `Arc<ChildRegistry>`, so they can consult this owned mirror
@@ -2780,6 +2784,8 @@ impl ChildRegistry {
         Self {
             map: Mutex::new(HashMap::new()),
             sealed: std::sync::atomic::AtomicBool::new(false),
+            in_flight_kills: Mutex::new(0),
+            in_flight_kills_done: std::sync::Condvar::new(),
             active_bilibili_request: std::sync::atomic::AtomicU64::new(0),
             active_youtube_request: std::sync::atomic::AtomicU64::new(0),
         }
@@ -2826,7 +2832,74 @@ impl ChildRegistry {
     pub(crate) fn is_sealed(&self) -> bool {
         self.sealed.load(std::sync::atomic::Ordering::SeqCst)
     }
+
+    /// Count a child just taken off the map whose group kill has not
+    /// finished. Call while holding the map lock: the exit teardown waits
+    /// for this count after sealing, and a child taken before its sweep must
+    /// already be counted for that wait to cover it.
+    fn note_in_flight(self: &Arc<Self>) -> InFlightKill {
+        let mut count = match self.in_flight_kills.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *count += 1;
+        InFlightKill {
+            registry: Arc::clone(self),
+        }
+    }
+
+    /// Wait up to `timeout` for every noted in-flight kill to finish,
+    /// reporting whether the count drained. Call it after the exit sweep: a
+    /// kill already taken off the map stops the group first and only then
+    /// sends the SIGKILL, and the process ends without waiting for the
+    /// blocking pool, so a kill cut off in between would leave the group
+    /// frozen forever.
+    pub(crate) fn wait_for_in_flight_kills(&self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut count = match self.in_flight_kills.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        while *count > 0 {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            count = match self
+                .in_flight_kills_done
+                .wait_timeout(count, deadline - now)
+            {
+                Ok((guard, _)) => guard,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+        }
+        true
+    }
 }
+
+/// Marks a child taken off the registry whose group kill is still in
+/// flight until dropped. Every path that removes a child to kill or to
+/// decide on killing it keeps one, so the exit teardown's bounded wait
+/// covers the window between the SIGSTOP and the SIGKILL.
+pub(crate) struct InFlightKill {
+    registry: Arc<ChildRegistry>,
+}
+
+impl Drop for InFlightKill {
+    fn drop(&mut self) {
+        let mut count = match self.registry.in_flight_kills.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *count -= 1;
+        self.registry.in_flight_kills_done.notify_all();
+    }
+}
+
+/// How long the exit teardown waits for in-flight kills to finish: ample
+/// for the stop-settle rounds (Linux runs a second round over corpses)
+/// while keeping quit bounded if a blocking task is wedged.
+pub(crate) const EXIT_IN_FLIGHT_KILL_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub type DownloadChildren = Arc<ChildRegistry>;
 
@@ -2914,7 +2987,7 @@ async fn kill_meta_children(
     children: &DownloadChildren,
     before_seq: Option<u64>,
 ) -> usize {
-    let victims: Vec<RegisteredChild> = {
+    let victims: Vec<(RegisteredChild, InFlightKill)> = {
         // Poison recovery, same rule as kill_download: a panicked writer must
         // not leave a superseded parse running.
         let mut guard = match children.lock() {
@@ -2937,11 +3010,17 @@ async fn kill_meta_children(
             })
             .cloned()
             .collect();
-        keys.into_iter().filter_map(|k| guard.remove(&k)).collect()
+        keys.into_iter()
+            .filter_map(|k| guard.remove(&k))
+            .map(|entry| {
+                let in_flight = children.note_in_flight();
+                (entry, in_flight)
+            })
+            .collect()
     };
     let killed = victims.len();
-    for entry in victims {
-        kill_entry_async(entry).await;
+    for (entry, in_flight) in victims {
+        kill_entry_async(entry.child, in_flight).await;
     }
     killed
 }
@@ -2987,35 +3066,46 @@ pub(crate) async fn kill_registered_child(
         if guard.get(job_id).map(|entry| entry.token) != Some(token) {
             return false;
         }
-        guard.remove(job_id)
+        guard.remove(job_id).map(|entry| {
+            let in_flight = children.note_in_flight();
+            (entry, in_flight)
+        })
     };
-    if let Some(entry) = entry {
-        kill_entry_async(entry).await;
+    if let Some((entry, in_flight)) = entry {
+        kill_entry_async(entry.child, in_flight).await;
         return true;
     }
     false
 }
 
-/// Take back the child this run registered. An entry another run registered
-/// under the same job id stays put: dropping an adopted child would kill it
-/// (`kill_on_drop`), tearing down a healthy resumed download.
+/// Take back the child this run registered, with the in-flight mark the
+/// exit teardown waits on until the child is waited for or killed. An entry
+/// another run registered under the same job id stays put: dropping an
+/// adopted child would kill it (`kill_on_drop`), tearing down a healthy
+/// resumed download.
 fn take_child(
     children: &DownloadChildren,
     job_id: &str,
     token: u64,
-) -> AppResult<tokio::process::Child> {
-    take_entry(children, job_id, token).map(|entry| entry.child)
+) -> AppResult<(tokio::process::Child, InFlightKill)> {
+    take_entry(children, job_id, token).map(|(entry, in_flight)| (entry.child, in_flight))
 }
 
 /// [`take_child`] keeping the whole entry, for the callers that kill it
 /// through [`kill_entry_async`].
-fn take_entry(children: &DownloadChildren, job_id: &str, token: u64) -> AppResult<RegisteredChild> {
+fn take_entry(
+    children: &DownloadChildren,
+    job_id: &str,
+    token: u64,
+) -> AppResult<(RegisteredChild, InFlightKill)> {
     let mut guard = children
         .lock()
         .map_err(|e| AppError::Message(format!("download registry lock poisoned: {e}")))?;
     match guard.get(job_id) {
         Some(entry) if entry.token == token => {
-            Ok(guard.remove(job_id).expect("the entry was just observed"))
+            let entry = guard.remove(job_id).expect("the entry was just observed");
+            let in_flight = children.note_in_flight();
+            Ok((entry, in_flight))
         }
         _ => Err(AppError::Message("yt-dlp 进程已结束".into())),
     }
@@ -3026,9 +3116,13 @@ fn take_entry(children: &DownloadChildren, job_id: &str, token: u64) -> AppResul
 pub enum KillOutcome {
     /// No live child was registered for the job.
     NoChild,
-    /// The whole tree is confirmed dead (Windows: `taskkill /T` succeeded;
-    /// Unix: the group stop-and-kill rounds landed).
-    TreeConfirmed,
+    /// The tree-wide kill landed: Windows `taskkill /T` succeeded, or the
+    /// Unix group SIGKILL was accepted (after the stop-settle-kill rounds on
+    /// the async and blocking paths, or directly for the synchronous sealed
+    /// kill at exit). It separates the tree kill from the direct-child
+    /// fallback; a process that keeps forking at the exact instant of the
+    /// last signal can still outrace it.
+    TreeKillLanded,
     /// Only the direct child could be signalled (the `start_kill` fallback);
     /// grandchildren may survive it.
     DirectChildOnly,
@@ -3047,12 +3141,15 @@ pub async fn kill_download(children: &DownloadChildren, job_id: &str) -> KillOut
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.remove(job_id)
+        guard.remove(job_id).map(|entry| {
+            let in_flight = children.note_in_flight();
+            (entry, in_flight)
+        })
     };
     match entry {
-        Some(entry) => {
-            if kill_entry_async(entry).await {
-                KillOutcome::TreeConfirmed
+        Some((entry, in_flight)) => {
+            if kill_entry_async(entry.child, in_flight).await {
+                KillOutcome::TreeKillLanded
             } else {
                 KillOutcome::DirectChildOnly
             }
@@ -3082,14 +3179,20 @@ pub fn kill_download_blocking(children: &DownloadChildren, job_id: &str) -> bool
     false
 }
 
-/// Kill one registered child's whole process tree off the registry lock. The
-/// kill blocks on the OS on both platforms — `taskkill` on Windows, the
-/// group stop-settle on Unix — so it runs on the blocking pool instead of
-/// parking an async worker. Returns whether the whole tree is confirmed dead.
-async fn kill_entry_async(mut entry: RegisteredChild) -> bool {
-    tokio::task::spawn_blocking(move || kill_child_process_tree(&mut entry.child))
-        .await
-        .unwrap_or(false)
+/// Kill one taken child's whole process tree off the registry lock. The kill
+/// blocks on the OS on both platforms — `taskkill` on Windows, the group
+/// stop-settle on Unix — so it runs on the blocking pool instead of parking
+/// an async worker; the in-flight mark is released only after the kill
+/// returns, keeping the exit teardown waiting for the group SIGKILL.
+/// Returns whether the group kill landed.
+async fn kill_entry_async(mut child: tokio::process::Child, in_flight: InFlightKill) -> bool {
+    tokio::task::spawn_blocking(move || {
+        let landed = kill_child_process_tree(&mut child);
+        drop(in_flight);
+        landed
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// Terminate yt-dlp and any children (e.g. ffmpeg), reporting whether the
@@ -5383,7 +5486,8 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         register_child(&children, JOB_ID, OWNER, spawn()).unwrap();
 
         let err = take_child(&children, JOB_ID, STALE)
-            .unwrap_err()
+            .err()
+            .expect("a superseded token must not take the child")
             .to_string();
         assert!(err.contains("yt-dlp 进程已结束"), "unexpected: {err}");
         assert!(
@@ -5395,7 +5499,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             "the successor's entry must survive both attempts"
         );
 
-        let mut mine = take_child(&children, JOB_ID, OWNER).unwrap();
+        let (mut mine, _in_flight) = take_child(&children, JOB_ID, OWNER).unwrap();
         let _ = mine.kill().await;
         assert!(children.lock().unwrap().is_empty());
     }
@@ -5739,7 +5843,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
 
         assert_eq!(
             kill_download(&children, "job-7").await,
-            KillOutcome::TreeConfirmed,
+            KillOutcome::TreeKillLanded,
             "the job's stop path must reach the probe"
         );
         let err = run.await.unwrap().unwrap_err().to_string();
@@ -5809,7 +5913,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
 
         assert_eq!(
             kill_download(&children, job_id).await,
-            KillOutcome::TreeConfirmed,
+            KillOutcome::TreeKillLanded,
             "a cancel must reach the probe child"
         );
         assert_pid_dead(pid).await;
@@ -6075,20 +6179,27 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
                 );
                 tokio::time::sleep(std::time::Duration::from_millis(2)).await;
             };
-            // Let it sit in the fork loop so the kill lands mid-fork rather
-            // than during interpreter startup, and require the loop to still
-            // be making progress: a fake that died on a failed fork must fail
-            // the round instead of passing it with an empty process group.
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-            let later = fork_count(&ready).unwrap_or(0);
-            assert!(
-                later > forks,
-                "round {round}: the fake yt-dlp stopped completing forks before the kill ({forks} -> {later})"
-            );
+            // Require the loop to make progress before the kill: the kill
+            // lands mid-fork instead of during interpreter startup, and a
+            // fake that died on a failed fork fails the round instead of
+            // passing it with an empty process group. Polled so a loaded
+            // runner cannot starve the fake past a fixed sleep.
+            let progress_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                let later = fork_count(&ready).unwrap_or(0);
+                if later > forks {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < progress_deadline,
+                    "round {round}: the fake yt-dlp stopped completing forks before the kill ({forks})"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
 
             assert_eq!(
                 kill_download(&children, "job-fork-race").await,
-                KillOutcome::TreeConfirmed,
+                KillOutcome::TreeKillLanded,
                 "round {round}: the group kill must be confirmed"
             );
             let closed = tokio::time::timeout(std::time::Duration::from_millis(1500), async {
@@ -6107,6 +6218,94 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
                 "round {round}: a child forked during the kill escaped and kept the stdout pipe open"
             );
         }
+    }
+
+    /// A kill that took its child off the registry keeps an in-flight mark
+    /// until the group SIGKILL landed. The exit teardown waits on that mark
+    /// before the process ends: the app exits without waiting for the
+    /// blocking pool, and a kill cut off between its SIGSTOP and its SIGKILL
+    /// would leave the group frozen forever.
+    ///
+    /// Value: protects=the in-flight mark noted under the registry lock on
+    /// the take-for-kill paths and the wait in wait_for_in_flight_kills;
+    /// fails_when=the mark drops before the group SIGKILL landed or is never
+    /// counted (the wait returns with the child still alive); why_new=the
+    /// stop-settle wait widened the take-then-kill window from one syscall
+    /// to tens of milliseconds; seam=none
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_in_flight_kill_keeps_the_exit_wait_until_its_sigkill_landed() {
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let mut cmd = tokio::process::Command::new("sleep");
+        cmd.arg("30");
+        cmd.process_group(0);
+        cmd.kill_on_drop(true);
+        let child = cmd.spawn().unwrap();
+        let pid = child.id().expect("pid");
+        register_child(&children, "job-in-flight", 1, child).expect("registration");
+
+        let killing = tokio::spawn({
+            let children = Arc::clone(&children);
+            async move { kill_download(&children, "job-in-flight").await }
+        });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !children.lock().unwrap().is_empty() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the kill never took the child off the registry"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        assert!(
+            children.wait_for_in_flight_kills(std::time::Duration::from_secs(5)),
+            "the in-flight kill must finish within the wait bound"
+        );
+        // The wait returned only after the kill completed, so the group
+        // SIGKILL landed before the mark dropped: the child is already dead
+        // even though the kill task has not been awaited.
+        let state = tokio::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .await
+            .unwrap();
+        let stat = String::from_utf8_lossy(&state.stdout).trim().to_string();
+        assert!(
+            stat.is_empty() || stat.starts_with('Z'),
+            "the wait returned before the group SIGKILL landed; child stat: {stat:?}"
+        );
+        assert_eq!(killing.await.unwrap(), KillOutcome::TreeKillLanded);
+    }
+
+    /// A child taken off the registry for a wait-or-kill decision counts as
+    /// in flight until the taken pair is released, so the exit teardown's
+    /// wait covers the paths that take the child before deciding to kill it.
+    ///
+    /// Value: protects=the in-flight mark in take_entry/take_child;
+    /// fails_when=a taken child is not counted (the exit wait drains while
+    /// it is still held); why_new=the metadata runner takes the child before
+    /// its grace wait and only then kills the tree; seam=none
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn taking_a_child_keeps_the_in_flight_mark_until_released() {
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let mut cmd = tokio::process::Command::new("sleep");
+        cmd.arg("30");
+        cmd.process_group(0);
+        cmd.kill_on_drop(true);
+        let child = cmd.spawn().unwrap();
+        register_child(&children, "job-taken", 1, child).expect("registration");
+
+        let (mut child, in_flight) = take_child(&children, "job-taken", 1).unwrap();
+        assert!(
+            !children.wait_for_in_flight_kills(std::time::Duration::from_millis(20)),
+            "a taken child must still count as in flight"
+        );
+        drop(in_flight);
+        assert!(
+            children.wait_for_in_flight_kills(std::time::Duration::from_millis(20)),
+            "releasing the mark must let the exit wait drain"
+        );
+        let _ = child.kill().await;
     }
 
     /// B18: a reaped child has no pid, so no group exists to kill — the
@@ -7347,7 +7546,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         let outcome = kill_download(&children, "job-poison").await;
         assert_eq!(
             outcome,
-            KillOutcome::TreeConfirmed,
+            KillOutcome::TreeKillLanded,
             "a poisoned lock must still reap the registered child"
         );
         assert!(

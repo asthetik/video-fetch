@@ -1084,6 +1084,13 @@ impl DownloadManager {
         for id in ids {
             kill_download_blocking(&self.children, &id);
         }
+        // Kills already taken off the registry run on the blocking pool, and
+        // the process ends as soon as the exit handler returns without
+        // waiting for that pool: wait (bounded) until their group SIGKILL
+        // landed, or a group frozen by SIGSTOP could outlive the app.
+        let _ = self
+            .children
+            .wait_for_in_flight_kills(crate::ytdlp::EXIT_IN_FLIGHT_KILL_WAIT);
     }
 
     /// Full teardown for app exit, both halves of one hazard.
@@ -3853,7 +3860,7 @@ mod tests {
         );
         assert_eq!(
             kill_download(&children, &job.id).await,
-            ytdlp::KillOutcome::TreeConfirmed
+            ytdlp::KillOutcome::TreeKillLanded
         );
     }
 
@@ -7061,6 +7068,72 @@ mod tests {
             sleep(Duration::from_millis(20)).await;
         }
         assert!(dead, "the spawned download child must not outlive the app");
+    }
+
+    /// The exit sweep cannot see a child already taken off the registry for
+    /// an async kill, and the process ends without waiting for the blocking
+    /// pool: the kill in its stop-settle window must finish (its group
+    /// SIGKILL lands) before kill_all_children returns, or the group it
+    /// stopped would stay frozen forever.
+    ///
+    /// Value: protects=kill_all_children's bounded wait on in-flight kills;
+    /// fails_when=the wait is missing (kill_all_children returns while the
+    /// child of an in-flight kill is still alive); why_new=the stop-settle
+    /// wait widened the take-then-kill window to tens of milliseconds;
+    /// seam=none
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_all_children_waits_for_a_kill_already_taken_off_the_registry() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, _rx) = test_manager(
+            dir.path(),
+            &dir.path().join("work"),
+            Arc::new(MockDownloader::slow_success(50)) as Arc<dyn Downloader>,
+        );
+
+        let mut cmd = tokio::process::Command::new("sleep");
+        cmd.arg("30");
+        cmd.process_group(0);
+        cmd.kill_on_drop(true);
+        let child = cmd.spawn().unwrap();
+        let pid = child.id().unwrap();
+        manager.children.lock().unwrap().insert(
+            "job-in-flight".into(),
+            crate::ytdlp::RegisteredChild { token: 1, child },
+        );
+
+        let killing = tokio::spawn({
+            let children = Arc::clone(&manager.children);
+            async move { crate::ytdlp::kill_download(&children, "job-in-flight").await }
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !manager.children.lock().unwrap().is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the kill never took the child off the registry"
+            );
+            sleep(Duration::from_millis(2)).await;
+        }
+
+        manager.kill_all_children();
+
+        // kill_all_children waited for the in-flight kill, so the group
+        // SIGKILL landed before it returned: the child is already dead even
+        // though the kill task has not been awaited.
+        let state = tokio::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .await
+            .unwrap();
+        let stat = String::from_utf8_lossy(&state.stdout).trim().to_string();
+        assert!(
+            stat.is_empty() || stat.starts_with('Z'),
+            "kill_all_children returned before the in-flight kill's SIGKILL landed; child stat: {stat:?}"
+        );
+        assert_eq!(
+            killing.await.unwrap(),
+            crate::ytdlp::KillOutcome::TreeKillLanded
+        );
     }
 
     /// The fixture both exit-teardown tests need: concurrency=1
