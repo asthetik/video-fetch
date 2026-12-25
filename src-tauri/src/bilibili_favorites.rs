@@ -1094,7 +1094,6 @@ mod tests {
     use super::test_support::TestServer;
     use super::*;
     use serde_json::json;
-    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     fn keys() -> WbiKeys {
@@ -1117,26 +1116,6 @@ mod tests {
                 }
             }
         })
-    }
-
-    #[derive(Clone, Default)]
-    struct LogBuf(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for LogBuf {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
-        type Writer = LogBuf;
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
     }
 
     #[test]
@@ -2119,18 +2098,10 @@ mod tests {
     async fn http_412_non_json_maps_to_risk_error_without_leaking_cookie_in_logs() {
         let server = TestServer::start(vec![(412, "<html>blocked</html>".into())]);
         let client = crate::test_http_client();
-        let buf = LogBuf::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(buf.clone())
-            .with_ansi(false)
-            .without_time()
-            .with_max_level(tracing::Level::TRACE)
-            .finish();
-        let guard = tracing::subscriber::set_default(subscriber);
+        let capture = crate::test_tracing::ThreadLogCapture::new();
         let result =
             fetch_nav_at(&client, server.base_url(), Some("SESSDATA=sentinel-cookie")).await;
-        drop(guard);
-        let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let logs = capture.logs();
         let error = result.unwrap_err().to_string();
         assert_eq!(error, api_code_error(-412).to_string());
         assert!(!error.contains("sentinel-cookie"));
@@ -2146,19 +2117,11 @@ mod tests {
             json!({"code": -403, "message": "private https://example.com/x\nnext"}).to_string(),
         )]);
         let client = crate::test_http_client();
-        let buf = LogBuf::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(buf.clone())
-            .with_ansi(false)
-            .without_time()
-            .with_max_level(tracing::Level::TRACE)
-            .finish();
-        let guard = tracing::subscriber::set_default(subscriber);
+        let capture = crate::test_tracing::ThreadLogCapture::new();
         let result =
             fetch_watch_later_at(&client, server.base_url(), Some("SESSDATA=sentinel-cookie"))
                 .await;
-        drop(guard);
-        let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let logs = capture.logs();
         let error = result.unwrap_err().to_string();
         assert_eq!(error, api_code_error(-403).to_string());
         assert!(
@@ -2170,5 +2133,48 @@ mod tests {
         assert!(logs.contains("\\nnext"), "newline must be escaped: {logs}");
         assert!(!logs.contains("sentinel-cookie"), "logs: {logs}");
         let _ = server.next();
+    }
+
+    /// A callsite caches its interest at first registration until another
+    /// dispatcher registration rebuilds it. Without a process-wide default
+    /// subscriber, a thread with no subscriber of its own answers alone: it
+    /// caches `never`, and a capture on another thread then misses its own
+    /// warn line. CI hit exactly this: hyper's trace lines were captured
+    /// while `favorites: watchlater code=-403` was skipped. The global test
+    /// subscriber installed before `main` keeps interest resolved to a live
+    /// writer; a busy suite's other live dispatchers can mask a missing
+    /// default, so run this test alone to pin it.
+    ///
+    /// Value: protects=the process-start global trace subscriber in
+    /// test_tracing; fails_when=no global default exists before this test
+    /// (the sibling's first registration caches never and the warn line is
+    /// missing); why_new=main CI failed on this exact skip; seam=none
+    #[test]
+    fn log_api_error_is_captured_when_another_thread_registers_its_callsite_first() {
+        let capture = crate::test_tracing::ThreadLogCapture::new();
+        let response = HttpText {
+            status: 200,
+            body: json!({"code": -403, "message": "denied"}).to_string(),
+        };
+        let sibling = std::thread::spawn(move || {
+            let value: Value = serde_json::from_str(&response.body).unwrap();
+            let _ = validate_api_value("watchlater", &response, &value, false);
+        });
+        sibling.join().unwrap();
+
+        let response = HttpText {
+            status: 200,
+            body: json!({"code": -403, "message": "denied"}).to_string(),
+        };
+        let value: Value = serde_json::from_str(&response.body).unwrap();
+        let error = validate_api_value("watchlater", &response, &value, false)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, api_code_error(-403).to_string());
+        let logs = capture.logs();
+        assert!(
+            logs.contains("favorites: watchlater code=-403"),
+            "a sibling thread's first registration must not hide this capture: {logs}"
+        );
     }
 }

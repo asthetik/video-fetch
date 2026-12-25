@@ -3660,7 +3660,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let text = capture_logs_across_threads(|| {
+        let text = crate::test_tracing::capture_global(|| {
             rt.block_on(async {
                 let job = manager
                     .enqueue(sample_job("job-log-panic-payload"), false)
@@ -9698,84 +9698,12 @@ mod tests {
     }
 
     /// Capture tracing output emitted on this thread while `f` runs, so a test
-    /// can pin the level of a swallowed write failure without a global
-    /// subscriber (which would race the parallel test suite).
+    /// can pin the level of a swallowed write failure without sharing the
+    /// process-wide capture buffer that parallel tests write into.
     fn capture_logs(f: impl FnOnce()) -> String {
-        #[derive(Clone, Default)]
-        struct Buf(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for Buf {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buf {
-            type Writer = Buf;
-            fn make_writer(&'a self) -> Self::Writer {
-                self.clone()
-            }
-        }
-
-        let buf = Buf::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(buf.clone())
-            .with_ansi(false)
-            .without_time()
-            .with_max_level(tracing::Level::TRACE)
-            .finish();
-        tracing::subscriber::with_default(subscriber, f);
-        String::from_utf8(buf.0.lock().unwrap().clone()).unwrap()
-    }
-
-    /// Like `capture_logs`, but for events emitted on other threads: installs
-    /// (once per process) a global subscriber appending every event to a
-    /// shared buffer, clears it, drives `f`, and returns what the buffer
-    /// collected. Runner tasks log on Tauri's runtime worker threads, where
-    /// `capture_logs`' thread-local subscriber cannot see them — the global
-    /// slot is the only way to pin their log lines. Assertions must filter by
-    /// a marker unique to the driving test: parallel tests in this process
-    /// write into the same buffer.
-    fn capture_logs_across_threads(f: impl FnOnce()) -> String {
-        #[derive(Clone)]
-        struct Buf(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for Buf {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buf {
-            type Writer = Buf;
-            fn make_writer(&'a self) -> Self::Writer {
-                self.clone()
-            }
-        }
-
-        static BUF: std::sync::OnceLock<Arc<Mutex<Vec<u8>>>> = std::sync::OnceLock::new();
-        let buf = BUF
-            .get_or_init(|| {
-                let buf = Arc::new(Mutex::new(Vec::new()));
-                let subscriber = tracing_subscriber::fmt()
-                    .with_writer(Buf(buf.clone()))
-                    .with_ansi(false)
-                    .without_time()
-                    .with_max_level(tracing::Level::TRACE)
-                    .finish();
-                // The slot is claimed once; a failure here (a second claimer)
-                // leaves the buffer empty and the caller's assertions red.
-                let _ = tracing::subscriber::set_global_default(subscriber);
-                buf
-            })
-            .clone();
-        buf.lock().unwrap().clear();
+        let capture = crate::test_tracing::ThreadLogCapture::new();
         f();
-        String::from_utf8(buf.lock().unwrap().clone()).unwrap()
+        capture.logs()
     }
 
     /// A pause that fails after raising its marker must retract it: the leaked

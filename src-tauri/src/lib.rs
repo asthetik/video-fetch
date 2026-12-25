@@ -22,6 +22,8 @@ mod resolve_cache;
 mod settings;
 mod sidecar;
 mod space;
+#[cfg(test)]
+pub(crate) mod test_tracing;
 mod updater;
 mod wbi;
 mod youtube_list;
