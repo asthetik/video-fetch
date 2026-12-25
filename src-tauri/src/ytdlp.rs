@@ -2689,11 +2689,13 @@ async fn download_once<F: Fn(ProgressUpdate) + Send>(
         }
     }
 
-    let (mut child, _in_flight) = take_child(children, job_id, token)?;
+    let (mut child, in_flight) = take_child(children, job_id, token)?;
     let status = child
         .wait()
         .await
         .map_err(|e| AppError::Message(format!("等待 yt-dlp 结束失败: {e}")))?;
+    // The child is reaped; only the kill paths need the exit teardown's wait.
+    drop(in_flight);
 
     if !status.success() {
         let detail = stderr_tail.trim();
@@ -3196,8 +3198,8 @@ async fn kill_entry_async(mut child: tokio::process::Child, in_flight: InFlightK
 }
 
 /// Terminate yt-dlp and any children (e.g. ffmpeg), reporting whether the
-/// whole tree is confirmed dead. On Windows `Child::start_kill` only kills
-/// the root process and leaves downloads running in the tree.
+/// tree-wide kill landed. On Windows `Child::start_kill` only kills the root
+/// process and leaves downloads running in the tree.
 fn kill_child_process_tree(child: &mut tokio::process::Child) -> bool {
     if let Some(pid) = child.id() {
         #[cfg(windows)]
@@ -3210,9 +3212,10 @@ fn kill_child_process_tree(child: &mut tokio::process::Child) -> bool {
         {
             // The child is a process-group leader (spawned with process_group(0)):
             // the group kill reaches the PyInstaller second stage and ffmpeg.
-            // Only a confirmed group kill returns true; a failed one (e.g. a sandbox
-            // denying negative-pid signals) falls through so the direct child is
-            // still signalled instead of reporting a kill that never landed.
+            // Only a group kill that landed returns true; a failed one (e.g. a
+            // sandbox denying negative-pid signals) falls through so the direct
+            // child is still signalled instead of reporting a kill that never
+            // landed.
             if kill_process_group(pid as i32) {
                 return true;
             }
@@ -3227,7 +3230,10 @@ fn kill_child_process_tree(child: &mut tokio::process::Child) -> bool {
 /// room for a stop-settle round (an exit between the SIGSTOP and the
 /// SIGKILL would leave the group frozen forever). Unix sends the plain group
 /// SIGKILL inline — the same call the exit path always made — and
-/// [`kill_sealed_child`] runs it before returning.
+/// [`kill_sealed_child`] runs it before returning. This keeps that path's
+/// residual race on purpose: a fork already in flight at the signal still
+/// escapes, but the refused child was just spawned and is normally not
+/// forking yet, whereas a settle round here could freeze the group at exit.
 #[cfg(unix)]
 fn kill_child_process_tree_now(child: &mut tokio::process::Child) -> bool {
     if let Some(pid) = child.id()
@@ -3297,7 +3303,7 @@ fn kill_process_group(pgid: i32) -> bool {
             // failure here is never a live member refusing the signal: the
             // members stopped above were on their way out and are corpses
             // now (macOS answers EPERM for a zombie-only group). Release any
-            // stop that took and keep the confirmed outcome.
+            // stop that took and keep the landed outcome.
             let _ = signal_process_group(pgid, libc::SIGCONT);
         }
     }
@@ -5649,7 +5655,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         );
     }
 
-    /// B18: a group kill that lands reports the whole tree confirmed.
+    /// B18: a group kill that lands reports the tree kill landed.
     /// B12: a superseding resolve kills every in-flight `meta:*` resolve
     /// registration (resolve and probe alike) — as a full TREE (the
     /// resolve's own children, e.g. an ffmpeg it spawned, must die too, not
@@ -6077,10 +6083,10 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         assert!(!remaining.contains(&"meta:resolve:youtube:4".to_string()));
     }
 
-    /// B18: a group kill that lands reports the whole tree confirmed.
+    /// B18: a group kill that lands reports the tree kill landed.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_group_kill_reports_the_tree_confirmed() {
+    async fn a_group_kill_reports_the_tree_kill_landed() {
         let mut child = tokio::process::Command::new("sleep")
             .arg("30")
             .process_group(0)
@@ -6089,7 +6095,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             .unwrap();
         assert!(
             kill_child_process_tree(&mut child),
-            "a landed group kill must report the tree as confirmed"
+            "a landed group kill must report the tree kill as landed"
         );
         let _ = child.wait().await.unwrap();
     }
@@ -6200,7 +6206,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             assert_eq!(
                 kill_download(&children, "job-fork-race").await,
                 KillOutcome::TreeKillLanded,
-                "round {round}: the group kill must be confirmed"
+                "round {round}: the group kill must land"
             );
             let closed = tokio::time::timeout(std::time::Duration::from_millis(1500), async {
                 let mut buf = [0u8; 256];
@@ -6322,7 +6328,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         assert!(status.success(), "the stand-in must exit cleanly first");
         assert!(
             !kill_child_process_tree(&mut child),
-            "with no pid there is no tree to confirm; only start_kill remains"
+            "with no pid there is no group kill to land; only start_kill remains"
         );
     }
 

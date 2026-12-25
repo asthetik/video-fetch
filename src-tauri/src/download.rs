@@ -783,7 +783,10 @@ impl DownloadManager {
         // A degraded kill (only the direct child was signalled) may leave an
         // ffmpeg grandchild writing into the work dir; wiping it under a live
         // writer races. The dir stays with the Failed row instead — reclaimed
-        // on retry or task deletion, same as any failed job.
+        // on retry or task deletion, same as any failed job. A tree-wide kill
+        // that landed is taken as the cue to wipe; it does not rule out a
+        // descendant forked at the last signal, so the wipe is best-effort
+        // against that residual race.
         if kill_outcome != ytdlp::KillOutcome::DirectChildOnly {
             let _ = fsutil::remove_job_work_dir(&self.work_root, &job.id);
         }
@@ -1088,9 +1091,15 @@ impl DownloadManager {
         // the process ends as soon as the exit handler returns without
         // waiting for that pool: wait (bounded) until their group SIGKILL
         // landed, or a group frozen by SIGSTOP could outlive the app.
-        let _ = self
+        if !self
             .children
-            .wait_for_in_flight_kills(crate::ytdlp::EXIT_IN_FLIGHT_KILL_WAIT);
+            .wait_for_in_flight_kills(crate::ytdlp::EXIT_IN_FLIGHT_KILL_WAIT)
+        {
+            tracing::warn!(
+                target: "core",
+                "download: 退出时仍有未发出 SIGKILL 的在途终止，等待超时，继续退出"
+            );
+        }
     }
 
     /// Full teardown for app exit, both halves of one hazard.
@@ -4053,10 +4062,10 @@ mod tests {
         );
     }
 
-    /// B18: a confirmed tree kill wipes the work dir immediately, as before.
+    /// B18: a landed tree kill wipes the work dir immediately, as before.
     #[cfg(unix)]
     #[tokio::test]
-    async fn cancel_wipes_the_work_dir_after_a_confirmed_kill() {
+    async fn cancel_wipes_the_work_dir_after_a_landed_tree_kill() {
         let dir = tempfile::tempdir().unwrap();
         let mock = Arc::new(MockDownloader::slow_success(500));
         let (manager, _rx) = test_manager(
@@ -4065,7 +4074,7 @@ mod tests {
             Arc::clone(&mock) as Arc<dyn Downloader>,
         );
         let job = manager
-            .enqueue(sample_job("job-confirmed-kill"), false)
+            .enqueue(sample_job("job-landed-kill"), false)
             .unwrap();
         sleep(Duration::from_millis(50)).await;
 
@@ -4089,7 +4098,7 @@ mod tests {
 
         let cancelled = manager.cancel(&job.id).await.unwrap();
         assert_eq!(cancelled.status, JobStatus::Failed);
-        assert!(!work.exists(), "a confirmed kill wipes the work dir");
+        assert!(!work.exists(), "a landed tree kill wipes the work dir");
     }
 
     #[tokio::test]
