@@ -98,8 +98,10 @@ pub(crate) const TOOL_DENO: &str = "deno";
 // injects the current target's digests at compile time. A background thread
 // per tool hashes the resolved binaries once at startup (off the main
 // thread — the version probe's 3s startup cost was the reason a probe-free
-// resolution exists and hashing is an order of magnitude under it), and the
-// download path refuses to spawn a yt-dlp whose digest does not match.
+// resolution exists and hashing is an order of magnitude under it), and every
+// yt-dlp spawn in `ytdlp.rs` (resolve, format probes, list fallbacks and
+// download) refuses a binary whose digest does not match, so a mismatched
+// sidecar never runs at all.
 // ffmpeg and deno are invoked by yt-dlp rather than by us: ffmpeg mismatches
 // are logged loudly and surface at the delivery point (`looks_unmerged`);
 // deno is additionally blocked by `ytdlp::ensure_js_runtime_ready` before
@@ -115,12 +117,55 @@ pub(crate) const TOOL_DENO: &str = "deno";
 // and installer corruption, which it covers.
 
 /// Placeholders written synchronously by `spawn_digest_verification` so a
-/// download racing the hash thread waits instead of running unverified.
+/// spawn racing the hash thread waits instead of running unverified.
 const VERIFYING: &str = "校验中";
 
 static DIGEST_VERDICTS: std::sync::Mutex<
     Option<std::collections::HashMap<&'static str, Result<(), String>>>,
 > = std::sync::Mutex::new(None);
+
+// Per-thread verdict stand-in for the spawn-gate wiring tests in `ytdlp.rs`.
+// A failed verdict seeded into `DIGEST_VERDICTS` under a production tool name
+// would fail every parallel test that spawns yt-dlp through the gate; a
+// thread-local keeps the stand-in on the test's own thread.
+#[cfg(test)]
+thread_local! {
+    static TEST_VERDICT_OVERRIDE: std::cell::RefCell<Option<(&'static str, Result<(), String>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Seed the stand-in verdict the gate consults for `tool` on the calling
+/// thread in place of the recorded one (None clears it). Test-only; see
+/// `TEST_VERDICT_OVERRIDE`.
+#[cfg(test)]
+pub(crate) fn override_verdict_for_test(tool: &'static str, verdict: Option<Result<(), String>>) {
+    TEST_VERDICT_OVERRIDE.with(|slot| {
+        *slot.borrow_mut() = verdict.map(|verdict| (tool, verdict));
+    });
+}
+
+/// Whether the calling thread's stand-in decides for `tool`, and how.
+#[cfg(test)]
+fn test_verdict_override(tool: &str) -> Option<Result<(), String>> {
+    TEST_VERDICT_OVERRIDE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|(t, _)| *t == tool)
+            .map(|(_, verdict)| verdict.clone())
+    })
+}
+
+/// The verdict the gate consults for `tool`: the recorded one, replaced by the
+/// calling thread's test stand-in when one is set. The pin decision stays with
+/// the caller, so a stand-in is honoured only on the pinned path — the path
+/// the wiring tests in `ytdlp.rs` exercise.
+fn gate_verdict(tool: &str) -> Option<Result<(), String>> {
+    #[cfg(test)]
+    if let Some(verdict) = test_verdict_override(tool) {
+        return Some(verdict);
+    }
+    verdicts().as_ref().and_then(|m| m.get(tool).cloned())
+}
 
 fn expected_digest(tool: &str) -> Option<&'static str> {
     match tool {
@@ -179,55 +224,31 @@ fn verdicts() -> std::sync::MutexGuard<
 
 /// Hash the resolved bundled binaries once, off the main thread, and record
 /// per-tool verdicts. Called from `build_app_state` before queued work can
-/// resume; the placeholders it writes synchronously make a racing download
+/// resume; the placeholders it writes synchronously make a racing spawn
 /// wait for the verdict instead of running an unverified binary.
 /// One tool's resolved startup facts: path, origin, and the pair the digest
 /// verification consumes.
 pub type ResolvedTool = (&'static str, Option<PathBuf>, &'static str);
 
 pub fn spawn_digest_verification(tools: [ResolvedTool; 3]) {
-    {
-        let mut verdicts = verdicts();
-        for (tool, _, _) in &tools {
-            verdicts
-                .get_or_insert_with(std::collections::HashMap::new)
-                .insert(tool, Err(VERIFYING.into()));
-        }
-    }
+    mark_verifying(&tools);
     // Hash each tool independently so a large Deno binary cannot delay the
     // yt-dlp/ffmpeg verdicts past the gate's bounded wait. No lock is held
     // while hashing; each verdict lands under a brief lock as soon as it is
     // ready.
     for (tool, path, origin) in tools {
         std::thread::spawn(move || {
-            let verdict = if origin != ORIGIN_BUNDLED {
-                // Env/PATH origins are dev-only overrides and a system
-                // binary was never ours to vouch for: exempt.
-                Ok(())
-            } else {
-                match (expected_digest(tool), path) {
-                    (Some(expected), Some(path)) => match digest_file(&path) {
-                        Ok(digest) if digest == expected => Ok(()),
-                        Ok(digest) => {
-                            let message = format!(
-                                "{tool} 完整性校验失败：SHA-256 不匹配（期望 {expected}，实际 {digest}）"
-                            );
-                            if tool == TOOL_FFMPEG {
-                                // yt-dlp spawns ffmpeg itself; the mismatch
-                                // cannot be blocked here. The merge failure
-                                // is already caught loudly at the delivery
-                                // point.
-                                tracing::warn!(target: "core", "sidecar: {message}（合并失败会在交付点浮出）");
-                            } else if tool == TOOL_DENO {
-                                tracing::warn!(target: "core", "sidecar: {message}（YouTube 解析会拒绝该运行时）");
-                            }
-                            Err(message)
-                        }
-                        Err(e) => Err(format!("{tool} 完整性校验失败：无法读取（{e}）")),
-                    },
-                    _ => Ok(()),
+            let verdict = tool_verdict(tool, expected_digest(tool), origin, path.as_deref());
+            if let Err(message) = &verdict {
+                if tool == TOOL_FFMPEG {
+                    // yt-dlp spawns ffmpeg itself; the mismatch cannot be
+                    // blocked here. The merge failure is already caught
+                    // loudly at the delivery point.
+                    tracing::warn!(target: "core", "sidecar: {message}（合并失败会在交付点浮出）");
+                } else if tool == TOOL_DENO {
+                    tracing::warn!(target: "core", "sidecar: {message}（YouTube 解析会拒绝该运行时）");
                 }
-            };
+            }
             let mut verdicts = verdicts();
             if let Some(map) = verdicts.as_mut() {
                 map.insert(tool, verdict);
@@ -236,21 +257,63 @@ pub fn spawn_digest_verification(tools: [ResolvedTool; 3]) {
     }
 }
 
-/// The download path's gate: refuse to spawn a yt-dlp whose digest failed
-/// verification. Waits (bounded) while the background hash is still running;
-/// a 5s timeout proceeds with a loud warning — hashing a single sidecar has
-/// never come close, and a permanently stalled hash thread must not brick
-/// downloads.
+/// Record a `VERIFYING` placeholder for every tool before any hash thread
+/// starts, so a spawn racing the threads waits on the gate instead of
+/// running an unverified binary.
+fn mark_verifying(tools: &[ResolvedTool]) {
+    let mut verdicts = verdicts();
+    for (tool, _, _) in tools {
+        verdicts
+            .get_or_insert_with(std::collections::HashMap::new)
+            .insert(tool, Err(VERIFYING.into()));
+    }
+}
+
+/// One tool's verdict from its startup facts. Env/PATH origins are dev-only
+/// overrides and a system binary was never ours to vouch for: exempt. Without
+/// a pin or without a path there is nothing to verify; a bundled binary with
+/// a pin must hash to it.
+fn tool_verdict(
+    tool: &str,
+    expected: Option<&str>,
+    origin: &str,
+    path: Option<&std::path::Path>,
+) -> Result<(), String> {
+    if origin != ORIGIN_BUNDLED {
+        return Ok(());
+    }
+    match (expected, path) {
+        (Some(expected), Some(path)) => match digest_file(path) {
+            Ok(digest) if digest == expected => Ok(()),
+            Ok(digest) => Err(format!(
+                "{tool} 完整性校验失败：SHA-256 不匹配（期望 {expected}，实际 {digest}）"
+            )),
+            Err(e) => Err(format!("{tool} 完整性校验失败：无法读取（{e}）")),
+        },
+        _ => Ok(()),
+    }
+}
+
+/// The spawn gate: refuse to run a tool whose digest failed verification.
+/// Every yt-dlp invocation in `ytdlp.rs` passes here before spawning, so a
+/// mismatched binary's first execution — the user's resolve — is refused,
+/// not only the download that follows. Waits (bounded) while the background
+/// hash is still running; a 5s timeout proceeds with a loud warning —
+/// hashing a single sidecar has never come close, and a permanently stalled
+/// hash thread must not brick the app. The verdict is cached, so a
+/// multi-spawn download pays one map lookup per spawn.
 pub async fn ensure_digest_ok(tool: &str) -> Result<(), String> {
-    if expected_digest(tool).is_none() {
+    await_verdict(tool, expected_digest(tool).is_some()).await
+}
+
+/// [`ensure_digest_ok`] with the pin presence decided by the caller, so the
+/// wait can be exercised for a tool no pin names.
+async fn await_verdict(tool: &str, pinned: bool) -> Result<(), String> {
+    if !pinned {
         return Ok(());
     }
     for _ in 0..100 {
-        let snapshot = {
-            let verdicts = verdicts();
-            verdicts.as_ref().and_then(|m| m.get(tool).cloned())
-        };
-        match digest_gate(true, snapshot) {
+        match digest_gate(true, gate_verdict(tool)) {
             Ok(()) => return Ok(()),
             Err(e) if e == VERIFYING => {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await
@@ -345,7 +408,7 @@ fn resolve_candidates(spec: ToolCandidates) -> Option<(PathBuf, &'static str)> {
 ///
 /// A single candidate is therefore taken as-is. The shipped binary's digest
 /// is verified off the main thread by `spawn_digest_verification` (against
-/// the compile-time-injected pin), and the download path refuses a yt-dlp
+/// the compile-time-injected pin), and every yt-dlp spawn refuses a binary
 /// whose verdict failed — see the runtime-integrity block above. ffmpeg is
 /// yt-dlp's to spawn, so its mismatch is logged and caught at the delivery
 /// point by `looks_unmerged`.
@@ -490,20 +553,185 @@ mod tests {
         assert!(digest_file(&dir.path().join("absent")).is_err());
     }
 
+    /// The fetched sidecar for `base`, located the way build.rs requires it:
+    /// the digest tests hash a real bundled binary whose digest the pin
+    /// vouches for.
+    fn fetched_sidecar(base: &str) -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries");
+        let prefix = format!("{base}-");
+        let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().starts_with(&prefix))
+                    .unwrap_or(false)
+                    && path.is_file()
+            })
+            .collect();
+        found.sort();
+        found.into_iter().next().unwrap_or_else(|| {
+            panic!(
+                "no {base}-* under {}; run python3 scripts/fetch_sidecars.py",
+                dir.display()
+            )
+        })
+    }
+
+    /// Records a verdict under a tool name no pin names, so parallel tests
+    /// that spawn yt-dlp through the gate never see it.
+    fn seed_verdict(tool: &'static str, verdict: Result<(), String>) {
+        verdicts()
+            .get_or_insert_with(std::collections::HashMap::new)
+            .insert(tool, verdict);
+    }
+
+    /// A bundled binary's verdict follows its digest alone: a match passes; a
+    /// mismatch or an unreadable file names the tool; exempt origins, a
+    /// missing pin and a missing path leave nothing to verify.
     #[test]
-    fn the_download_path_gates_on_the_digest_verdict() {
-        // CRLF-normalized: Windows checkouts hand include_str CRLF source.
-        let src = include_str!("ytdlp.rs").replace("\r\n", "\n");
-        let needle = ["crate::sidecar::ensure_digest_ok(crate::sidecar::TOOL_YT_DLP)"].concat();
-        assert!(
-            src.contains(&needle),
-            "the download path must gate on the digest verdict; without the gate a failed verification never blocks a spawn"
+    fn tool_verdict_blocks_only_a_mismatched_bundled_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sidecar");
+        std::fs::write(&path, b"abc").unwrap();
+        let pinned = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(
+            tool_verdict(TOOL_YT_DLP, Some(pinned), ORIGIN_BUNDLED, Some(&path)),
+            Ok(())
         );
-        let deno_needle = ["crate::sidecar::ensure_digest_ok(crate::sidecar::TOOL_DENO)"].concat();
+        let mismatch =
+            tool_verdict(TOOL_YT_DLP, Some("0000"), ORIGIN_BUNDLED, Some(&path)).unwrap_err();
         assert!(
-            src.contains(&deno_needle),
-            "the YouTube path must gate Deno on the digest verdict before spawning yt-dlp"
+            mismatch.starts_with("yt-dlp 完整性校验失败：SHA-256 不匹配"),
+            "got: {mismatch}"
         );
+        let unreadable = tool_verdict(
+            TOOL_DENO,
+            Some(pinned),
+            ORIGIN_BUNDLED,
+            Some(&dir.path().join("absent")),
+        )
+        .unwrap_err();
+        assert!(
+            unreadable.starts_with("deno 完整性校验失败：无法读取"),
+            "got: {unreadable}"
+        );
+        assert_eq!(
+            tool_verdict(TOOL_YT_DLP, Some("0000"), ORIGIN_ENV, Some(&path)),
+            Ok(())
+        );
+        assert_eq!(
+            tool_verdict(TOOL_YT_DLP, Some("0000"), ORIGIN_SYSTEM, Some(&path)),
+            Ok(())
+        );
+        assert_eq!(
+            tool_verdict(TOOL_YT_DLP, None, ORIGIN_BUNDLED, Some(&path)),
+            Ok(())
+        );
+        assert_eq!(
+            tool_verdict(TOOL_YT_DLP, Some("0000"), ORIGIN_BUNDLED, None),
+            Ok(())
+        );
+    }
+
+    /// A failed verdict refuses the gate; a `VERIFYING` placeholder makes the
+    /// gate wait for the verdict that replaces it instead of passing early,
+    /// whichever way that verdict goes; a tool no pin names passes without
+    /// consulting the verdicts at all.
+    #[tokio::test]
+    async fn the_gate_blocks_a_failed_verdict_and_awaits_a_pending_one() {
+        const TOOL: &str = "test-tool";
+        seed_verdict(TOOL, Err("篡改".into()));
+        assert_eq!(await_verdict(TOOL, true).await, Err("篡改".to_string()));
+
+        seed_verdict(TOOL, Err(VERIFYING.into()));
+        tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            seed_verdict(TOOL, Ok(()));
+        });
+        let started = std::time::Instant::now();
+        assert_eq!(await_verdict(TOOL, true).await, Ok(()));
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(100),
+            "the gate must wait for the verdict that replaces the placeholder"
+        );
+
+        seed_verdict(TOOL, Err(VERIFYING.into()));
+        tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            seed_verdict(TOOL, Err("篡改".into()));
+        });
+        assert_eq!(await_verdict(TOOL, true).await, Err("篡改".to_string()));
+
+        seed_verdict(TOOL, Err("篡改".into()));
+        assert_eq!(
+            ensure_digest_ok(TOOL).await,
+            Ok(()),
+            "no pin names this tool, so nothing gates it"
+        );
+    }
+
+    /// `mark_verifying` records a `VERIFYING` placeholder for every tool in
+    /// one synchronous step — the step `spawn_digest_verification` completes
+    /// before it starts any hash thread — so a spawn racing the threads waits
+    /// on the gate instead of running an unverified binary. The names are
+    /// test-only: a production name left at the placeholder would stall every
+    /// parallel test that spawns through the gate.
+    #[test]
+    fn mark_verifying_records_every_placeholder_synchronously() {
+        const A: &str = "test-verifying-a";
+        const B: &str = "test-verifying-b";
+        mark_verifying(&[(A, None, ORIGIN_SYSTEM), (B, None, ORIGIN_SYSTEM)]);
+        for tool in [A, B] {
+            assert_eq!(
+                verdicts().as_ref().and_then(|m| m.get(tool).cloned()),
+                Some(Err(VERIFYING.into())),
+                "{tool} must carry the placeholder before any hash thread starts"
+            );
+        }
+    }
+
+    /// `spawn_digest_verification`'s hash thread replaces the placeholder with
+    /// the real verdict: the fetched yt-dlp hashes to its pin, so the gate
+    /// waits for that verdict and passes, and the recorded verdict is then the
+    /// passing one rather than the placeholder.
+    #[tokio::test]
+    async fn the_real_verdict_replaces_the_placeholder_and_passes_the_gate() {
+        let ytdlp = fetched_sidecar(TOOL_YT_DLP);
+        spawn_digest_verification([
+            (TOOL_YT_DLP, Some(ytdlp), ORIGIN_BUNDLED),
+            (TOOL_FFMPEG, None, ORIGIN_SYSTEM),
+            (TOOL_DENO, None, ORIGIN_SYSTEM),
+        ]);
+        // build.rs refuses a target without a pin, so the gate really waits.
+        assert!(expected_digest(TOOL_YT_DLP).is_some());
+        assert_eq!(ensure_digest_ok(TOOL_YT_DLP).await, Ok(()));
+        assert_eq!(
+            verdicts()
+                .as_ref()
+                .and_then(|m| m.get(TOOL_YT_DLP).cloned()),
+            Some(Ok(())),
+            "the gate passed, so the real verdict must have replaced the placeholder"
+        );
+        assert_eq!(ensure_digest_ok(TOOL_DENO).await, Ok(()));
+    }
+
+    /// The pinned path honours the stand-in verdict: a failed one refuses the
+    /// pinned yt-dlp through `ensure_digest_ok` itself — the path the wiring
+    /// tests in `ytdlp.rs` rely on — a passing one lets it through, and a
+    /// cleared one hands the decision back to the recorded verdict.
+    #[tokio::test]
+    async fn a_stand_in_verdict_decides_the_pinned_path_of_the_gate() {
+        assert!(expected_digest(TOOL_YT_DLP).is_some());
+        override_verdict_for_test(TOOL_YT_DLP, Some(Err("篡改".into())));
+        assert_eq!(ensure_digest_ok(TOOL_YT_DLP).await, Err("篡改".to_string()));
+        override_verdict_for_test(TOOL_YT_DLP, Some(Ok(())));
+        assert_eq!(ensure_digest_ok(TOOL_YT_DLP).await, Ok(()));
+        override_verdict_for_test(TOOL_YT_DLP, None);
+        // The recorded verdict is a pass or still the placeholder the gate
+        // waits out; either way the stand-in no longer decides.
+        assert_eq!(ensure_digest_ok(TOOL_YT_DLP).await, Ok(()));
     }
 
     #[test]

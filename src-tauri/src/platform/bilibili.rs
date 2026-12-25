@@ -120,15 +120,20 @@ impl VideoPlatform for BilibiliPlatform {
         // Fast path: single-part videos resolve via view -> playurl; failures
         // fall back to yt-dlp (orchestrator-driven). The gate on emit_partial
         // is the pre-B21 `Ok(partial) if is_current()` arm: superseded here
-        // means the playurl block never runs.
-        let view = match bilibili_view::resolve_view(url, ctx.client).await {
+        // means the playurl block never runs. Every request carries the
+        // session cookie, so a -101 any arm reports speaks of that session
+        // (a cookie-less view -101 is the guest login wall).
+        let view = match bilibili_view::resolve_view(url, ctx.client, ctx.cookie_header).await {
             Ok(partial) => {
                 if !emit_partial(partial.clone()) {
                     return None;
                 }
                 partial
             }
-            Err(_) => return None,
+            Err(e) => {
+                ctx.report_fast_path_error(&e);
+                return None;
+            }
         };
         let bvid = resolve_cache::extract_bilibili_id(url);
         let keys = match self
@@ -158,6 +163,7 @@ impl VideoPlatform for BilibiliPlatform {
                     Ok((video, audio)) => Some((video, audio)),
                     Err(e) => {
                         tracing::warn!(target: "core", "resolve: playurl 失败，回退 yt-dlp: {e}");
+                        ctx.report_fast_path_error(&e);
                         self.wbi_keys.invalidate();
                         None
                     }
@@ -177,6 +183,7 @@ impl VideoPlatform for BilibiliPlatform {
                             ..view.clone()
                         });
                     },
+                    |e| ctx.report_fast_path_error(e),
                 )
                 .await;
                 if result.is_none() {
@@ -196,7 +203,9 @@ impl VideoPlatform for BilibiliPlatform {
 /// Multi-page sampling: query all pages when <=16 parts, otherwise 8 sampled
 /// pages, at most `PLAYURL_SAMPLE_CONCURRENCY` at a time. Each completed page
 /// invokes `on_progress` with the cumulative result in completion order (the
-/// frontend replaces the whole list, so it stays idempotent).
+/// frontend replaces the whole list, so it stays idempotent). `on_error`
+/// sees every failed sample's error (a login-required rejection must reach
+/// the owner even though the sample itself is only dropped).
 pub(crate) async fn multi_page_playurl_formats(
     client: &reqwest::Client,
     keys: &wbi::WbiKeys,
@@ -204,6 +213,7 @@ pub(crate) async fn multi_page_playurl_formats(
     pages: &[models::PageItem],
     cookie_header: Option<&str>,
     on_progress: impl Fn(Vec<models::FormatOption>, Vec<models::FormatOption>),
+    on_error: impl Fn(&crate::error::AppError),
 ) -> Option<(Vec<models::FormatOption>, Vec<models::FormatOption>)> {
     let max_samples = if pages.len() <= 16 { pages.len() } else { 8 };
     let indices = crate::ytdlp::sample_page_indices(pages.len() as u32, max_samples);
@@ -226,18 +236,22 @@ pub(crate) async fn multi_page_playurl_formats(
                 .expect("playurl sample semaphore closed");
             playurl::fetch_formats(&client, &keys, &bvid, &cid, cookie_header.as_deref(), true)
                 .await
-                .ok()
         });
     }
     let mut observed_video: Vec<models::FormatOption> = Vec::new();
     let mut observed_audio: Vec<models::FormatOption> = Vec::new();
     while let Some(task) = tasks.join_next().await {
-        let Ok(Some((video, audio))) = task else {
+        let Ok(sample) = task else {
             continue;
         };
-        playurl::merge_multi_page_options(&mut observed_video, video);
-        playurl::merge_multi_page_options(&mut observed_audio, audio);
-        on_progress(observed_video.clone(), observed_audio.clone());
+        match sample {
+            Ok((video, audio)) => {
+                playurl::merge_multi_page_options(&mut observed_video, video);
+                playurl::merge_multi_page_options(&mut observed_audio, audio);
+                on_progress(observed_video.clone(), observed_audio.clone());
+            }
+            Err(e) => on_error(&e),
+        }
     }
     (!observed_video.is_empty() || !observed_audio.is_empty())
         .then_some((observed_video, observed_audio))
@@ -254,6 +268,12 @@ pub fn is_bilibili_url(raw: &str) -> bool {
     let Ok(u) = Url::parse(raw.trim()) else {
         return false;
     };
+    // http(s) only, like the YouTube classifier: the accepted string becomes
+    // a yt-dlp argv entry, and a file:// or ftp:// URL on an allowlisted host
+    // is neither a video page nor safe to hand on.
+    if !matches!(u.scheme(), "http" | "https") {
+        return false;
+    }
     let host = normalized_host(&u);
     matches!(
         host.as_str(),
@@ -318,7 +338,7 @@ pub fn canonicalize_video_url(raw: &str) -> String {
     }
 
     let Some(bvid) = query_bvid(&parsed) else {
-        return trimmed.to_string();
+        return clean;
     };
     let page = parsed
         .query_pairs()
@@ -400,6 +420,20 @@ mod tests {
         ));
     }
 
+    /// The accepted string becomes a yt-dlp argv entry; only http(s) is a
+    /// video page, whatever host the scheme carries.
+    #[test]
+    fn rejects_non_http_schemes_on_allowlisted_hosts() {
+        for url in [
+            "file://www.bilibili.com/video/BV1xx411c7mD",
+            "ftp://www.bilibili.com/video/BV1xx411c7mD",
+            "rtsp://b23.tv/abcdef",
+        ] {
+            assert!(!is_bilibili_url(url), "should have been refused: {url}");
+            assert_eq!(detect_platform(url), None, "should not classify: {url}");
+        }
+    }
+
     #[test]
     fn detect_platform_returns_bilibili() {
         assert_eq!(
@@ -445,10 +479,47 @@ mod tests {
         assert_eq!(canonicalize_video_url(url), url);
     }
 
+    /// The fast path falls back to yt-dlp instead of failing, so a -101 from
+    /// view or playurl has no later error to branch on: every failure arm
+    /// must report through the context (the view arm, the single-page
+    /// playurl arm and the multi-page sampler), and every request must carry
+    /// the session cookie so the -101 speaks of that session.
+    #[test]
+    fn fast_path_reports_every_view_and_playurl_failure() {
+        let source = include_str!("bilibili.rs").replace("\r\n", "\n");
+        let production = source
+            .split("\n#[cfg(test)]\n")
+            .next()
+            .expect("production part");
+        assert_eq!(
+            production.matches("ctx.report_fast_path_error(").count(),
+            3,
+            "every view/playurl failure arm must report the error to the owner"
+        );
+        assert!(
+            production.contains("resolve_view(url, ctx.client, ctx.cookie_header)"),
+            "the view request must present the session its -101 is reported for"
+        );
+    }
+
     #[test]
     fn leaves_watchlater_without_bvid_unchanged() {
         let url = "https://www.bilibili.com/list/watchlater";
         assert_eq!(canonicalize_video_url(url), url);
+    }
+
+    /// Every host must come out canonical: a list-context URL without a bvid
+    /// has no rewrite target, but its root-dot host still normalizes.
+    #[test]
+    fn normalizes_the_host_of_a_list_url_without_bvid() {
+        assert_eq!(
+            canonicalize_video_url("https://www.bilibili.com./list/watchlater"),
+            "https://www.bilibili.com/list/watchlater"
+        );
+        assert_eq!(
+            canonicalize_video_url("https://BILIBILI.com./watchlater"),
+            "https://bilibili.com/watchlater"
+        );
     }
 }
 

@@ -519,6 +519,11 @@ mod tests {
         assert_eq!(sanitize_settings(&old, next).unwrap().concurrency, 16);
     }
 
+    /// A settings.json written before `auto_update_enabled` existed must load
+    /// through the serde default with every other value intact. The flag
+    /// alone cannot tell: the parse-error arm also returns `false`, after
+    /// renaming the file to `.bad` and resetting save_dir, template and
+    /// concurrency to the defaults.
     #[test]
     fn legacy_settings_without_auto_update_field_loads_disabled() {
         let dir = tempfile::tempdir().unwrap();
@@ -527,7 +532,13 @@ mod tests {
             r#"{"save_dir":"","concurrency":2,"filename_template":"%(title)s.%(ext)s","skip_existing":true}"#,
         )
         .unwrap();
-        assert!(!load_settings(dir.path()).unwrap().auto_update_enabled);
+        let loaded = load_settings(dir.path()).unwrap();
+        assert!(!loaded.auto_update_enabled);
+        // The fixture's concurrency differs from the default (3).
+        assert_eq!(loaded.concurrency, 2);
+        assert_eq!(loaded.filename_template, "%(title)s.%(ext)s");
+        assert!(settings_path(dir.path()).is_file());
+        assert!(!dir.path().join("settings.json.bad").exists());
     }
 
     #[test]

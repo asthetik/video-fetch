@@ -51,6 +51,9 @@ const STRING_ENUMS: Record<string, string[]> = {
     "installing",
   ],
   UpdateErrorKind: ["check", "download", "install"],
+  // The TS union lives in types.ts; the Rust enum and the toApiError runtime
+  // list are pinned to the same fixture by errorKindContract.test.ts.
+  ApiErrorKind: ["cancelled", "auth_expired", "db", "io"],
 };
 
 for (const [struct, sample] of Object.entries(FIXTURE)) {

@@ -110,7 +110,14 @@ fn collect_variants(data: &Value) -> AppResult<Vec<DashVariant>> {
 }
 
 fn data_of(v: &Value) -> AppResult<&Value> {
-    if v.get("code").and_then(Value::as_i64).unwrap_or(-1) != 0 {
+    let code = v.get("code").and_then(Value::as_i64).unwrap_or(-1);
+    if code == -101 {
+        // The backend rejected the request's session: the same AuthExpired
+        // error the API client paths raise, so the resolve path can mark the
+        // stored session possibly expired instead of only falling back.
+        return Err(crate::bilibili_favorites::login_required_error());
+    }
+    if code != 0 {
         let msg = v
             .get("message")
             .and_then(Value::as_str)
@@ -419,7 +426,28 @@ mod tests {
     #[test]
     fn rejects_non_zero_code() {
         let v = serde_json::json!({"code": -403, "message": "风控校验失败"});
-        assert!(parse_playurl_formats(&v).is_err());
+        let err = parse_playurl_formats(&v).unwrap_err();
+        assert!(
+            !crate::bilibili_favorites::is_login_required_error(&err),
+            "only -101 speaks of the session"
+        );
+    }
+
+    /// A -101 body means the backend rejected the stored session; the error
+    /// must carry the AuthExpired kind the resolve path keys on.
+    #[test]
+    fn login_rejected_body_raises_the_auth_expired_error() {
+        let v = serde_json::json!({"code": -101, "message": "账号未登录"});
+        for err in [
+            parse_playurl_formats(&v).unwrap_err(),
+            parse_multi_page_playurl_formats(&v).unwrap_err(),
+            parse_audio_formats(&v).unwrap_err(),
+        ] {
+            assert!(
+                crate::bilibili_favorites::is_login_required_error(&err),
+                "a -101 playurl body must read as login required: {err}"
+            );
+        }
     }
 
     #[test]

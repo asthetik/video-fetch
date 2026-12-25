@@ -920,6 +920,16 @@ fn youtube_batch_height_selector(height: u32) -> String {
     )
 }
 
+/// The top batch tier (best quality), height first and container second. yt-dlp
+/// takes the first `/` alternative whose two sides both match, and 1080p AVC
+/// plus m4a exist on nearly every upload, so a mp4-first order stops at 1080p
+/// and never reaches a VP9-only 1440p/2160p stream (most 4K sources published
+/// before ~2022). Above 1080p any container is accepted; at or below it the
+/// AVC mp4 stream is kept, as the `vh` tiers do. m4a audio is tried first so
+/// the merge stays mp4 whenever the video stream is (AV1), mirroring the
+/// single-video default's chain.
+pub(crate) const YOUTUBE_BATCH_TOP_TIER_SELECTOR: &str = "bestvideo[height>1080]+bestaudio[ext=m4a]/bestvideo[height>1080]+bestaudio/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best";
+
 /// Fixed batch quality tiers expanded into backend-owned YouTube selectors.
 /// The frontend only sends the tier id; arbitrary selector strings never cross
 /// IPC. Returns None for a tier the batch contract does not allow.
@@ -928,9 +938,7 @@ pub(crate) fn youtube_batch_format_selector(tier: &str) -> Option<String> {
         return None;
     }
     match tier {
-        "bestvideo+bestaudio/best" => {
-            Some("bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best".to_string())
-        }
+        "bestvideo+bestaudio/best" => Some(YOUTUBE_BATCH_TOP_TIER_SELECTOR.to_string()),
         "vh1080" => Some(youtube_batch_height_selector(1080)),
         "vh720" => Some(youtube_batch_height_selector(720)),
         "vh480" => Some(youtube_batch_height_selector(480)),
@@ -1024,18 +1032,23 @@ pub(crate) fn download_format_plan(
         None if is_audio_only_selector(format_id) => Some("m4a".to_string()),
         None => None,
     };
-    if extract.is_some() {
+    if let Some(extract) = extract {
         // Audio jobs never fall back to a video stream (`/best`): when no
         // audio stream matches, yt-dlp errors out instead of silently
-        // downloading the video. The uncapped top tier needs no chain.
-        let selector = if format_id == "bestaudio" {
-            "bestaudio".to_string()
-        } else {
-            format!("{format_id}/bestaudio")
+        // downloading the video. The uncapped top tier needs no chain, except
+        // for an m4a job on YouTube: plain `bestaudio` ranks Opus above AAC
+        // (itag 251 over 140), and `-x --audio-format m4a` then transcodes it;
+        // the native AAC stream is only remuxed. The mp3 tier has no native
+        // stream to prefer, and Bilibili's top stream may be Hi-Res FLAC,
+        // which is the better source for an AAC transcode.
+        let selector = match (platform, format_id, extract.as_str()) {
+            (Platform::YouTube, "bestaudio", "m4a") => "bestaudio[ext=m4a]/bestaudio".to_string(),
+            (_, "bestaudio", _) => "bestaudio".to_string(),
+            (_, format_id, _) => format!("{format_id}/bestaudio"),
         };
         DownloadFormatPlan {
             selector,
-            extract_audio: extract,
+            extract_audio: Some(extract),
         }
     } else {
         let selector = match platform {
@@ -1697,6 +1710,34 @@ pub(crate) async fn run_registered_output(
     run_registered_output_checked(children, purpose, cmd, timeout, wait_grace, None).await
 }
 
+/// How a one-shot yt-dlp run registers its child. The key decides which stop
+/// paths may reap it: `meta:*` keys belong to the request sweeps, a job key to
+/// the job's own cancel/pause paths.
+pub(crate) enum Registration<'a> {
+    /// A metadata run: `meta:{purpose}:{seq}` under token 0, reaped by a
+    /// superseding request's [`kill_stale_resolves`] and the exit sweep. Only
+    /// the timeout path and the sweeps remove such an entry, both by key, so
+    /// no other run can ever claim it.
+    Meta { purpose: &'a str },
+    /// A download run's own pre-spawn probe: the job's key under the run
+    /// token, so cancel/pause ([`kill_download`]) reap it like the download
+    /// child while the per-platform request sweeps never match it.
+    Job { job_id: &'a str, token: u64 },
+}
+
+impl Registration<'_> {
+    /// The registry key and token this run registers and takes its child under.
+    fn key_and_token(self) -> (String, u64) {
+        match self {
+            Registration::Meta { purpose } => {
+                let seq = META_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                (format!("meta:{purpose}:{seq}"), 0)
+            }
+            Registration::Job { job_id, token } => (job_id.to_string(), token),
+        }
+    }
+}
+
 /// [`run_registered_output`] with an optional current-request predicate,
 /// checked once after the child is registered. A request superseded between
 /// its pre-spawn check and registration is covered by no claim-time sweep (its
@@ -1705,6 +1746,33 @@ pub(crate) async fn run_registered_output(
 pub(crate) async fn run_registered_output_checked(
     children: &DownloadChildren,
     purpose: &str,
+    cmd: Command,
+    timeout: std::time::Duration,
+    wait_grace: std::time::Duration,
+    is_current: Option<&(dyn Fn() -> bool + Send + Sync)>,
+) -> AppResult<std::process::Output> {
+    run_registered_output_as(
+        children,
+        Registration::Meta { purpose },
+        cmd,
+        timeout,
+        wait_grace,
+        is_current,
+    )
+    .await
+}
+
+/// [`run_registered_output_checked`] under an explicit [`Registration`].
+/// `is_current` is the same once-after-registration predicate; under a job
+/// registration it reads the job's stop flag, because a stop that landed
+/// before the registration left `kill_download` no entry to reap.
+///
+/// Every kill of the child goes through [`kill_entry_async`]: on Windows a
+/// kill is a `taskkill` spawn-wait, which must not park the async worker
+/// polling this future (the same rule as [`kill_download`]).
+pub(crate) async fn run_registered_output_as(
+    children: &DownloadChildren,
+    registration: Registration<'_>,
     mut cmd: Command,
     timeout: std::time::Duration,
     wait_grace: std::time::Duration,
@@ -1712,8 +1780,16 @@ pub(crate) async fn run_registered_output_checked(
 ) -> AppResult<std::process::Output> {
     use tokio::io::AsyncReadExt as _;
 
-    let seq = META_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let key = format!("meta:{purpose}:{seq}");
+    // Every yt-dlp spawn passes this gate (resolve, format probes, list
+    // fallbacks and download alike): the first execution of a tampered
+    // sidecar would otherwise be the user's resolve, before any download
+    // could refuse it. The verdict is cached after startup, so this is a map
+    // lookup per spawn.
+    crate::sidecar::ensure_digest_ok(crate::sidecar::TOOL_YT_DLP)
+        .await
+        .map_err(AppError::Message)?;
+
+    let (key, token) = registration.key_and_token();
 
     cmd.kill_on_drop(true);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -1732,12 +1808,10 @@ pub(crate) async fn run_registered_output_checked(
         .take()
         .ok_or_else(|| AppError::Message("yt-dlp stderr unavailable".into()))?;
 
-    // Token 0: only the timeout path and the exit sweep remove this entry,
-    // both by key, so no other run can ever claim it.
-    register_child(children, &key, 0, child)?;
+    register_child(children, &key, token, child)?;
     if is_current.is_some_and(|is_current| !is_current()) {
-        if let Ok(mut retired) = take_child(children, &key, 0) {
-            let _ = kill_child_process_tree(&mut retired);
+        if let Ok(retired) = take_entry(children, &key, token) {
+            let _ = kill_entry_async(retired).await;
         }
         return Err(AppError::with_kind(
             crate::error::ErrorKind::Cancelled,
@@ -1756,7 +1830,7 @@ pub(crate) async fn run_registered_output_checked(
     })
     .await;
 
-    let mut child = take_child(children, &key, 0)
+    let mut child = take_child(children, &key, token)
         .map_err(|e| AppError::Message(format!("元数据进程已被回收: {e}")))?;
 
     match drained {
@@ -1775,7 +1849,7 @@ pub(crate) async fn run_registered_output_checked(
                 Err(_) => {
                     // Pipes closed but the process never exited: bounded
                     // here instead of parking the request forever.
-                    let _ = kill_child_process_tree(&mut child);
+                    let _ = kill_entry_async(RegisteredChild { token, child }).await;
                     Err(AppError::Message(
                         "yt-dlp 关闭输出后未退出，已终止（请重试）".into(),
                     ))
@@ -1783,7 +1857,7 @@ pub(crate) async fn run_registered_output_checked(
             }
         }
         Ok(Err(e)) => {
-            let _ = kill_child_process_tree(&mut child);
+            let _ = kill_entry_async(RegisteredChild { token, child }).await;
             Err(AppError::Message(format!("读取 yt-dlp 输出失败: {e}")))
         }
         Err(_) => {
@@ -1791,7 +1865,7 @@ pub(crate) async fn run_registered_output_checked(
             // included) before reporting — start_kill alone only reaches
             // the direct child, and relying on kill_on_drop alone would
             // leave the tree running until this handle's drop.
-            let _ = kill_child_process_tree(&mut child);
+            let _ = kill_entry_async(RegisteredChild { token, child }).await;
             Err(AppError::Message(format!(
                 "解析超时（{} 秒），请重试",
                 timeout.as_secs()
@@ -1810,10 +1884,7 @@ async fn fetch_json_for_url(
     include_js_runtime: bool,
     is_current: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> Option<serde_json::Value> {
-    let mut cmd = cfg_command(cfg, cookies_path, include_js_runtime);
-    cmd.arg("-J").arg("--no-playlist");
-    arg_url(&mut cmd, url);
-
+    let cmd = json_command(cfg, cookies_path, url, include_js_runtime);
     let output = match is_current {
         Some(is_current) => {
             run_registered_output_checked(
@@ -1831,6 +1902,59 @@ async fn fetch_json_for_url(
         }
     }
     .ok()?;
+    parse_json_output(output)
+}
+
+/// [`fetch_json_for_url`] for a download run's pre-spawn probe: registered
+/// under the job's own key and run token ([`Registration::Job`]), so a cancel
+/// or pause landing during the probe reaps its child through `kill_download`
+/// instead of leaving it registered under a key no stop path sweeps. A stop
+/// landing between the probe's spawn and its registration finds no entry for
+/// `kill_download`; the probe therefore checks the stop flag itself once
+/// registered (the rule `download_once` follows) and kills the child it owns.
+/// The resulting error is dropped: the download spawn that follows reports
+/// the stop.
+#[allow(clippy::too_many_arguments)]
+async fn fetch_json_for_job(
+    children: &DownloadChildren,
+    cfg: &YtDlpConfig,
+    url: &str,
+    cookies_path: Option<&Path>,
+    job_id: &str,
+    token: u64,
+    include_js_runtime: bool,
+    stop_flags: &StopFlags,
+) -> Option<serde_json::Value> {
+    let cmd = json_command(cfg, cookies_path, url, include_js_runtime);
+    let not_stopped = || stop_kind_of(stop_flags, job_id).is_none();
+    let output = run_registered_output_as(
+        children,
+        Registration::Job { job_id, token },
+        cmd,
+        SAMPLE_TIMEOUT,
+        WAIT_EXIT_GRACE,
+        Some(&not_stopped),
+    )
+    .await
+    .ok()?;
+    parse_json_output(output)
+}
+
+/// The `-J` argv for one video, playlist entries dropped.
+fn json_command(
+    cfg: &YtDlpConfig,
+    cookies_path: Option<&Path>,
+    url: &str,
+    include_js_runtime: bool,
+) -> Command {
+    let mut cmd = cfg_command(cfg, cookies_path, include_js_runtime);
+    cmd.arg("-J").arg("--no-playlist");
+    arg_url(&mut cmd, url);
+    cmd
+}
+
+/// A successful run's stdout parsed as JSON; a failed or unparsable run is None.
+fn parse_json_output(output: std::process::Output) -> Option<serde_json::Value> {
     if !output.status.success() {
         return None;
     }
@@ -2222,12 +2346,8 @@ pub async fn download(
     req: DownloadRequest<'_>,
     on_progress: impl Fn(ProgressUpdate) + Send,
 ) -> AppResult<PathBuf> {
-    // Refuse to spawn a yt-dlp that failed the startup digest verification
-    // (see sidecar.rs): the pins vouch for the shipped binary, and a
-    // mismatch means whatever is on disk is not it.
-    crate::sidecar::ensure_digest_ok(crate::sidecar::TOOL_YT_DLP)
-        .await
-        .map_err(crate::error::AppError::Message)?;
+    // Every yt-dlp spawn below (the tier probe and each `download_once`) is
+    // gated on the sidecar digest verdict at its spawn entry point.
     let DownloadRequest {
         cfg,
         platform,
@@ -2285,14 +2405,15 @@ pub async fn download(
     let wants_flac = audio_format == Some("flac");
     if plan.extract_audio.is_some()
         && (audio_tier_cap(format_id).is_some() || wants_flac)
-        && let Some(json) = fetch_json_for_url(
+        && let Some(json) = fetch_json_for_job(
             children,
             cfg,
             &url,
             cookies_path,
-            "probe:download",
+            job_id,
+            token,
             platform == Platform::YouTube,
-            None,
+            stop_flags,
         )
         .await
     {
@@ -2434,6 +2555,12 @@ async fn download_once<F: Fn(ProgressUpdate) + Send>(
         children,
         stop_flags,
     } = *attempt;
+    // Gate each spawn (retries included): the pins vouch for the shipped
+    // binary, and a mismatch means whatever is on disk is not it. The verdict
+    // is cached after startup, so this is a map lookup per spawn.
+    crate::sidecar::ensure_digest_ok(crate::sidecar::TOOL_YT_DLP)
+        .await
+        .map_err(AppError::Message)?;
     let mut cmd = cfg_command(cfg, cookies_path, include_js_runtime);
     cmd.arg("-f").arg(selector);
     // Bilibili DASH selectors resolve through bestvideo[...]; sort by
@@ -2714,18 +2841,43 @@ pub(crate) fn register_child(
     children: &DownloadChildren,
     job_id: &str,
     token: u64,
-    mut child: tokio::process::Child,
+    child: tokio::process::Child,
 ) -> AppResult<()> {
     let mut guard = children
         .lock()
         .map_err(|e| AppError::Message(format!("download registry lock poisoned: {e}")))?;
     if children.is_sealed() {
         drop(guard);
-        let _ = kill_child_process_tree(&mut child);
+        kill_sealed_child(child);
         return Err(AppError::Message("应用正在退出，下载已停止".into()));
     }
     guard.insert(job_id.to_string(), RegisteredChild { token, child });
     Ok(())
+}
+
+/// Run `kill` where it cannot park an async worker. A kill that blocks on the
+/// OS (`blocking`: the Windows `taskkill` spawn-wait) goes to the blocking
+/// pool whenever a runtime drives the calling thread — the rule
+/// [`kill_entry_async`] encodes; without a runtime it runs inline, as a
+/// fire-and-forget kill always does.
+fn dispatch_kill(blocking: bool, kill: impl FnOnce() + Send + 'static) {
+    if blocking && let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn_blocking(kill);
+    } else {
+        kill();
+    }
+}
+
+/// Kill a child refused by a sealed registry. The callers are synchronous, so
+/// on Windows — where the kill is a `taskkill` spawn-wait — it is handed to
+/// the blocking pool whenever a runtime is driving, instead of parking the
+/// async worker that is registering. The Unix group SIGKILL is
+/// fire-and-forget and runs inline.
+fn kill_sealed_child(child: tokio::process::Child) {
+    dispatch_kill(cfg!(windows), move || {
+        let mut child = child;
+        let _ = kill_child_process_tree(&mut child);
+    })
 }
 
 /// Registration-key prefixes owned by `platform`: its resolve/probe runs
@@ -2844,14 +2996,19 @@ fn take_child(
     job_id: &str,
     token: u64,
 ) -> AppResult<tokio::process::Child> {
+    take_entry(children, job_id, token).map(|entry| entry.child)
+}
+
+/// [`take_child`] keeping the whole entry, for the callers that kill it
+/// through [`kill_entry_async`].
+fn take_entry(children: &DownloadChildren, job_id: &str, token: u64) -> AppResult<RegisteredChild> {
     let mut guard = children
         .lock()
         .map_err(|e| AppError::Message(format!("download registry lock poisoned: {e}")))?;
     match guard.get(job_id) {
-        Some(entry) if entry.token == token => Ok(guard
-            .remove(job_id)
-            .expect("the entry was just observed")
-            .child),
+        Some(entry) if entry.token == token => {
+            Ok(guard.remove(job_id).expect("the entry was just observed"))
+        }
         _ => Err(AppError::Message("yt-dlp 进程已结束".into())),
     }
 }
@@ -3655,7 +3812,11 @@ mod tests {
     #[test]
     fn youtube_batch_selectors_are_fixed_and_pass_through_the_plan() {
         for (tier, expected_prefix, height) in [
-            ("bestvideo+bestaudio/best", "bestvideo[ext=mp4]+", None),
+            (
+                "bestvideo+bestaudio/best",
+                "bestvideo[height>1080]+bestaudio[ext=m4a]/",
+                None,
+            ),
             ("vh1080", "bestvideo[height<=1080][ext=mp4]+", Some(1080)),
             ("vh720", "bestvideo[height<=720][ext=mp4]+", Some(720)),
             ("vh480", "bestvideo[height<=480][ext=mp4]+", Some(480)),
@@ -3670,9 +3831,19 @@ mod tests {
             assert!(plan.extract_audio.is_none());
             assert!(!should_apply_format_sort(Platform::YouTube, &selector));
         }
+        // Height first: a VP9-only 1440p/2160p upload must resolve above the
+        // 1080p AVC stream. The mp4-first alternative is kept for <=1080p,
+        // where the vh tiers' container preference also applies.
         assert_eq!(
             youtube_batch_format_selector("bestvideo+bestaudio/best").as_deref(),
-            Some("bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best")
+            Some(YOUTUBE_BATCH_TOP_TIER_SELECTOR)
+        );
+        assert!(YOUTUBE_BATCH_TOP_TIER_SELECTOR.starts_with(
+            "bestvideo[height>1080]+bestaudio[ext=m4a]/bestvideo[height>1080]+bestaudio/"
+        ));
+        assert!(
+            YOUTUBE_BATCH_TOP_TIER_SELECTOR
+                .contains("/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best")
         );
         assert_eq!(
             youtube_batch_format_selector("vh1080").as_deref(),
@@ -3696,11 +3867,399 @@ mod tests {
             youtube_batch_format_selector("bestaudio").as_deref(),
             Some("bestaudio")
         );
-        let audio = download_format_plan(Platform::YouTube, "bestaudio", Some("m4a"));
-        assert_eq!(audio.selector, "bestaudio");
-        assert_eq!(audio.extract_audio.as_deref(), Some("m4a"));
         assert!(youtube_batch_format_selector("worstvideo").is_none());
         assert!(youtube_batch_format_selector("--exec rm").is_none());
+    }
+
+    /// C4: the uncapped m4a tier asks yt-dlp for the native AAC stream first
+    /// (itag 140, ext m4a), which `-x --audio-format m4a` only remuxes; plain
+    /// `bestaudio` ranks Opus above it and gets transcoded. The mp3 tier, an
+    /// exact stream id and Bilibili keep their selectors.
+    #[test]
+    fn uncapped_m4a_tier_prefers_the_native_aac_stream_on_youtube_only() {
+        for (platform, format_id, audio_format, expected, extract) in [
+            (
+                Platform::YouTube,
+                "bestaudio",
+                Some("m4a"),
+                "bestaudio[ext=m4a]/bestaudio",
+                Some("m4a"),
+            ),
+            (
+                Platform::YouTube,
+                "bestaudio",
+                Some("mp3"),
+                "bestaudio",
+                Some("mp3"),
+            ),
+            // Legacy audio rows stored `audio_format = None` and meant m4a.
+            (
+                Platform::YouTube,
+                "bestaudio",
+                None,
+                "bestaudio[ext=m4a]/bestaudio",
+                Some("m4a"),
+            ),
+            (
+                Platform::Bilibili,
+                "bestaudio",
+                Some("m4a"),
+                "bestaudio",
+                Some("m4a"),
+            ),
+            (
+                Platform::YouTube,
+                "251",
+                Some("m4a"),
+                "251/bestaudio",
+                Some("m4a"),
+            ),
+            (
+                Platform::YouTube,
+                "bestaudio[abr<=64]",
+                Some("m4a"),
+                "bestaudio[abr<=64]/bestaudio",
+                Some("m4a"),
+            ),
+        ] {
+            let plan = download_format_plan(platform, format_id, audio_format);
+            assert_eq!(
+                plan.selector, expected,
+                "{platform:?} {format_id} {audio_format:?}"
+            );
+            assert_eq!(
+                plan.extract_audio.as_deref(),
+                extract,
+                "{platform:?} {format_id} {audio_format:?}"
+            );
+        }
+    }
+
+    /// The fetched sidecar for `base`, located the way build.rs requires it.
+    fn fetched_sidecar(base: &str) -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries");
+        let prefix = format!("{base}-");
+        let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().starts_with(&prefix))
+                    .unwrap_or(false)
+                    && path.is_file()
+            })
+            .collect();
+        found.sort();
+        found.into_iter().next().unwrap_or_else(|| {
+            panic!(
+                "no {base}-* under {}; run python3 scripts/fetch_sidecars.py",
+                dir.display()
+            )
+        })
+    }
+
+    /// One YouTube video-only stream as `-J` reports it.
+    fn yt_video(id: u32, ext: &str, height: u32, vcodec: &str, hdr: bool) -> serde_json::Value {
+        let mut format = serde_json::json!({
+            "format_id": id.to_string(),
+            "ext": ext,
+            "height": height,
+            "fps": 30,
+            "vcodec": vcodec,
+            "acodec": "none",
+            "tbr": height as f64 * 2.0,
+            "vbr": height as f64 * 1.9,
+            "url": format!("https://example.invalid/{id}"),
+            "protocol": "https",
+            "filesize": 10_000_000,
+        });
+        if hdr {
+            format["dynamic_range"] = serde_json::json!("HDR12");
+        }
+        format
+    }
+
+    /// One YouTube audio-only stream as `-J` reports it.
+    fn yt_audio(id: u32, ext: &str, acodec: &str, abr: f64) -> serde_json::Value {
+        serde_json::json!({
+            "format_id": id.to_string(),
+            "ext": ext,
+            "vcodec": "none",
+            "acodec": acodec,
+            "abr": abr,
+            "tbr": abr,
+            "url": format!("https://example.invalid/{id}"),
+            "protocol": "https",
+            "filesize": 3_000_000,
+        })
+    }
+
+    /// The AVC ladder plus the AAC (140) and Opus (251/250/249) streams that
+    /// nearly every upload carries.
+    fn yt_avc_upload() -> Vec<serde_json::Value> {
+        vec![
+            yt_video(137, "mp4", 1080, "avc1.640028", false),
+            yt_video(136, "mp4", 720, "avc1.4d401f", false),
+            yt_video(135, "mp4", 480, "avc1.4d401e", false),
+            yt_video(134, "mp4", 360, "avc1.4d401e", false),
+            yt_audio(140, "m4a", "mp4a.40.2", 130.0),
+            yt_audio(251, "webm", "opus", 160.0),
+            yt_audio(250, "webm", "opus", 70.0),
+            yt_audio(249, "webm", "opus", 50.0),
+        ]
+    }
+
+    /// The VP9 ladder of a pre-AV1 upload: webm only above 1080p.
+    fn yt_vp9_ladder() -> Vec<serde_json::Value> {
+        vec![
+            yt_video(315, "webm", 2160, "vp09.00.51.08", false),
+            yt_video(308, "webm", 1440, "vp09.00.51.08", false),
+            yt_video(271, "webm", 1440, "vp09.00.40.08", false),
+            yt_video(248, "webm", 1080, "vp09.00.40.08", false),
+        ]
+    }
+
+    /// The AV1 ladder: mp4 container at every height.
+    fn yt_av1_ladder() -> Vec<serde_json::Value> {
+        vec![
+            yt_video(403, "mp4", 2160, "av01.0.13M.08", false),
+            yt_video(402, "mp4", 1440, "av01.0.13M.08", false),
+            yt_video(401, "mp4", 1080, "av01.0.08M.08", false),
+        ]
+    }
+
+    /// The HDR VP9 ladder.
+    fn yt_hdr_ladder() -> Vec<serde_json::Value> {
+        vec![
+            yt_video(340, "webm", 2160, "vp09.02.51.08", true),
+            yt_video(337, "webm", 1440, "vp09.02.51.08", true),
+        ]
+    }
+
+    /// The `video+audio` ids the pinned yt-dlp picks for `formats` under
+    /// `selector`, evaluated offline through `--load-info-json`: format
+    /// selection runs before the simulated download skips everything else.
+    async fn ytdlp_selects(
+        ytdlp: &Path,
+        dir: &Path,
+        name: &str,
+        formats: &[serde_json::Value],
+        selector: &str,
+    ) -> String {
+        let info_path = dir.join(format!("{name}.json"));
+        std::fs::write(
+            &info_path,
+            serde_json::json!({
+                "id": name,
+                "title": name,
+                "extractor": "youtube",
+                "webpage_url": format!("https://www.youtube.com/watch?v={name}"),
+                "formats": formats,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut cmd = base_command(ytdlp, None);
+        cmd.arg("--load-info-json")
+            .arg(&info_path)
+            .arg("-f")
+            .arg(selector)
+            .arg("--simulate")
+            .arg("--encoding")
+            .arg("utf-8")
+            .arg("-O")
+            .arg("%(format_id)s");
+        let output = cmd.output().await.unwrap();
+        assert!(
+            output.status.success(),
+            "{name}: yt-dlp --load-info-json failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// N22: the top batch tier is height first and container second, resolved
+    /// by the real pinned yt-dlp against each format list. A mp4-first order
+    /// answers 137+140 (1080p AVC) for every row above 1080p, which is the
+    /// outcome this pins out.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn top_batch_tier_resolves_to_the_best_height_whatever_the_container() {
+        let ytdlp = fetched_sidecar("yt-dlp");
+        let dir = tempfile::tempdir().unwrap();
+        let mut vp9 = yt_avc_upload();
+        vp9.extend(yt_vp9_ladder());
+        let mut av1 = yt_avc_upload();
+        av1.extend(yt_vp9_ladder());
+        av1.extend(yt_av1_ladder());
+        let mut hdr = yt_avc_upload();
+        hdr.extend(yt_vp9_ladder());
+        hdr.extend(yt_hdr_ladder());
+        // No AAC stream at all: the m4a-only alternative cannot match, and the
+        // 2160p video must still win with whatever audio there is.
+        let mut opus_only = yt_vp9_ladder();
+        opus_only.extend(yt_avc_upload().into_iter().filter(|f| f["ext"] != "m4a"));
+        let cases: Vec<(&str, Vec<serde_json::Value>, &str)> = vec![
+            ("avc_only", yt_avc_upload(), "137+140"),
+            ("vp9_only_4k", vp9, "315+140"),
+            ("av1_4k", av1, "403+140"),
+            ("hdr_4k", hdr, "340+140"),
+            ("vp9_4k_without_aac", opus_only, "315+251"),
+        ];
+        let mut runs = Vec::new();
+        for (name, formats, expected) in cases {
+            let ytdlp = ytdlp.clone();
+            let work = dir.path().to_path_buf();
+            runs.push(tokio::spawn(async move {
+                let picked = ytdlp_selects(
+                    &ytdlp,
+                    &work,
+                    name,
+                    &formats,
+                    YOUTUBE_BATCH_TOP_TIER_SELECTOR,
+                )
+                .await;
+                (name, picked, expected)
+            }));
+        }
+        for run in runs {
+            let (name, picked, expected) = run.await.unwrap();
+            assert_eq!(picked, expected, "{name}");
+        }
+    }
+
+    /// C4: against the real pinned yt-dlp, the m4a tier's selector picks the
+    /// native AAC stream (itag 140) that `-x --audio-format m4a` only remuxes,
+    /// while the unchanged mp3-tier selector `bestaudio` ranks Opus above it
+    /// (itag 251).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn m4a_tier_selects_the_native_aac_stream_with_the_pinned_ytdlp() {
+        let ytdlp = fetched_sidecar("yt-dlp");
+        let dir = tempfile::tempdir().unwrap();
+        let formats = yt_avc_upload();
+        let m4a = download_format_plan(Platform::YouTube, "bestaudio", Some("m4a")).selector;
+        let mp3 = download_format_plan(Platform::YouTube, "bestaudio", Some("mp3")).selector;
+        for (selector, expected) in [(m4a.as_str(), "140"), (mp3.as_str(), "251")] {
+            assert_eq!(
+                ytdlp_selects(&ytdlp, dir.path(), "audio", &formats, selector).await,
+                expected,
+                "{selector}"
+            );
+        }
+    }
+
+    /// C5: every yt-dlp spawn entry point passes the digest gate before the
+    /// binary runs — the metadata runner (resolve, probes, list fallbacks) and
+    /// the download spawn alike — and the Deno gate refuses a YouTube runtime
+    /// the same way. The refusal is a Fatal attempt error: a fresh spawn
+    /// reproduces it, so it is never retried as a transport failure. The
+    /// failed verdict is a thread-local stand-in, so the parallel tests that
+    /// spawn through the gate never see it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_digest_verdict_refuses_every_ytdlp_spawn() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("spawned");
+        let ytdlp = dir.path().join("yt-dlp");
+        std::fs::write(
+            &ytdlp,
+            format!("#!/bin/sh\n: > '{}'\nexit 0\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&ytdlp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let stop_flags: StopFlags = Arc::new(Mutex::new(HashMap::new()));
+        let output_dir = dir.path().join("out");
+        std::fs::create_dir_all(&output_dir).unwrap();
+        let cfg = YtDlpConfig {
+            yt_dlp_path: ytdlp.clone(),
+            ffmpeg_path: None,
+            deno_path: Some(ytdlp.clone()),
+        };
+        crate::sidecar::override_verdict_for_test(
+            crate::sidecar::TOOL_YT_DLP,
+            Some(Err("篡改".into())),
+        );
+
+        let gated = run_registered_output(
+            &children,
+            "test",
+            Command::new(&ytdlp),
+            std::time::Duration::from_secs(5),
+            WAIT_EXIT_GRACE,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            gated.contains("篡改"),
+            "the metadata spawn must be refused: {gated}"
+        );
+        assert!(!marker.exists(), "a gated binary must never run");
+
+        let gated = download(
+            DownloadRequest {
+                cfg: &cfg,
+                platform: "bilibili",
+                job_id: "job",
+                token: 1,
+                url: "https://www.bilibili.com/video/BV1xx411c7mD",
+                format_id: "80",
+                audio_format: None,
+                output_template: "%(title)s.%(ext)s",
+                output_dir: &output_dir,
+                cookies_path: None,
+                children: &children,
+                stop_flags: &stop_flags,
+            },
+            |_| {},
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        // The refusal is Fatal — the verdict is a local fact a fresh spawn
+        // reproduces — so `download` surfaces it verbatim: no transport
+        // retry, hence no retry suffix on the error.
+        assert_eq!(
+            gated, "篡改",
+            "the download spawn must be refused verbatim, without a retry suffix"
+        );
+        assert!(!marker.exists(), "a gated binary must never run");
+        assert!(children.lock().unwrap().is_empty());
+        let refused = download_once(
+            &Attempt {
+                cfg: &cfg,
+                job_id: "job",
+                token: 1,
+                url: "https://www.bilibili.com/video/BV1xx411c7mD",
+                selector: "80",
+                extract_audio: None,
+                format_sort: false,
+                include_js_runtime: false,
+                output_spec: &output_dir.join("%(title)s.%(ext)s"),
+                output_dir: &output_dir,
+                cookies_path: None,
+                children: &children,
+                stop_flags: &stop_flags,
+            },
+            &mut |_| {},
+        )
+        .await
+        .expect_err("the gate must refuse the spawn");
+        assert!(
+            matches!(refused, AttemptError::Fatal(err) if err.to_string() == "篡改"),
+            "a gate refusal must be Fatal, never a transport failure worth a retry"
+        );
+
+        crate::sidecar::override_verdict_for_test(
+            crate::sidecar::TOOL_DENO,
+            Some(Err("篡改".into())),
+        );
+        let gated = ensure_js_runtime_ready(&cfg).await.unwrap_err().to_string();
+        assert!(gated.contains("篡改"), "the Deno gate must refuse: {gated}");
     }
 
     #[test]
@@ -5021,9 +5580,9 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
             "meta:resolve:youtube:1",
             "meta:probe:youtube:1",
             "meta:list:youtube:1",
-            "meta:probe:download:1",
+            "job-1",
         ] {
-            register_child(&children, key, 0, spawn()).expect("registration");
+            register_child(&children, key, 7, spawn()).expect("registration");
         }
 
         let killed = kill_stale_resolves(&children, Some("bilibili"), None).await;
@@ -5035,7 +5594,7 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         assert!(remaining.contains(&"meta:resolve:youtube:1".to_string()));
         assert!(remaining.contains(&"meta:probe:youtube:1".to_string()));
         assert!(remaining.contains(&"meta:list:youtube:1".to_string()));
-        assert!(remaining.contains(&"meta:probe:download:1".to_string()));
+        assert!(remaining.contains(&"job-1".to_string()));
         assert!(
             !remaining
                 .iter()
@@ -5045,10 +5604,214 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         let killed = kill_stale_resolves(&children, Some("youtube"), None).await;
         assert_eq!(
             killed, 3,
-            "YouTube's resolve/probe/list children are swept, never the space or download probe"
+            "YouTube's resolve/probe/list children are swept, never a job registration"
         );
         let remaining: Vec<String> = children.lock().unwrap().keys().cloned().collect();
-        assert_eq!(remaining, ["meta:probe:download:1"]);
+        assert_eq!(remaining, ["job-1"]);
+        kill_download(&children, "job-1").await;
+    }
+
+    /// C7: the download-time tier probe registers under the job's own key and
+    /// run token, so a cancel or pause landing during the probe reaps its
+    /// child through `kill_download` — the per-platform request sweeps leave
+    /// it alone — and the abandoned run reports the reclaimed child instead
+    /// of leaving it registered and unreaped.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_job_registered_probe_is_reaped_by_kill_download() {
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let kids: DownloadChildren = Arc::clone(&children);
+        let run = tokio::spawn(async move {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("30");
+            run_registered_output_as(
+                &kids,
+                Registration::Job {
+                    job_id: "job-7",
+                    token: 7,
+                },
+                cmd,
+                std::time::Duration::from_secs(30),
+                WAIT_EXIT_GRACE,
+                None,
+            )
+            .await
+        });
+        let mut pid = None;
+        for _ in 0..200 {
+            if let Some(entry) = children.lock().unwrap().get("job-7") {
+                assert_eq!(entry.token, 7, "the probe registers under the run token");
+                pid = entry.child.id();
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let pid = pid.expect("the probe must register under the job key");
+
+        assert_eq!(
+            kill_stale_resolves(&children, Some("bilibili"), None).await,
+            0,
+            "a request sweep must never reap a job registration"
+        );
+        assert!(children.lock().unwrap().contains_key("job-7"));
+
+        assert_eq!(
+            kill_download(&children, "job-7").await,
+            KillOutcome::TreeConfirmed,
+            "the job's stop path must reach the probe"
+        );
+        let err = run.await.unwrap().unwrap_err().to_string();
+        assert!(err.contains("已被回收"), "got: {err}");
+        assert!(children.lock().unwrap().is_empty());
+        assert_pid_dead(pid).await;
+    }
+
+    /// C7, end to end: a cancel landing while `download` is still inside its
+    /// pre-spawn tier probe reaches the probe through the job's stop path and
+    /// the abandoned run finishes instead of waiting out the probe.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cancel_during_the_tier_probe_reaps_the_probe_child() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ytdlp = dir.path().join("yt-dlp");
+        std::fs::write(
+            &ytdlp,
+            "#!/bin/sh\ncase \" $* \" in\n  *' -J '*) sleep 30 ;;\n  *) exit 0 ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&ytdlp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let kids: DownloadChildren = Arc::clone(&children);
+        let stop_flags: StopFlags = Arc::new(Mutex::new(HashMap::new()));
+        let flags: StopFlags = Arc::clone(&stop_flags);
+        let output_dir = dir.path().join("out");
+        std::fs::create_dir_all(&output_dir).unwrap();
+        let cfg = YtDlpConfig {
+            yt_dlp_path: ytdlp,
+            ffmpeg_path: None,
+            deno_path: None,
+        };
+        let job_id = "job-probe";
+        let run = tokio::spawn(async move {
+            download(
+                DownloadRequest {
+                    cfg: &cfg,
+                    platform: "bilibili",
+                    job_id,
+                    token: 3,
+                    url: "https://www.bilibili.com/video/BV1xx411c7mD",
+                    format_id: "bestaudio[abr<=64]",
+                    audio_format: Some("m4a"),
+                    output_template: "%(title)s.%(ext)s",
+                    output_dir: &output_dir,
+                    cookies_path: None,
+                    children: &kids,
+                    stop_flags: &flags,
+                },
+                |_| {},
+            )
+            .await
+        });
+        // The tier probe is the only `-J` run, and it never returns.
+        let mut pid = None;
+        for _ in 0..200 {
+            if let Some(entry) = children.lock().unwrap().get(job_id) {
+                assert_eq!(entry.token, 3);
+                pid = entry.child.id();
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let pid = pid.expect("the tier probe must register under the job id");
+
+        assert_eq!(
+            kill_download(&children, job_id).await,
+            KillOutcome::TreeConfirmed,
+            "a cancel must reach the probe child"
+        );
+        assert_pid_dead(pid).await;
+        // No stop flag was raised, so the run goes on to the download spawn,
+        // which the fake ends at once without a path.
+        let err = run.await.unwrap().unwrap_err().to_string();
+        assert!(err.contains("未返回输出路径"), "got: {err}");
+        assert!(children.lock().unwrap().is_empty());
+    }
+
+    /// A stop landing while the tier probe is between its spawn and its
+    /// registration finds no entry for `kill_download` to reap; the probe must
+    /// notice the flag itself once registered and kill its own child instead
+    /// of running the probe out under a stopped job. The flag is raised before
+    /// the run starts: it stands for a landing anywhere in that window, which
+    /// no test can time.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stop_landing_before_the_probe_registers_still_reaps_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("probe.pid");
+        let finished = dir.path().join("probe-finished");
+        let ytdlp = dir.path().join("yt-dlp");
+        // The probe records its pid and then sits out a span far longer than
+        // a stopped run may take; the download spawn ends at once.
+        std::fs::write(
+            &ytdlp,
+            format!(
+                "#!/bin/sh\ncase \" $* \" in\n  *' -J '*) echo $$ > '{}'; sleep 6; : > '{}' ;;\n  *) exit 1 ;;\nesac\n",
+                pid_file.display(),
+                finished.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&ytdlp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let children: DownloadChildren = Arc::new(ChildRegistry::new());
+        let stop_flags: StopFlags = Arc::new(Mutex::new(HashMap::new()));
+        stop_flags
+            .lock()
+            .unwrap()
+            .insert("job-probe".to_string(), StopKind::Cancel);
+        let output_dir = dir.path().join("out");
+        std::fs::create_dir_all(&output_dir).unwrap();
+        let cfg = YtDlpConfig {
+            yt_dlp_path: ytdlp,
+            ffmpeg_path: None,
+            deno_path: None,
+        };
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(4),
+            download(
+                DownloadRequest {
+                    cfg: &cfg,
+                    platform: "bilibili",
+                    job_id: "job-probe",
+                    token: 3,
+                    url: "https://www.bilibili.com/video/BV1xx411c7mD",
+                    format_id: "bestaudio[abr<=64]",
+                    audio_format: Some("m4a"),
+                    output_template: "%(title)s.%(ext)s",
+                    output_dir: &output_dir,
+                    cookies_path: None,
+                    children: &children,
+                    stop_flags: &stop_flags,
+                },
+                |_| {},
+            ),
+        )
+        .await
+        .expect("a stopped run must not sit out the probe")
+        .unwrap_err()
+        .to_string();
+        assert_eq!(err, stop_message(StopKind::Cancel));
+        assert!(
+            !finished.exists(),
+            "the probe must be killed once registered, not run to completion"
+        );
+        // The kill can land before the shell writes its pid; a pid that was
+        // written must belong to a dead process.
+        if let Ok(text) = std::fs::read_to_string(&pid_file) {
+            assert_pid_dead(text.trim().parse().unwrap()).await;
+        }
+        assert!(children.lock().unwrap().is_empty());
     }
 
     /// RT-3: a claim-time sweep is bounded by the metadata sequence snapshot,
@@ -5451,6 +6214,49 @@ WARNING: You have requested merging of multiple formats but ffmpeg is not instal
         assert!(
             !survived.exists(),
             "the child that registered during exit must be killed"
+        );
+    }
+
+    /// A kill that blocks on the OS leaves the async worker whenever a runtime
+    /// drives the calling thread: the Windows sealed-registry kill is a
+    /// `taskkill` spawn-wait that must not park the worker that is registering
+    /// (the rule `kill_entry_async` encodes). A fire-and-forget kill — the
+    /// Unix group SIGKILL — runs inline either way.
+    #[tokio::test]
+    async fn a_blocking_kill_runs_on_the_blocking_pool_under_a_runtime() {
+        fn killer_of(blocking: bool) -> std::thread::ThreadId {
+            let (tx, rx) = std::sync::mpsc::channel();
+            dispatch_kill(blocking, move || {
+                let _ = tx.send(std::thread::current().id());
+            });
+            rx.recv_timeout(std::time::Duration::from_secs(5))
+                .expect("the kill must run")
+        }
+        assert_ne!(
+            killer_of(true),
+            std::thread::current().id(),
+            "a blocking kill must not run on the async worker that is registering"
+        );
+        assert_eq!(
+            killer_of(false),
+            std::thread::current().id(),
+            "a fire-and-forget kill runs inline"
+        );
+    }
+
+    /// Without a runtime there is no blocking pool to hand the kill to; it
+    /// must still run, inline, or a child refused by the sealed registry
+    /// would outlive the exit teardown.
+    #[test]
+    fn a_blocking_kill_runs_inline_without_a_runtime() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        dispatch_kill(true, move || {
+            let _ = tx.send(std::thread::current().id());
+        });
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(5))
+                .expect("the kill must run"),
+            std::thread::current().id()
         );
     }
 

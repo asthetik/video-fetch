@@ -5,12 +5,19 @@
  * escaping as unhandledrejection events.
  */
 
+import type { ApiErrorKind } from "../types.ts";
+
 /**
- * Structured kinds the backend marks on errors the frontend must branch on
- * (B20): cancelled surfaces stay silent, io/db carry mapped Chinese copy.
- * Generic errors arrive as bare strings (no kind).
+ * Every structured kind the backend annotates on errors (the wire set of
+ * Rust's ErrorKind, pinned against src/types.contract.json and error.rs by
+ * errorKindContract.test.ts). toApiError admits exactly these values.
  */
-export type ApiErrorKind = "cancelled" | "auth_expired" | "db" | "io";
+export const API_ERROR_KINDS = [
+  "cancelled",
+  "auth_expired",
+  "db",
+  "io",
+] as const satisfies readonly ApiErrorKind[];
 
 export interface ApiError {
   message: string;
@@ -33,10 +40,8 @@ export function toApiError(err: unknown): ApiError {
   ) {
     const raw = err as { message?: unknown; kind?: unknown };
     const kind =
-      raw.kind === "cancelled" ||
-      raw.kind === "auth_expired" ||
-      raw.kind === "db" ||
-      raw.kind === "io"
+      typeof raw.kind === "string" &&
+      (API_ERROR_KINDS as readonly string[]).includes(raw.kind)
         ? (raw.kind as ApiErrorKind)
         : undefined;
     return { message: raw.message as string, kind };

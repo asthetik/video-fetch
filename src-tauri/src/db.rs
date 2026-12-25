@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -53,6 +53,11 @@ pub struct Db {
 /// One home for the user-facing "row vanished" message: get_job / update_job /
 /// delete_job and download.rs's missing_job_err all speak it.
 pub(crate) const MISSING_JOB_MESSAGE: &str = "该任务已不存在，请刷新列表";
+
+/// The display string several recorded rows melt to names no single file;
+/// open_path refuses rather than picking one of them.
+pub(crate) const AMBIGUOUS_DISPLAY_PATH_MESSAGE: &str =
+    "有多条记录对应这个文件名，无法确定要打开哪一个";
 
 /// Whether a db-open failure is file corruption (recoverable by quarantine)
 /// as opposed to permission/IO trouble (which a quarantine cannot help).
@@ -337,6 +342,26 @@ impl Db {
         Ok(())
     }
 
+    /// Re-insert a graveyard row and its exact-bytes record in one
+    /// transaction: a failure or crash between the two writes would leave a
+    /// row without the record its non-UTF-8 output needs, and a retried undo
+    /// would then hit the primary key instead of finishing the restore.
+    pub fn insert_job_restored(
+        &self,
+        job: &DownloadJob,
+        output_path_exact: Option<&[u8]>,
+    ) -> AppResult<()> {
+        // Unchecked because the connection is only reachable through the
+        // caller's db lock; the two writes below run inside the transaction.
+        let tx = self.conn.unchecked_transaction()?;
+        self.insert_job(job)?;
+        if let Some(bytes) = output_path_exact {
+            self.restore_output_path_exact(&job.id, bytes)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn update_job(&self, job: &DownloadJob) -> AppResult<()> {
         let updated = self.conn.execute(
             "UPDATE jobs SET
@@ -575,43 +600,82 @@ impl Db {
         Ok(count > 0)
     }
 
-    /// Output paths from completed jobs for this video page (any format).
+    /// Running + pending rows across every platform: the count the update
+    /// install gate reads on every status emit and poll, so it is a SQL
+    /// aggregate and never decodes the job history. Paused rows are not
+    /// counted — they survive a restart as paused and remain resumable.
+    pub fn count_active_jobs(&self) -> AppResult<u32> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM jobs WHERE status IN ('pending', 'running')",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count as u32)
+    }
+
+    /// Output paths from completed jobs for this video page (any format),
+    /// each resolved through the row's exact-bytes record when it has one:
+    /// a display string that melted non-UTF-8 bytes names no file on disk.
     pub fn find_done_output_paths(
         &self,
         platform: &str,
         video_id: &str,
         page_index: u32,
-    ) -> AppResult<Vec<String>> {
+    ) -> AppResult<Vec<PathBuf>> {
         let mut stmt = self.conn.prepare(
-            "SELECT output_path FROM jobs
+            "SELECT output_path, output_path_exact FROM jobs
              WHERE platform = ?1 AND video_id = ?2 AND page_index = ?3
                AND status = 'done'
                AND output_path IS NOT NULL AND output_path != ''",
         )?;
-        let rows = stmt.query_map(params![platform, video_id, page_index], |row| row.get(0))?;
+        let rows = stmt.query_map(params![platform, video_id, page_index], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<Vec<u8>>>(1)?))
+        })?;
         let mut paths = Vec::new();
-        for path in rows {
-            paths.push(path?);
+        for row in rows {
+            let (display, exact) = row?;
+            paths.push(match exact {
+                Some(bytes) => crate::fsutil::path_from_record_bytes(&bytes),
+                None => PathBuf::from(display),
+            });
         }
         Ok(paths)
     }
 
     /// Record the exact OS-encoded bytes of a delivered path whose display
     /// string (the only form the webview can carry) cannot represent it.
-    /// `None` clears a stale record when a retry lands on a UTF-8 path.
+    /// `None` clears a stale record when a retry lands on a UTF-8 path. The
+    /// write stamps `updated_at`: it is part of landing the row.
     pub fn set_output_path_exact(&self, id: &str, bytes: Option<&[u8]>) -> AppResult<()> {
-        let updated = self.conn.execute(
-            "UPDATE jobs SET output_path_exact = ?2, updated_at = strftime('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?1",
-            params![id, bytes],
-        )?;
+        self.write_output_path_exact(id, bytes, true)
+    }
+
+    /// Write back the exact-bytes record of a row re-inserted from the undo
+    /// graveyard. The record predates the delete, so the write keeps
+    /// `updated_at`: the queue orders done rows by it, and an undone
+    /// completion must stay at its original place.
+    pub fn restore_output_path_exact(&self, id: &str, bytes: &[u8]) -> AppResult<()> {
+        self.write_output_path_exact(id, Some(bytes), false)
+    }
+
+    fn write_output_path_exact(
+        &self,
+        id: &str,
+        bytes: Option<&[u8]>,
+        stamp_updated_at: bool,
+    ) -> AppResult<()> {
+        let sql = if stamp_updated_at {
+            "UPDATE jobs SET output_path_exact = ?2, updated_at = strftime('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?1"
+        } else {
+            "UPDATE jobs SET output_path_exact = ?2 WHERE id = ?1"
+        };
+        let updated = self.conn.execute(sql, params![id, bytes])?;
         if updated == 0 {
             return Err(AppError::Message(MISSING_JOB_MESSAGE.into()));
         }
         Ok(())
     }
 
-    /// The exact bytes recorded for the row whose display path equals
-    /// `display`, when one was recorded.
     /// The exact bytes recorded for THIS row. Delete must resolve by id, not
     /// by the melted display string: two different invalid names can melt to
     /// the same display, and a display-keyed lookup could then delete the
@@ -627,16 +691,30 @@ impl Db {
         Ok(bytes)
     }
 
+    /// The exact bytes recorded for a row whose display path equals
+    /// `display`, when one was recorded. Two invalid names melt to one
+    /// display string; recorded rows sharing it but not the bytes are an
+    /// error — the display names no single file, and either answer would
+    /// open another row's product. Rows sharing the bytes (one file
+    /// delivered twice) resolve to it.
     pub fn exact_output_path_for(&self, display: &str) -> AppResult<Option<Vec<u8>>> {
         let mut stmt = self.conn.prepare(
-            "SELECT output_path_exact FROM jobs
+            "SELECT DISTINCT output_path_exact FROM jobs
              WHERE output_path = ?1 AND output_path_exact IS NOT NULL
-             LIMIT 1",
+             LIMIT 2",
         )?;
-        let bytes = stmt
-            .query_row(params![display], |row| row.get::<_, Vec<u8>>(0))
-            .optional()?;
-        Ok(bytes)
+        let mut rows = stmt.query_map(params![display], |row| row.get::<_, Vec<u8>>(0))?;
+        let first = match rows.next() {
+            Some(row) => row?,
+            None => return Ok(None),
+        };
+        match rows.next() {
+            None => Ok(Some(first)),
+            Some(second) => {
+                second?;
+                Err(AppError::Message(AMBIGUOUS_DISPLAY_PATH_MESSAGE.into()))
+            }
+        }
     }
 
     pub fn delete_job(&self, id: &str) -> AppResult<()> {
@@ -1613,6 +1691,28 @@ mod tests {
         );
     }
 
+    /// The update install gate's count is the aggregate over the two active
+    /// status strings `status_to_str` writes; every other status stays out.
+    #[test]
+    fn count_active_jobs_counts_running_and_pending_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        let job = |id: &str, status: JobStatus| {
+            let mut job = sample_job_for_db(id);
+            job.status = status;
+            job
+        };
+        db.insert_job(&job("run", JobStatus::Running)).unwrap();
+        db.insert_job(&job("pending", JobStatus::Pending)).unwrap();
+        db.insert_job(&job("paused", JobStatus::Paused)).unwrap();
+        db.insert_job(&job("done", JobStatus::Done)).unwrap();
+        db.insert_job(&job("failed", JobStatus::Failed)).unwrap();
+
+        assert_eq!(db.count_active_jobs().unwrap(), 2);
+    }
+
     #[test]
     fn youtube_conflict_tolerates_selector_drift_but_not_quality_change() {
         let dir = tempfile::tempdir().unwrap();
@@ -1851,11 +1951,11 @@ mod tests {
         assert!(!db.has_active_job("bilibili", "sameid", 1, None).unwrap());
         assert_eq!(
             db.find_done_output_paths("youtube", "sameid", 1).unwrap(),
-            Vec::<String>::new()
+            Vec::<PathBuf>::new()
         );
         assert_eq!(
             db.find_done_output_paths("bilibili", "sameid", 1).unwrap(),
-            vec!["virtual/bili.mp4".to_string()]
+            vec![PathBuf::from("virtual/bili.mp4")]
         );
 
         let mut yt = sample_job_for_db("yt-active");
@@ -2159,6 +2259,40 @@ mod tests {
         assert_eq!(db.exact_output_path_for(&display).unwrap(), None);
     }
 
+    /// A done row's exact record wins over its melted display string when the
+    /// dedup lookup resolves the path: the display string names no file for a
+    /// non-UTF-8 delivery, and a row without a record keeps its display path.
+    #[cfg(unix)]
+    #[test]
+    fn done_output_paths_resolve_through_the_exact_record() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        let mut melted = sample_job_for_db("exact-done");
+        melted.video_id = "sameid".into();
+        melted.status = JobStatus::Done;
+        let raw = b"/save/bad-\xff-name.mp4";
+        melted.output_path = Some(String::from_utf8_lossy(raw).into_owned());
+        db.insert_job(&melted).unwrap();
+        db.set_output_path_exact("exact-done", Some(raw)).unwrap();
+        let mut plain = sample_job_for_db("plain-done");
+        plain.video_id = "sameid".into();
+        plain.status = JobStatus::Done;
+        plain.output_path = Some("/save/demo [BV1xx].mp4".into());
+        db.insert_job(&plain).unwrap();
+
+        let mut paths = db.find_done_output_paths("bilibili", "sameid", 1).unwrap();
+        paths.sort();
+        let mut expected = vec![
+            PathBuf::from("/save/demo [BV1xx].mp4"),
+            PathBuf::from(std::ffi::OsStr::from_bytes(raw)),
+        ];
+        expected.sort();
+        assert_eq!(paths, expected);
+    }
+
     #[test]
     fn exact_output_path_write_reports_a_vanished_row() {
         let dir = tempfile::tempdir().unwrap();
@@ -2166,6 +2300,140 @@ mod tests {
             .unwrap()
             .0;
         assert!(db.set_output_path_exact("missing", Some(b"x")).is_err());
+    }
+
+    /// The restore write gives a re-inserted row its exact-bytes record back
+    /// without counting as an update: the queue orders done rows by
+    /// `updated_at`, so an undone delete must not move an old completion to
+    /// the top. The landing write still stamps it.
+    #[test]
+    fn restore_output_path_exact_keeps_updated_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        let mut job = sample_job_for_db("exact-restore");
+        job.status = JobStatus::Done;
+        job.updated_at = Some("2026-12-15 11:04:04.000".into());
+        db.insert_job(&job).unwrap();
+        let raw = b"/save/bad-\xff-name.mp4";
+        let updated_at = || db.find_job("exact-restore").unwrap().unwrap().updated_at;
+
+        db.restore_output_path_exact("exact-restore", raw).unwrap();
+
+        assert_eq!(
+            db.exact_output_path_for_job("exact-restore")
+                .unwrap()
+                .as_deref(),
+            Some(&raw[..])
+        );
+        assert_eq!(
+            updated_at().as_deref(),
+            Some("2026-12-15 11:04:04.000"),
+            "the record write-back must not re-date the row"
+        );
+
+        db.set_output_path_exact("exact-restore", Some(raw))
+            .unwrap();
+        assert_ne!(
+            updated_at().as_deref(),
+            Some("2026-12-15 11:04:04.000"),
+            "landing a delivered file still stamps updated_at"
+        );
+        assert!(db.restore_output_path_exact("missing", raw).is_err());
+    }
+
+    /// The row and its exact-bytes record come back in one transaction: a
+    /// record write that fails after the insert alone would leave a row
+    /// without the record its non-UTF-8 output needs, and the retried undo
+    /// would hit the primary key instead of finishing the restore.
+    ///
+    /// Value: protects=the transaction in insert_job_restored; fails_when=the
+    /// two writes run outside one (the aborted record write leaves the row
+    /// in, and the retry fails on the id); why_new=the graveyard tests only
+    /// exercise a successful restore; seam=a trigger aborting the record write
+    #[test]
+    fn a_failed_record_write_rolls_the_restored_row_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        let mut job = sample_job_for_db("exact-tx");
+        job.status = JobStatus::Done;
+        let raw = b"/save/bad-\xff-name.mp4";
+
+        db.conn
+            .execute_batch(
+                "CREATE TRIGGER abort_exact BEFORE UPDATE OF output_path_exact ON jobs
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+            )
+            .unwrap();
+        assert!(db.insert_job_restored(&job, Some(raw)).is_err());
+        assert!(
+            db.find_job("exact-tx").unwrap().is_none(),
+            "the failed restore must leave no row behind"
+        );
+
+        db.conn.execute_batch("DROP TRIGGER abort_exact").unwrap();
+        db.insert_job_restored(&job, Some(raw)).unwrap();
+        assert_eq!(
+            db.exact_output_path_for_job("exact-tx").unwrap().as_deref(),
+            Some(&raw[..])
+        );
+        // No record to write back: still one complete row.
+        let plain = sample_job_for_db("exact-tx-plain");
+        db.insert_job_restored(&plain, None).unwrap();
+        assert!(db.find_job("exact-tx-plain").unwrap().is_some());
+    }
+
+    /// Two invalid names melt to one display string. Resolving it must
+    /// refuse when the recorded bytes differ — either answer would name
+    /// another row's file — and still resolve when they agree (one file
+    /// delivered under two rows).
+    ///
+    /// Value: protects=the ambiguity refusal in exact_output_path_for;
+    /// fails_when=the lookup takes the first matching row (LIMIT 1);
+    /// why_new=no test ever had two recorded rows sharing a display;
+    /// seam=none
+    #[test]
+    fn exact_output_path_refuses_a_display_two_differing_rows_melt_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        let display = String::from_utf8_lossy(b"/save/bad-\xff-name.mp4").into_owned();
+        for (id, raw) in [
+            ("melt-same", b"/save/bad-\xff-name.mp4".as_slice()),
+            ("melt-copy", b"/save/bad-\xff-name.mp4".as_slice()),
+        ] {
+            let mut job = sample_job_for_db(id);
+            job.output_path = Some(display.clone());
+            db.insert_job(&job).unwrap();
+            db.set_output_path_exact(id, Some(raw)).unwrap();
+        }
+        assert_eq!(
+            db.exact_output_path_for(&display).unwrap().as_deref(),
+            Some(b"/save/bad-\xff-name.mp4".as_slice()),
+            "the same bytes under one display resolve to that file"
+        );
+
+        let mut other = sample_job_for_db("melt-other");
+        other.output_path = Some(display.clone());
+        db.insert_job(&other).unwrap();
+        db.set_output_path_exact("melt-other", Some(b"/save/bad-\xfe-name.mp4"))
+            .unwrap();
+        let err = db
+            .exact_output_path_for(&display)
+            .expect_err("differing bytes under one display are ambiguous");
+        assert!(
+            err.to_string().contains("无法确定"),
+            "the refusal must say why: {err}"
+        );
+        // A row without a record never counts as a candidate.
+        let mut unrecorded = sample_job_for_db("melt-plain");
+        unrecorded.output_path = Some("/save/plain.mp4".into());
+        db.insert_job(&unrecorded).unwrap();
+        assert_eq!(db.exact_output_path_for("/save/plain.mp4").unwrap(), None);
     }
 
     #[test]
