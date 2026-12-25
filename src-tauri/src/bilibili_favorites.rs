@@ -2135,18 +2135,19 @@ mod tests {
         let _ = server.next();
     }
 
-    /// A callsite's first registration decides its cached interest for the
-    /// whole process. With only the capture's own dispatcher alive,
-    /// `tracing-core` asks the registering thread: this sibling thread has
-    /// no subscriber, so it caches `never` and the capture then misses its
-    /// own warn line. CI hit exactly this: hyper's trace lines were
-    /// captured while `favorites: watchlater code=-403` was skipped. A busy
-    /// suite can leave other live dispatchers registered and mask the
-    /// single-dispatcher case; run this test alone to pin the fix.
+    /// A callsite caches its interest at first registration until another
+    /// dispatcher registration rebuilds it. Without a process-wide default
+    /// subscriber, a thread with no subscriber of its own answers alone: it
+    /// caches `never`, and a capture on another thread then misses its own
+    /// warn line. CI hit exactly this: hyper's trace lines were captured
+    /// while `favorites: watchlater code=-403` was skipped. The global test
+    /// subscriber installed before `main` keeps interest resolved to a live
+    /// writer; a busy suite's other live dispatchers can mask a missing
+    /// default, so run this test alone to pin it.
     ///
-    /// Value: protects=the second live dispatcher in ThreadLogCapture;
-    /// fails_when=the capture keeps only one dispatcher live (the sibling
-    /// thread's first registration caches never and the warn line is
+    /// Value: protects=the process-start global trace subscriber in
+    /// test_tracing; fails_when=no global default exists before this test
+    /// (the sibling's first registration caches never and the warn line is
     /// missing); why_new=main CI failed on this exact skip; seam=none
     #[test]
     fn log_api_error_is_captured_when_another_thread_registers_its_callsite_first() {

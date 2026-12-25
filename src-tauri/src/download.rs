@@ -3660,7 +3660,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let text = capture_logs_across_threads(|| {
+        let text = crate::test_tracing::capture_global(|| {
             rt.block_on(async {
                 let job = manager
                     .enqueue(sample_job("job-log-panic-payload"), false)
@@ -9704,59 +9704,6 @@ mod tests {
         let capture = crate::test_tracing::ThreadLogCapture::new();
         f();
         capture.logs()
-    }
-
-    /// Like `capture_logs`, but for events emitted on other threads: installs
-    /// (once per process) a global subscriber appending every event to a
-    /// shared buffer, clears it, drives `f`, and returns what the buffer
-    /// collected. Runner tasks log on Tauri's runtime worker threads, where
-    /// `capture_logs`' thread-local subscriber cannot see them — the global
-    /// slot is the only way to pin their log lines. Assertions must filter by
-    /// a marker unique to the driving test: parallel tests in this process
-    /// write into the same buffer.
-    fn capture_logs_across_threads(f: impl FnOnce()) -> String {
-        #[derive(Clone)]
-        struct Buf(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for Buf {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buf {
-            type Writer = Buf;
-            fn make_writer(&'a self) -> Self::Writer {
-                self.clone()
-            }
-        }
-
-        static BUF: std::sync::OnceLock<Arc<Mutex<Vec<u8>>>> = std::sync::OnceLock::new();
-        let buf = BUF
-            .get_or_init(|| {
-                let buf = Arc::new(Mutex::new(Vec::new()));
-                let subscriber = tracing_subscriber::fmt()
-                    .with_writer(Buf(buf.clone()))
-                    .with_ansi(false)
-                    .without_time()
-                    .with_max_level(tracing::Level::TRACE)
-                    .finish();
-                // The slot is claimed once; a failure here (a second claimer)
-                // leaves the buffer empty and the caller's assertions red.
-                let _ = tracing::subscriber::set_global_default(subscriber);
-                // Keep one trace dispatcher registered for the rest of the
-                // process: tracing-core resolves a callsite's first interest
-                // from live dispatchers, and an empty scoped list would let
-                // it cache `never` for events the global subscriber wants.
-                crate::test_tracing::leak_live_trace_dispatch();
-                buf
-            })
-            .clone();
-        buf.lock().unwrap().clear();
-        f();
-        String::from_utf8(buf.lock().unwrap().clone()).unwrap()
     }
 
     /// A pause that fails after raising its marker must retract it: the leaked
