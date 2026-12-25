@@ -427,3 +427,60 @@ test("a pending retry focus ends on any interaction or a focus loss and is then 
   assert.equal(settledRequestTakesFocus(true, true, sidebarButton, body, root), false);
   assert.equal(settledRequestTakesFocus(false, true, body, body, root), false, "nothing pending");
 });
+
+test("history row actions that remove their opener arm the focus hand-off", () => {
+  const historyPage = read("pages/HistoryPage.tsx");
+  const effect = /useLayoutEffect\(\(\) => \{\s*if \(!rowFocus\) \{\s*return;\s*\}([\s\S]*?)\n  \}, \[rowFocus\]\);/.exec(
+    historyPage,
+  )?.[1];
+  assert.ok(effect, "HistoryPage must consume the row focus hand-off in a layout effect");
+  assert.match(
+    effect,
+    /setRowFocus\(null\);\s*if \(!focusDroppedByListChange\(document\.activeElement, document\.body\)\) \{\s*return;\s*\}\s*const target =\s*rowActionButton\(rowFocus\.anchorId\) \?\?\s*rowActionButton\(rowFocus\.nextId\) \?\?\s*titleRef\.current;\s*target\?\.focus\(\);/,
+    "focus goes to the anchor row's button, else the neighbour's, else the title, and only when the change dropped it",
+  );
+  // The ids are read from the DOM before the removal commit and handed to
+  // the pure planner together with the rows that commit takes out.
+  assert.match(
+    historyPage,
+    /function armRowFocus\(anchorId: string, removedIds: ReadonlySet<string>\) \{[\s\S]*?querySelectorAll<HTMLElement>\("\.h-row\[data-id\]"\)[\s\S]*?setRowFocus\(planRowFocus\(rowIds, anchorId, removedIds\)\);/,
+  );
+  assert.match(
+    historyPage,
+    /\.h-actions button:not\(\[disabled\]\)/,
+    "the target is the row's first enabled action button",
+  );
+  const slice = (start: string, end: string) => {
+    const from = historyPage.indexOf(start);
+    assert.notEqual(from, -1, `missing marker: ${start}`);
+    const to = historyPage.indexOf(end, from);
+    assert.notEqual(to, -1, `missing end marker: ${end}`);
+    return historyPage.slice(from, to);
+  };
+  const cancel = slice("async function handleCancel(", "async function handleRetry(");
+  assert.match(
+    cancel,
+    /armRowFocus\(id, new Set\(\[id\]\)\);\s*setAllJobs\(/,
+    "a cancel arms the hand-off in the same batch as the row update",
+  );
+  const singleDelete = slice("async function applyDelete(", "async function undoDelete(");
+  assert.match(
+    singleDelete,
+    /armRowFocus\(job\.id, new Set\(\[job\.id\]\)\);\s*setAllJobs\(/,
+    "a row delete arms the hand-off in the same batch as the removal",
+  );
+  const batchDelete = slice("async function applyDeleteBatch(", "async function applyDeleteSelected(");
+  assert.match(
+    batchDelete,
+    /armRowFocus\(batchId, new Set\(\[\.\.\.ids, batchId\]\)\);\s*setAllJobs\(/,
+    "a batch delete covers its header row too: it leaves with its last rows",
+  );
+  const selectedDelete = slice("async function applyDeleteSelected(", "function renderByLine(");
+  assert.match(
+    selectedDelete,
+    /armRowFocus\(jobs\[0\]\.id, ids\);\s*setAllJobs\(/,
+    "a selection delete arms the hand-off: the emptied sel-bar takes its button with it",
+  );
+  assert.match(historyPage, /<h2 className="history-title" ref=\{titleRef\} tabIndex=\{-1\}>/);
+  assert.match(historyPage, /<div className="history-page" ref=\{rootRef\}>/);
+});

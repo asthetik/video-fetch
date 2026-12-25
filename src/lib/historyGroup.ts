@@ -1,4 +1,5 @@
 import type { DownloadJob } from "../types";
+import { planRowFocus, type RowFocusHandoff } from "./pageFocus.ts";
 
 /** Aggregate view of one batch's rows (paused rows are not part of history). */
 export interface HistoryBatchSummary {
@@ -96,7 +97,10 @@ const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "�
 
 function dayLabel(day: Date, days: number): string {
   const md = `${day.getMonth() + 1}月${day.getDate()}日`;
-  if (days <= 0) {
+  // Only the viewer's own day is labelled as today: a row stamped ahead of
+  // the local clock (clock skew, a database from a fast machine) keeps its
+  // plain date instead of raising a second today section above the real one.
+  if (days === 0) {
     return `今天 · ${md}`;
   }
   if (days === 1) {
@@ -344,10 +348,13 @@ interface BucketEntry {
  * Group the windowed finished rows into date sections and collapse rows that
  * share a batch_id into one expandable batch entity.
  *
- * Section labels: 今天 · M月D日 / 昨天 · M月D日 / M月D日 周X (2–6 days ago) /
- * YYYY年M月 (older months) / 时间未知 (no created_at). Sections and entities
- * sort newest first regardless of input order. A batch renders once, under
- * the section of its newest row, with every windowed child listed there.
+ * Section labels: "today" with the month and day / "yesterday" with the month
+ * and day / the month, day and weekday (2–6 days ago and any day ahead of the
+ * clock) / the year and month (older months) / "unknown time" (no
+ * created_at). Sections and entities sort newest first regardless of input
+ * order. A batch renders once, under the section of its newest row, with
+ * every windowed child listed there; a batch left with a single row renders
+ * as that plain row.
  */
 export function groupHistoryByDate(
   jobs: DownloadJob[],
@@ -402,7 +409,11 @@ export function groupHistoryByDate(
         continue;
       }
       const allKids = byBatch.get(job.batch_id) ?? [job];
-      const summary = summarizeHistoryBatch(allKids);
+      // A one-row batch stays a plain row, as queueGroups.groupQueueTasks
+      // keeps a one-item batch: a batch header for a single job hides its
+      // only actions behind an expand click.
+      const summary =
+        allKids.length > 1 ? summarizeHistoryBatch(allKids) : null;
       if (summary) {
         const historyKids = allKids.filter((k) => k.status !== "paused");
         // Classify from every row of the batch: a multi-P enqueue keeps its
@@ -458,4 +469,36 @@ export function groupHistoryByDate(
     return byCategory !== 0 ? byCategory : b.meta.order - a.meta.order;
   });
   return sections.map(({ section }) => section);
+}
+
+/**
+ * Focus hand-off for rows the DOM order never showed: the children of a
+ * collapsed batch, selected through the batch checkbox. `planRowFocus` finds
+ * none of them in `rowIds`, so the batch row stands in for them. After the
+ * commit the batch renders as its own row while two or more of its rows
+ * survive in `batchJobs` (the batch's whole pool, every status) and one of
+ * them is windowed; as that single plain row when exactly one survives; and
+ * not at all without a windowed survivor — then its neighbour in DOM order
+ * takes focus, found by planning as if the batch row left too. `anchorId`
+ * is kept so the caller's anchor-first lookup still applies.
+ */
+export function planHiddenBatchFocus(
+  rowIds: readonly string[],
+  anchorId: string,
+  removedIds: ReadonlySet<string>,
+  batchId: string,
+  batchJobs: readonly DownloadJob[],
+  windowedJobs: readonly DownloadJob[],
+): RowFocusHandoff {
+  const survivors = batchJobs.filter((j) => !removedIds.has(j.id));
+  const windowed = windowedJobs.filter(
+    (j) => j.batch_id === batchId && !removedIds.has(j.id),
+  );
+  if (windowed.length > 0) {
+    return {
+      anchorId,
+      nextId: survivors.length > 1 ? batchId : windowed[0].id,
+    };
+  }
+  return planRowFocus(rowIds, anchorId, new Set([...removedIds, batchId]));
 }
