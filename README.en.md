@@ -1,57 +1,119 @@
-# Video Fetch
+<h1 align="center">Video Fetch · 影取</h1>
 
 <p align="center">
-  <img src="docs/images/icon.png" alt="Video Fetch icon" width="128" />
+  <img src="docs/images/icon.png" alt="Video Fetch icon" width="96" />
 </p>
 
 <p align="center">
-  English | <a href="README.md">简体中文</a>
+  <strong>A lightweight, open-source desktop video downloader</strong><br />
+  for videos, playlists, and channels on Bilibili and YouTube
 </p>
 
 <p align="center">
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License" /></a>
+  <strong>English</strong> · <a href="README.md">简体中文</a>
+</p>
+
+<p align="center"><sub>The app UI is currently in Chinese; Chinese labels appear in parentheses so you can match them on screen.</sub></p>
+
+<p align="center">
+  <a href="https://github.com/asthetik/video-fetch/releases/latest"><img src="https://img.shields.io/github/v/release/asthetik/video-fetch?style=flat-square" alt="Latest release" /></a>
+  <a href="https://github.com/asthetik/video-fetch/releases"><img src="https://img.shields.io/github/downloads/asthetik/video-fetch/total?style=flat-square&label=downloads" alt="Downloads" /></a>
+  <a href="https://github.com/asthetik/video-fetch/stargazers"><img src="https://img.shields.io/github/stars/asthetik/video-fetch?style=flat-square" alt="Stars" /></a>
   <a href="https://github.com/asthetik/video-fetch/actions/workflows/ci.yml"><img src="https://github.com/asthetik/video-fetch/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
-  <a href="https://github.com/asthetik/video-fetch/releases"><img src="https://img.shields.io/github/v/release/asthetik/video-fetch" alt="Release" /></a>
-  <a href="https://github.com/asthetik/video-fetch/releases"><img src="https://img.shields.io/github/downloads/asthetik/video-fetch/total" alt="Downloads" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/github/license/asthetik/video-fetch?style=flat-square" alt="License" /></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%28Apple%20Silicon%29%20%7C%20Linux-555?style=flat-square" alt="Platforms" />
 </p>
-
-Video Fetch (影取) is a lightweight desktop video downloader supporting Bilibili and YouTube videos, playlists, and channels; sign in to Bilibili to browse your own favorite folders and Watch Later for batch download. Paste a link, click download.
 
 <p align="center">
-  <img src="docs/images/home.png" alt="Video Fetch home: pick episodes of a multi-part video and download" width="720" />
+  <a href="https://github.com/asthetik/video-fetch/releases/latest"><b>⬇ Download the latest release</b></a>
+  &nbsp;·&nbsp; <a href="#quick-start">Quick start</a>
 </p>
 
-## What it can do
+<p align="center">
+  <img src="docs/images/home.png" alt="Video Fetch main window: paste a video link, pick a quality and episodes, and add them to the download queue" width="820" />
+</p>
 
-- Paste a Bilibili or single YouTube video link and the app lists the available qualities; pick one and download
-- Paste a YouTube playlist or channel (`/videos`, `/shorts`, `/streams`, `/playlists`) link to list its videos and batch-download selected items across pages; channel links open a view with 视频 / Shorts / 直播 / 播放列表 tabs, the playlists tab drills into any playlist's video list, and long lists show a back-to-top button at the bottom right; anonymous public content only — sign-in, private, members-only, and live content are not supported yet
-- YouTube supports public single videos, playlists, and channels in video / audio-only modes (m4a / mp3); sign-in-only, private, members-only, and live content are not supported yet
-- Bilibili multi-part videos: check the episodes you want and download them all at once
-- Paste a creator’s page link to list every upload; search, sort, and check across pages to add them to the download queue in one go
-- When signed in to Bilibili, browse your own created favorite folders (including the default and private folders) and Watch Later, then batch-download selected items across pages; entries stay hidden while signed out, only your own account data is read, and one batch is capped at 500 items
-- Video / audio-only modes: audio-only lets you pick quality tiers and output formats (Bilibili: 64/132/192 kbps AAC, Hi-Res lossless, m4a / mp3 / FLAC; YouTube: AAC/Opus tiers, m4a / mp3, no FLAC)
-- Sign in to Bilibili to download Premium-exclusive qualities
-- Downloads run in a queue (concurrency limit adjustable in 设置 → 下载); pause, resume, cancel, retry, and the full history are always available
-- The download engine ships with the installer: nothing extra to set up
+<p align="center"><sub>App preview · sample data</sub></p>
+
+> **Video Fetch (影取)** is a lightweight, open-source desktop video downloader: paste a Bilibili or YouTube link, pick a quality, and save the video, playlist, or selected items from a channel to your computer.
+
+## Highlights
+
+- 🎯 **Paste and go** — automatic title, thumbnail, and quality discovery; pick one and download.
+- 📚 **Batch downloads** — multi-part videos, creator pages, favorites, Watch Later, YouTube playlists, and channels all support cross-page selection.
+- 🎬 **Video or audio only** — choose quality, audio tier, and output format: m4a, mp3, and FLAC.
+- 🗂️ **Under control** — a download queue with pause, resume, cancel, and retry; a searchable, filterable download history.
+- 🔒 **Local-first** — sign-in cookies, download history, and settings all stay on your machine.
+
+## Features
+
+### Bilibili
+
+- **Single videos**: paste a video link and get the title, cover, and available qualities automatically.
+- **Multi-part videos**: pick the episodes you want and add them all to the queue at once.
+- **Creator pages**: paste a creator page link to list all uploads, with search, sorting, and cross-page selection.
+- **Favorites and Watch Later**: after signing in to Bilibili, browse your favorite folders (including the default and private folders) and Watch Later; sorting, keyword search, and cross-page batch downloads, up to 500 items per batch.
+- **Bilibili Premium qualities (大会员)**: sign in to download Bilibili Premium (大会员) qualities, or import a `cookies.txt` file manually.
+
+### YouTube
+
+- **Single videos**: supports common link forms such as `youtube.com/watch?v=`, `youtu.be/`, `/shorts/`, `/embed/`, `/live/`, and `/v/` (including the `m.` / `music.` subdomains and `youtube-nocookie.com`).
+- **Playlists**: paste a playlist link to load videos page by page and select across pages for batch download.
+- **Channels**: supports `@handle`, `/channel/UC…`, `/c/…`, and `/user/…` links. The channel view has four tabs — Videos / Shorts / Live / Playlists (视频 / Shorts / 直播 / 播放列表) — and playlists can be opened to drill into their videos.
+- Anonymous public content only: sign-in-only, private, members-only, currently live, and upcoming content are not supported yet (finished live replays are downloadable).
+
+### Video / audio only
+
+- **Video mode**: choose any available quality; multi-part Bilibili videos also let you pick episodes.
+- **Audio only**: Bilibili offers 64 / 132 / 192 kbps AAC, Hi-Res lossless, and m4a / mp3 / FLAC output; YouTube offers AAC / Opus tiers in m4a / mp3 (no FLAC).
+
+### Downloads and management
+
+- **Download queue**: adjust concurrency in Settings → Download (设置 → 下载); pause, resume, cancel, and retry; batch tasks are grouped automatically.
+- **Download history**: review past downloads at any time, with search, status filters, and bulk management.
+- **File naming**: custom filename templates with a live preview.
+- **Auto-update**: enable it under Settings → About (设置 → 关于) — off by default.
+- **Works out of the box**: yt-dlp, ffmpeg, and Deno are bundled; nothing extra to install.
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/images/demo.gif" alt="Video Fetch tour: main window, YouTube channel, and download history" width="720" />
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/youtube.png" alt="Video Fetch YouTube channel view: Videos / Shorts / Live / Playlists tabs and cross-page selection" width="100%" />
+      <br /><sub>YouTube channel · four tabs and cross-page selection</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/history.png" alt="Video Fetch download history: search, status filters, and bulk management" width="100%" />
+      <br /><sub>Download history · search, filters, and bulk management</sub>
+    </td>
+  </tr>
+</table>
 
 ## Install
 
-1. Open the [Releases](https://github.com/asthetik/video-fetch/releases) page
-2. Download the installer for your system:
-   - macOS (Apple silicon only): `Video-Fetch-v*-macOS.dmg`
-   - Windows x64: `Video-Fetch-v*-Windows-x64.msi` / `.exe`
-   - Windows arm64: `Video-Fetch-v*-Windows-arm64.msi` / `.exe`
-   - Linux x86_64: `Video-Fetch-v*-Linux-x86_64.AppImage` / `.deb`
-   - Linux arm64: `Video-Fetch-v*-Linux-arm64.AppImage` / `.deb`
-3. Install and open the app
+Download the installer for your system from the [Releases](https://github.com/asthetik/video-fetch/releases/latest) page:
 
-Once installed, you can enable "自动更新" (auto-update) under 设置 → 关于 (off by default): new versions download in the background and prompt you to restart and install. In-app updates support Windows (MSI and exe), macOS, and Linux AppImage; Linux `.deb` installs update through the system package manager or a fresh download.
+| System | Architecture | Installer |
+| --- | --- | --- |
+| macOS | Apple silicon | `Video-Fetch-v*-macOS.dmg` |
+| Windows | x64 | `Video-Fetch-v*-Windows-x64.msi` / `.exe` |
+| Windows | arm64 | `Video-Fetch-v*-Windows-arm64.msi` / `.exe` |
+| Linux | x86_64 | `Video-Fetch-v*-Linux-x86_64.AppImage` / `.deb` |
+| Linux | arm64 | `Video-Fetch-v*-Linux-arm64.AppImage` / `.deb` |
 
-The installers are **not code-signed**, so your system will show a warning the first time you open the app. Follow the steps below.
+Once installed, open the app and you are ready to go. You can enable auto-update under Settings → About (设置 → 关于; off by default): new versions download in the background and prompt you to restart and install. In-app updates support Windows (MSI / exe), macOS, and Linux AppImage; Linux `.deb` installs update through the system package manager or a fresh download.
 
-### macOS
+<details>
+<summary><b>First launch blocked by your system?</b></summary>
 
-If you see "Video Fetch.app is damaged and can’t be opened", don’t worry: the app is not damaged, macOS is just blocking an unsigned app. Drag the app into Applications, then run this in Terminal:
+The installers are **not code-signed**, so your system shows a warning the first time you open the app. Here is what to do.
+
+**macOS**: if you see “Video Fetch.app is damaged and can’t be opened”, drag the app into Applications and run this in Terminal:
 
 ```bash
 xattr -cr "/Applications/Video Fetch.app"
@@ -59,72 +121,68 @@ xattr -cr "/Applications/Video Fetch.app"
 
 Then open it again.
 
-### Windows
+**Windows**: if SmartScreen shows “Unknown publisher”, click “Run anyway”.
 
-If SmartScreen shows "Unknown publisher", click "Run anyway".
-
-### Linux
-
-A `.AppImage` usually runs as-is; if it complains about missing execute permission, run:
+**Linux**: a `.AppImage` usually runs as-is; if it complains about missing execute permission, run:
 
 ```bash
 chmod +x Video-Fetch-*-Linux-*.AppImage
 ```
 
-### Verify the installer (optional)
+</details>
 
-As of v0.4.3, every release ships a `SHA256SUMS` file listing the SHA-256 digest of every installer. You can check what you downloaded before installing (swap in the file name you actually downloaded):
+<details>
+<summary><b>Verify the installer (optional)</b></summary>
+
+Since v0.4.3, every release ships a `SHA256SUMS` file listing the SHA-256 digest of every installer. You can check what you downloaded before installing (the examples below use x64 installers; substitute your own filename):
 
 ```bash
 # macOS
-shasum -a 256 Video-Fetch-v0.4.3-macOS.dmg
+shasum -a 256 Video-Fetch-v*-macOS.dmg
 
 # Linux
-sha256sum Video-Fetch-v0.4.3-Linux-x86_64.AppImage
+sha256sum Video-Fetch-v*-Linux-x86_64.AppImage
 ```
 
 Windows (PowerShell):
 
 ```powershell
-Get-FileHash .\Video-Fetch-v0.4.3-Windows-x64.msi -Algorithm SHA256
+Get-FileHash .\Video-Fetch-v*-Windows-x64.msi -Algorithm SHA256
 ```
 
-Compare the printed SHA-256 against the line for the same file name in `SHA256SUMS`; a match means the download is intact. One caveat: `SHA256SUMS` comes from the same release as the installers — it proves the file was not altered in transit, not that the publisher is trustworthy. Whether to run the macOS `xattr -cr` (which lifts the system's block on unsigned apps) is still your call. If the digest does not match, do not install: download again, or report it in [Issues](https://github.com/asthetik/video-fetch/issues).
+Compare the printed SHA-256 with the line for the same filename in `SHA256SUMS`; if they match, you can install. The file and the installer come from the same release, so it only proves the download was not modified in transit, not that the publisher is trustworthy. If the digests do not match, do not install. `xattr -cr` bypasses the system block on unsigned apps — use it at your own discretion.
 
-## Usage
+</details>
 
-1. Paste a video link and wait for it to resolve; pasting a creator’s page link, YouTube playlist link, or YouTube channel link lists the videos for selection and batch download (channel links can switch between the 视频 / Shorts / 直播 / 播放列表 tabs, and the playlists tab opens any playlist’s video list)
-   Once signed in to Bilibili, the Bilibili page shows 「收藏夹」 (Favorites) and 「稍后再看」 (Watch Later): favorites load 20 items per page with recent/most-played sorting and keyword search, while Watch Later shows the full list with recently-added/most-played sorting and keyword search; selected items can be batch-downloaded (up to 500 per batch).
-2. Pick a quality (for multi-part videos you can also check episodes); switch to 「仅音频」 (Audio only) to pick the audio quality and output format
-3. Click download
+## Quick start
 
-Want Premium qualities? Sign in to Bilibili inside the app, or import a `cookies.txt` file manually. Read-only favorites/Watch Later list requests use the in-memory cookie header only and do not depend on `cookies.txt`; downloads keep using the existing sign-in cookie flow.
+1. **Paste a link**: open the app and paste a video link into the input box. Paste a creator page, YouTube playlist, or channel link to get a video list to choose from.
+2. **Pick a quality**: choose a quality, and the episodes for a multi-part video if it has them. Switch to 「仅音频」 (Audio only) to pick the audio tier and output format.
+3. **Click download**: the task enters the download queue below, where you can watch progress and pause, resume, or cancel it.
 
-Files are saved to your system Downloads folder by default; you can change that in 设置 → 下载 → 保存目录 (Settings → Download → Save folder). If the system Downloads folder can’t be resolved, files fall back to `downloads/` inside the app data folder.
+By default, files are saved to your system Downloads folder. Change it in Settings → Download → Save folder (设置 → 下载 → 保存目录); if the system Downloads folder cannot be resolved, downloads fall back to `downloads/` in the app data folder.
 
-## Logs and privacy
+## Data and privacy
 
-- The app records your actions (resolving, downloading, settings) to local log files
-- The in-app 「日志」 (Logs) page lets you view the logs, open the log directory, and clear the logs
-- Sign-in cookies are stored in a local file (owner-only permissions on macOS and Linux)
-- Download history and settings live in the same folder
+- The app records your actions (resolving, downloading, settings) in local logs; the Logs (日志) page lets you view the logs, open the log directory, and clear them.
+- Sign-in cookies are stored in a local file (owner-only permissions on macOS and Linux).
+- Download history and settings live in the same folder.
 
-App data folder locations:
-
-| System | Location |
-|--------|----------|
+| System | App data folder |
+| --- | --- |
 | macOS | `~/Library/Application Support/app.videofetch.desktop/` |
 | Windows | `%APPDATA%\app.videofetch.desktop\` |
 | Linux | `~/.local/share/app.videofetch.desktop/` |
 
----
-
 ## Development
+
+<details>
+<summary><b>Tech stack, local setup, and common commands</b></summary>
 
 ### Tech stack
 
 - Desktop framework: Tauri 2 — Rust backend (edition 2024, minimum 1.101), React 19 + TypeScript + Vite frontend
-- Download engine: yt-dlp + ffmpeg plus the Deno JavaScript runtime used by yt-dlp for YouTube, shipped as sidecar subprocesses inside the installers (sidecar: an external binary bundled with the app)
+- Download engine: yt-dlp + ffmpeg plus the Deno JavaScript runtime used by yt-dlp for YouTube, shipped as sidecar subprocesses inside the installers
 - Local storage: SQLite (download history and queue) plus log files
 
 ### Local environment
@@ -142,12 +200,12 @@ python3 scripts/fetch_sidecars.py
 npm run tauri dev
 ```
 
-Don’t skip the second step: it downloads the yt-dlp, ffmpeg and deno binaries for your platform into `src-tauri/binaries/`, which is where the dev build loads them from. If you already have system copies you’d rather use, point `YT_DLP_PATH` / `FFMPEG_PATH` / `DENO_PATH` at them.
+Don’t skip the second step: it downloads the yt-dlp, ffmpeg, and deno binaries for your platform into `src-tauri/binaries/`, which is where the dev build loads them from. If you already have system copies you’d rather use, point `YT_DLP_PATH` / `FFMPEG_PATH` / `DENO_PATH` at them.
 
 ### Common commands
 
 | Command | What it does |
-|---------|--------------|
+| --- | --- |
 | `npm run tauri dev` | Launch the desktop app (dev mode) |
 | `npm run tauri -- build --no-sign` | Build local installers (skips updater artifact signing) |
 | `npm run build` | Type-check and build the frontend |
@@ -190,6 +248,10 @@ scripts/                Sidecar fetch/verification and release helper scripts
 .github/workflows/      CI and release workflows
 ```
 
+</details>
+
+If Video Fetch helps you, give it a ⭐ Star or share it with a friend.
+
 ## License
 
-Apache-2.0. See [`LICENSE`](./LICENSE).
+[Apache-2.0](./LICENSE) © Video Fetch contributors. Third-party components: [`THIRD_PARTY.md`](./THIRD_PARTY.md). Release notes: [`CHANGELOG.md`](./CHANGELOG.md).
