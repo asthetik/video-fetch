@@ -1,4 +1,13 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { listen } from "@tauri-apps/api/event";
 import { toErrorMessage } from "../lib/asyncAction";
 import { createListenerBag } from "../lib/listenerBag";
@@ -57,9 +66,17 @@ import {
   historyJobShowsPage,
   latestHistoryJob,
   multiPageBatchIds,
+  planHiddenBatchFocus,
   type HistoryBatchEntity,
 } from "../lib/historyGroup";
 import { pendingCancelStillCancelable } from "../lib/pendingCancel";
+import {
+  focusDroppedByListChange,
+  focusLeftMenu,
+  menuPressKeepsFocus,
+  planRowFocus,
+  type RowFocusHandoff,
+} from "../lib/pageFocus";
 import { pauseParked } from "../lib/queueJobs";
 import { HISTORY_UNDO_CAP } from "../lib/historyUndo";
 import { api } from "../lib/tauri";
@@ -83,6 +100,16 @@ function parentDir(filePath: string): string {
 
 /// Rows per render batch for the finished list; 显示更多 widens by 200.
 const HISTORY_RENDER_BATCH = 100;
+/// Trailing wait before a burst of terminal events or mutations runs its
+/// forced list reload.
+const FORCED_RELOAD_DELAY_MS = 200;
+/// Upper bound on how long a continuous burst may postpone that reload.
+const FORCED_RELOAD_MAX_WAIT_MS = 1000;
+
+// Render window the user last widened to. The page remounts on every page
+// switch; keeping the window here lets a saved scroll offset past the first
+// window land on rendered rows instead of being clamped to the window end.
+let lastRenderLimit = HISTORY_RENDER_BATCH;
 
 interface HistoryPageProps {
   onJobsChanged?: () => void;
@@ -112,13 +139,86 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
   const [confirmClear, setConfirmClear] = useState<ClearScope | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const bulkBusyRef = useRef(false);
+  // Focus hand-off for the list commit that removes a dialog's opener (the
+  // deleted row, a cancelled row's swapped controls, a batch that lost its
+  // last rows, the sel-bar emptied by a delete): the dialog restores focus
+  // to that button when it closes, and the commit then drops it to <body>.
+  // The commit's layout effect moves focus to the anchor row's first action
+  // button, else the neighbour row's, else the page title.
+  const [rowFocus, setRowFocus] = useState<RowFocusHandoff | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  // Row ids in DOM order must be read before the removal commit: groups and
+  // the render window decide that order, not the job list.
+  function armRowFocus(anchorId: string, removedIds: ReadonlySet<string>) {
+    const rowIds = Array.from(
+      rootRef.current?.querySelectorAll<HTMLElement>(".h-row[data-id]") ?? [],
+    )
+      .map((row) => row.dataset.id)
+      .filter((id): id is string => id !== undefined);
+    // A collapsed batch's children are selected through its checkbox without
+    // ever entering the DOM order: the batch row stands in for them.
+    const hiddenBatchId = rowIds.some((id) => removedIds.has(id))
+      ? null
+      : (allJobs.find((j) => j.id === anchorId)?.batch_id ?? null);
+    if (hiddenBatchId !== null) {
+      setRowFocus(
+        planHiddenBatchFocus(
+          rowIds,
+          anchorId,
+          removedIds,
+          hiddenBatchId,
+          allJobs.filter((j) => j.batch_id === hiddenBatchId),
+          shownFinished,
+        ),
+      );
+      return;
+    }
+    setRowFocus(planRowFocus(rowIds, anchorId, removedIds));
+  }
+  function rowActionButton(id: string | null): HTMLElement | null {
+    if (id === null || !rootRef.current) {
+      return null;
+    }
+    const row = Array.from(
+      rootRef.current.querySelectorAll<HTMLElement>(".h-row[data-id]"),
+    ).find((el) => el.dataset.id === id);
+    const button = row?.querySelector<HTMLElement>(
+      ".h-actions button:not([disabled])",
+    );
+    return button && button.offsetParent !== null ? button : null;
+  }
+  useLayoutEffect(() => {
+    if (!rowFocus) {
+      return;
+    }
+    setRowFocus(null);
+    if (!focusDroppedByListChange(document.activeElement, document.body)) {
+      return;
+    }
+    const target =
+      rowActionButton(rowFocus.anchorId) ??
+      rowActionButton(rowFocus.nextId) ??
+      titleRef.current;
+    target?.focus();
+  }, [rowFocus]);
   // Request sequence for loadJobs: a list response started before a newer
   // reload (e.g. a progress-triggered load from before a mutation) must not
   // overwrite the post-mutation state when it settles late.
   const loadSeqRef = useRef(0);
-  // A multi-row undo reloads once after its loop; per-row restored events
-  // during the loop would force redundant list_jobs calls.
-  const multiUndoRef = useRef(false);
+  // Restores this page's own undo calls issued. The backend emits one
+  // download://restored per restore, and whenever that event arrives it
+  // must not arm a reload beside the one the undo path arms itself: the
+  // listener consumes the recorded id. A failed restore emits nothing and
+  // drops its own id.
+  const ownRestoresRef = useRef(new Set<string>());
+  // Trailing timer that coalesces forced reloads (terminal bursts, mutations)
+  // behind one fresh list_jobs call, and when the current window started so
+  // a continuous stream cannot postpone the reload forever.
+  const forcedReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const forcedReloadFirstAtRef = useRef<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadJobs = useCallback(
@@ -162,14 +262,72 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
   // Drop an in-flight list snapshot and the loader's coalescing slot, so a
   // response started before a mutation or terminal event cannot land after
   // the local patch and resurrect deleted rows or revert a settled status.
-  const invalidateInFlightLoad = useCallback(() => {
+  const dropInFlightLoad = useCallback(() => {
     loadSeqRef.current += 1;
     invalidateJobListLoader();
-    // The discarded load's finally will not clear the spinner (its seq is
-    // stale), so settle loading here: a retry interrupted by a row action
-    // must not leave the page on「加载中…」 forever.
-    setLoading(false);
   }, []);
+
+  // Debounce a burst of drops into one trailing forced reload (the queue
+  // feed's useJobFeed does the same): a batch settling or being cancelled
+  // emits one terminal event per row, and a forced full-table list_jobs per
+  // event froze the window. The trailing timer may be reset only until the
+  // max wait, so a continuous burst still reloads.
+  const scheduleForcedReload = useCallback(() => {
+    const now = Date.now();
+    if (forcedReloadTimerRef.current !== null) {
+      const firstAt = forcedReloadFirstAtRef.current ?? now;
+      if (now - firstAt < FORCED_RELOAD_MAX_WAIT_MS) {
+        clearTimeout(forcedReloadTimerRef.current);
+      } else {
+        return;
+      }
+    } else {
+      forcedReloadFirstAtRef.current = now;
+    }
+    forcedReloadTimerRef.current = setTimeout(() => {
+      forcedReloadTimerRef.current = null;
+      forcedReloadFirstAtRef.current = null;
+      void loadJobs({ force: true });
+    }, FORCED_RELOAD_DELAY_MS);
+  }, [loadJobs]);
+
+  // The forced reload a mutation needs now (a partial bulk failure keeps the
+  // page busy until the list is honest again) replaces any trailing reload
+  // already armed — its own invalidation's or a terminal event's — instead
+  // of stacking a second full-table request beside it. Every immediate
+  // forced reload on this page goes through here.
+  const flushForcedReload = useCallback(() => {
+    if (forcedReloadTimerRef.current !== null) {
+      clearTimeout(forcedReloadTimerRef.current);
+      forcedReloadTimerRef.current = null;
+      forcedReloadFirstAtRef.current = null;
+    }
+    return loadJobs({ force: true });
+  }, [loadJobs]);
+
+  // A mutation drops its pre-mutation snapshot and always re-issues the
+  // load: a terminal reload dropped here would otherwise leave the finished
+  // row without its persisted size until an unrelated reload. The discarded
+  // load's finally will not clear the spinner (its seq is stale), so settle
+  // loading here: a retry interrupted by a row action must not leave the
+  // page showing the loading placeholder.
+  const invalidateInFlightLoad = useCallback(() => {
+    dropInFlightLoad();
+    setLoading(false);
+    scheduleForcedReload();
+  }, [dropInFlightLoad, scheduleForcedReload]);
+
+  // A reload armed right before unmounting must not fire list_jobs for a
+  // page that is gone.
+  useEffect(
+    () => () => {
+      if (forcedReloadTimerRef.current !== null) {
+        clearTimeout(forcedReloadTimerRef.current);
+        forcedReloadTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   // The first history frame is only the loading line; the container's scroll
   // restore clamps there, so report readiness once the list commit exists.
@@ -203,26 +361,32 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
         return prev.map((j) => (j.id === patch.id ? mergeJob(j, patch) : j));
       });
       if (patch.status === "done" || patch.status === "failed") {
-        // Force: a reload that started before this terminal write would hold
-        // a pre-terminal snapshot and overwrite the settled row.
-        void loadJobs({ force: true });
+        // The trailing reload is forced: one started before this terminal
+        // write would hold a pre-terminal snapshot and overwrite the settled
+        // row. The in-flight load is dropped now because the timer defers
+        // the seq bump — an older response could otherwise land mid-window
+        // and revert the patch.
+        dropInFlightLoad();
+        scheduleForcedReload();
       }
     }).then(listeners.track);
 
     // An undo on one surface must refresh the other: restore emits this
     // event instead of relying on the deleting page still being mounted.
-    void listen<string>("download://restored", () => {
-      if (multiUndoRef.current) {
+    void listen<string>("download://restored", (event) => {
+      if (ownRestoresRef.current.delete(event.payload)) {
         return;
       }
-      // A restore is a mutation (a row came back): force a fresh fetch.
-      void loadJobs({ force: true });
+      // A restore is a mutation (a row came back): drop any pre-restore
+      // snapshot; the trailing forced fetch lands the row.
+      dropInFlightLoad();
+      scheduleForcedReload();
     }).then(listeners.track);
 
     return () => {
       listeners.dispose();
     };
-  }, [loadJobs]);
+  }, [loadJobs, dropInFlightLoad, scheduleForcedReload]);
 
   // Live progress patches merge into `allJobs` while the cancel-confirm
   // dialog is open. Once the tracked job reaches a terminal state (or leaves
@@ -237,7 +401,9 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     }
   }, [allJobs, pendingCancel]);
 
-  // The clear menu closes on outside clicks and Escape.
+  // The clear menu closes on outside clicks and Escape. It unmounts with its
+  // focused item, so Escape returns focus to the trigger — the same opener
+  // the confirm dialog restores — instead of dropping it to <body>.
   useEffect(() => {
     if (!menuOpen) {
       return;
@@ -250,6 +416,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setMenuOpen(false);
+        clearButtonRef.current?.focus();
       }
     };
     document.addEventListener("pointerdown", onPointerDown);
@@ -259,6 +426,65 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [menuOpen]);
+
+  // role=menu is operated with arrow keys, not Tab: opening moves focus onto
+  // the first item so Enter on the trigger lands inside the menu.
+  useEffect(() => {
+    if (!menuOpen) {
+      return;
+    }
+    menuRef.current
+      ?.querySelector<HTMLElement>('[role="menuitem"]')
+      ?.focus();
+  }, [menuOpen]);
+
+  // Arrow/Home/End move focus among the menu items (the role=menu keyboard
+  // contract). Tab and Shift+Tab leave the menu: its items are out of the
+  // tab sequence, so the browser moves focus to the next control in the page
+  // or back onto the trigger, and the close follows that move — closing in
+  // the handler would unmount the focused item before the browser could
+  // leave it.
+  function moveMenuFocus(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (menuOpen && event.key === "Tab") {
+      setTimeout(() => setMenuOpen(false), 0);
+      return;
+    }
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    );
+    if (items.length === 0) {
+      // Arrows on the closed trigger open the menu; focus follows in the
+      // open effect. The default would also scroll the page under it.
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        setMenuOpen(true);
+      }
+      return;
+    }
+    const current = items.findIndex((item) => item === document.activeElement);
+    let next: number;
+    switch (event.key) {
+      case "ArrowDown":
+        next = current < 0 ? 0 : (current + 1) % items.length;
+        break;
+      case "ArrowUp":
+        next =
+          current < 0
+            ? items.length - 1
+            : (current - 1 + items.length) % items.length;
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = items.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    items[next].focus();
+  }
 
   // Counts, segmented totals and empty states exclude paused: paused jobs are
   // visible and operable only in the download queue.
@@ -324,8 +550,10 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
 
   // The finished list can hold thousands of rows; render it in bounded
   // batches and let 显示更多 widen the window. Counts and segmented totals
-  // above still read the full filtered list.
-  const [renderLimit, setRenderLimit] = useState(HISTORY_RENDER_BATCH);
+  // above still read the full filtered list. The window starts at the last
+  // width the user chose so a restored scroll offset past the first batch
+  // has rows to land on (see lastRenderLimit).
+  const [renderLimit, setRenderLimit] = useState(lastRenderLimit);
 
   // A filter change re-scopes the list from scratch; the window resets
   // during render — not in a late effect — so a keystroke after widening
@@ -510,6 +738,9 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     try {
       const updated = await api.cancelJob(id);
       invalidateInFlightLoad();
+      // A settled cancel swaps the row's 取消 button — the dialog's restore
+      // target — for its terminal controls.
+      armRowFocus(id, new Set([id]));
       setAllJobs((prev) =>
         prev.map((j) => (j.id === updated.id ? updated : j)),
       );
@@ -527,6 +758,16 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
       setAllJobs((prev) =>
         prev.map((j) => (j.id === updated.id ? updated : j)),
       );
+      // The row left the terminal set, so its checkbox goes with it: kept,
+      // the finished row would come back pre-selected under the sel-bar.
+      setSelected((prev) => {
+        if (!prev.has(job.id)) {
+          return prev;
+        }
+        const next = new Set(prev);
+        next.delete(job.id);
+        return next;
+      });
       toast.success(`已重新入队：${jobLabel(job)}`);
       onJobsChanged?.();
     } catch (err) {
@@ -580,8 +821,9 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
       }
       toast.success(`已清空 ${result.cleared} 条记录`);
       // A progress-triggered load started before the DELETE could still
-      // settle with rows that are now gone; force a fresh snapshot.
-      await loadJobs({ force: true });
+      // settle with rows that are now gone; one fresh snapshot replaces it
+      // and any terminal-event reload armed meanwhile.
+      await flushForcedReload();
       onJobsChanged?.();
     } catch (err) {
       setConfirmClear(null);
@@ -606,6 +848,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     try {
       await api.deleteJob(job.id, choice === "record_and_file");
       invalidateInFlightLoad();
+      armRowFocus(job.id, new Set([job.id]));
       setAllJobs((prev) => prev.filter((j) => j.id !== job.id));
       setSelected((prev) => {
         if (!prev.has(job.id)) {
@@ -631,18 +874,24 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
       onJobsChanged?.();
     } catch (err) {
       toast.error(toErrorMessage(err));
-      await loadJobs({ force: true });
+      await flushForcedReload();
     }
   }
 
   async function undoDelete(id: string) {
+    ownRestoresRef.current.add(id);
     try {
       await api.restoreDeletedJob(id);
       toast.success("已恢复任务记录");
     } catch (err) {
+      ownRestoresRef.current.delete(id);
       toast.error(toErrorMessage(err));
     } finally {
-      await loadJobs({ force: true });
+      // The restore's own event is consumed against the recorded id, so
+      // this is the one reload that lands the row, after a failed call too
+      // (a lost response must not leave the list without its restored row).
+      dropInFlightLoad();
+      scheduleForcedReload();
     }
   }
 
@@ -667,30 +916,30 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
   }
 
   async function undoDeletedJobs(ids: string[]) {
-    multiUndoRef.current = true;
     let restored = 0;
     let failed = 0;
-    try {
-      for (const id of ids) {
-        try {
-          await api.restoreDeletedJob(id);
-          restored += 1;
-        } catch {
-          failed += 1;
-        }
+    for (const id of ids) {
+      ownRestoresRef.current.add(id);
+      try {
+        await api.restoreDeletedJob(id);
+        restored += 1;
+      } catch {
+        ownRestoresRef.current.delete(id);
+        failed += 1;
       }
-      if (failed === 0) {
-        toast.success(`已恢复 ${restored} 条任务记录`);
-      } else if (restored > 0) {
-        toast.error(`已恢复 ${restored} 条，${failed} 条未能恢复`);
-      } else {
-        toast.error(`撤销失败：${failed} 条记录未能恢复`);
-      }
-      await loadJobs({ force: true });
-      onJobsChanged?.();
-    } finally {
-      multiUndoRef.current = false;
     }
+    if (failed === 0) {
+      toast.success(`已恢复 ${restored} 条任务记录`);
+    } else if (restored > 0) {
+      toast.error(`已恢复 ${restored} 条，${failed} 条未能恢复`);
+    } else {
+      toast.error(`撤销失败：${failed} 条记录未能恢复`);
+    }
+    // Every per-row restored event is consumed against its recorded id,
+    // whenever it arrives; one trailing forced reload lands them all.
+    dropInFlightLoad();
+    scheduleForcedReload();
+    onJobsChanged?.();
   }
 
   function undoToast(ids: string[]) {
@@ -746,6 +995,8 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
           }
           return next;
         });
+        // The batch header (the dialog's opener) goes with its last rows.
+        armRowFocus(batchId, new Set([...ids, batchId]));
         setAllJobs((prev) => prev.filter((j) => !ids.has(j.id)));
       }
       onJobsChanged?.();
@@ -761,14 +1012,14 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
         );
       } else if (succeeded.length === 0) {
         toast.error(toErrorMessage(firstError));
-        await loadJobs({ force: true });
+        await flushForcedReload();
       } else {
         const failed = kids.length - succeeded.length;
         toast.error(
           `已删除 ${succeeded.length} 条，${failed} 条删除失败：${toErrorMessage(firstError)}`,
           undoOpts,
         );
-        await loadJobs({ force: true });
+        await flushForcedReload();
       }
     } finally {
       bulkBusyRef.current = false;
@@ -801,6 +1052,9 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
           }
           return next;
         });
+        // Deleting the whole selection unmounts the sel-bar whose delete button
+        // opened the dialog.
+        armRowFocus(jobs[0].id, ids);
         setAllJobs((prev) => prev.filter((j) => !ids.has(j.id)));
       }
       onJobsChanged?.();
@@ -814,14 +1068,14 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
         );
       } else if (succeeded.length === 0) {
         toast.error(toErrorMessage(firstError));
-        await loadJobs({ force: true });
+        await flushForcedReload();
       } else {
         const failed = jobs.length - succeeded.length;
         toast.error(
           `已删除 ${succeeded.length} 条，${failed} 条删除失败：${toErrorMessage(firstError)}`,
           undoOpts,
         );
-        await loadJobs({ force: true });
+        await flushForcedReload();
       }
     } finally {
       bulkBusyRef.current = false;
@@ -1235,11 +1489,24 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     : null;
 
   return (
-    <div className="history-page">
+    <div className="history-page" ref={rootRef}>
       <div className="history-head">
-        <h2 className="history-title">下载历史</h2>
+        <h2 className="history-title" ref={titleRef} tabIndex={-1}>
+          下载历史
+        </h2>
         {finishedTotal > 0 && (
-          <div className="menu-wrap" ref={menuRef}>
+          <div
+            className="menu-wrap"
+            ref={menuRef}
+            onKeyDown={moveMenuFocus}
+            onBlur={(event) => {
+              // Focus leaving the wrapper (Tab past the trigger or the last
+              // item) closes the menu; the browser has already moved focus.
+              if (focusLeftMenu(event.currentTarget, event.relatedTarget)) {
+                setMenuOpen(false);
+              }
+            }}
+          >
             <button
               type="button"
               className="btn btn-ghost danger history-clear"
@@ -1254,11 +1521,25 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
               <ChevronDown size={13} strokeWidth={2} />
             </button>
             {menuOpen && (
-              <div className="menu" role="menu">
+              <div
+                className="menu"
+                role="menu"
+                onMouseDown={(event) => {
+                  // A press on the padding or the separator must not move
+                  // focus off the focused item: that blur reads as focus
+                  // leaving and would close the menu before the click lands.
+                  if (menuPressKeepsFocus(event.target as Element)) {
+                    event.preventDefault();
+                  }
+                }}
+              >
+                {/* Items take focus by arrow key only; tabIndex -1 keeps Tab
+                    moving past the menu (see moveMenuFocus). */}
                 <button
                   type="button"
                   className="menu-item"
                   role="menuitem"
+                  tabIndex={-1}
                   data-action="clear-scope"
                   data-scope="failed"
                   onClick={() => askClear("failed")}
@@ -1269,6 +1550,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
                   type="button"
                   className="menu-item"
                   role="menuitem"
+                  tabIndex={-1}
                   data-action="clear-scope"
                   data-scope="done"
                   onClick={() => askClear("done")}
@@ -1280,6 +1562,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
                   type="button"
                   className="menu-item danger"
                   role="menuitem"
+                  tabIndex={-1}
                   data-action="clear-scope"
                   data-scope="all"
                   onClick={() => askClear("all")}
@@ -1401,7 +1684,11 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
             type="button"
             className="btn btn-outline history-load-more"
             data-action="history-load-more"
-            onClick={() => setRenderLimit((limit) => limit + 200)}
+            onClick={() => {
+              const next = renderLimit + 200;
+              lastRenderLimit = next;
+              setRenderLimit(next);
+            }}
           >
             显示更多（还有 {hiddenCount} 条）
           </button>

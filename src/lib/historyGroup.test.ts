@@ -10,6 +10,7 @@ import {
   historyJobShowsPage,
   latestHistoryJob,
   multiPageBatchIds,
+  planHiddenBatchFocus,
   summarizeHistoryBatch,
 } from "./historyGroup.ts";
 import type { DownloadJob } from "../types.ts";
@@ -83,6 +84,25 @@ test("sections use day labels for the last week, months beyond, and unknown for 
   assert.equal(sectionOf("today")?.label, "今天 · 12月24日");
   assert.equal(sectionOf("d2")?.label, "12月22日 周二");
   assert.equal(sectionOf("monthB")?.label, "2026年10月");
+});
+
+test("a row stamped ahead of the local clock keeps its plain date instead of a second 今天", () => {
+  // created_at can outrun the viewer's clock (clock set back, a database
+  // copied from a fast machine); it still sorts first but must not claim
+  // to be today.
+  const clockSkewed = [
+    job("now", stampAt(12, 24, 10)),
+    job("ahead", stampAt(12, 25, 9)),
+  ];
+  const sections = groupHistoryByDate(clockSkewed, { now: NOW });
+  assert.deepEqual(
+    sections.map((s) => s.label),
+    ["12月25日 周五", "今天 · 12月24日"],
+  );
+  assert.deepEqual(
+    sections[0].entities.map((e) => (e.kind === "job" ? e.job.id : e.batchId)),
+    ["ahead"],
+  );
 });
 
 test("sections and entities sort newest first regardless of input order", () => {
@@ -305,14 +325,61 @@ test("a multi-P batch keeps its video identity when one page survives", () => {
   assert.equal(historyBatchIsMultiPage(onlyFirst), true);
   assert.equal(historyBatchIsMultiPage(onlyLater), true);
   assert.equal(historyBatchTitle(onlyLater, "batch-123"), "同一视频");
+  // A one-row batch renders as that plain row (the queue's one-item rule);
+  // the page badge carries the multi-P identity.
   const sections = groupHistoryByDate(onlyLater, { now: NOW });
   const entity = sections[0].entities[0];
-  assert.equal(entity.kind, "batch");
-  if (entity.kind !== "batch") {
+  assert.equal(entity.kind, "job");
+  if (entity.kind !== "job") {
     return;
   }
-  assert.equal(entity.multiPage, true);
-  assert.equal(entity.title, "同一视频");
+  assert.equal(entity.job.id, "p3");
+  assert.equal(historyJobLabel(entity.job, multiPageBatchIds(onlyLater)), "同一视频 · P3");
+});
+
+test("a one-row batch renders as a plain job row, like the queue's one-item rule", () => {
+  // A collection pick whose other items were skipped keeps its batch_id on
+  // the lone stored row; a batch header would hide the row's only actions
+  // behind an expand click.
+  const lone = [
+    job("s1", stampAt(12, 24, 9), {
+      batch_id: "batch-space-1",
+      video_id: "BV1",
+      title: "甲",
+    }),
+  ];
+  const sections = groupHistoryByDate(lone, { now: NOW });
+  assert.deepEqual(
+    sections[0].entities.map((e) => (e.kind === "job" ? e.job.id : e.batchId)),
+    ["s1"],
+  );
+  assert.equal(sections[0].entities[0].kind, "job");
+  assert.equal(sections[0].count, 1);
+  // Two rows of the batch still collapse into one batch entity.
+  const pair = [
+    lone[0],
+    job("s2", stampAt(12, 24, 10), {
+      batch_id: "batch-space-1",
+      video_id: "BV2",
+      title: "乙",
+    }),
+  ];
+  assert.equal(groupHistoryByDate(pair, { now: NOW })[0].entities[0].kind, "batch");
+  // A paused sibling keeps the lone visible page batch-shaped: allJobs
+  // classifies from every row, so the batch still has two kids.
+  const pausedSibling = [
+    lone[0],
+    job("s2p", stampAt(12, 24, 10), {
+      batch_id: "batch-space-1",
+      video_id: "BV2",
+      title: "乙",
+      status: "paused",
+    }),
+  ];
+  assert.equal(
+    groupHistoryByDate([lone[0]], { now: NOW, allJobs: pausedSibling })[0].entities[0].kind,
+    "batch",
+  );
 });
 
 test("a collection listing the same video twice stays a collection", () => {
@@ -367,8 +434,9 @@ test("historyBatchTitle covers each collection source prefix", () => {
     historyBatchTitle(watchLater, "batch-watchlater-1"),
     "稍后再看批量 · 2 项",
   );
-  // A single queued item from a collection is still a batch-shaped row, but
-  // not multi-P.
+  // The title rule still names a one-row collection by source and count
+  // (history renders that row plain, see the one-row batch test); a single
+  // item is not multi-P.
   const single = [job("s1", stampAt(12, 24, 9), { batch_id: "batch-space-1", video_id: "BV1" })];
   assert.equal(historyBatchIsMultiPage(single), false);
   assert.equal(historyBatchTitle(single, "batch-space-1"), "空间批量 · 1 项");
@@ -571,4 +639,80 @@ test("day buckets and row times use calendar days across a DST spring-forward", 
 
 test("empty input yields no sections", () => {
   assert.deepEqual(groupHistoryByDate([], { now: NOW }), []);
+});
+
+test("a removal hidden inside a collapsed batch hands focus to the batch row, its plain remainder, or the neighbour", () => {
+  // The batch checkbox selects children the DOM never showed (the batch
+  // was collapsed), so no removed id is in rowIds and planRowFocus alone
+  // leaves only the page title. The batch row stands in for them.
+  const kid = (id: string, i: number, status: DownloadJob["status"] = "done") =>
+    job(id, stampAt(12, 24, 10 - i), { batch_id: "B", status });
+  const removed = new Set(["c1", "c2"]);
+  const rowIds = ["x", "B", "y"];
+  // The id the regrouped survivor list renders the batch as: the rule the
+  // stand-in must agree with.
+  const renderedId = (pool: DownloadJob[], windowed: DownloadJob[]) => {
+    const entity = groupHistoryByDate(windowed, { allJobs: pool, now: NOW })[0]
+      ?.entities[0];
+    if (entity?.kind === "batch") {
+      return entity.batchId;
+    }
+    return entity?.kind === "job" ? entity.job.id : null;
+  };
+  const plan = (pool: DownloadJob[], windowed: DownloadJob[], rows = rowIds) => ({
+    handoff: planHiddenBatchFocus(rows, "c1", removed, "B", pool, windowed),
+    rendered: renderedId(
+      pool.filter((j) => !removed.has(j.id)),
+      windowed.filter((j) => !removed.has(j.id)),
+    ),
+  });
+
+  // Two or more rows survive: the batch row stays and takes focus.
+  const stays = plan([kid("c1", 0), kid("c2", 1), kid("c3", 2), kid("c4", 3)], [
+    kid("c1", 0),
+    kid("c2", 1),
+    kid("c3", 2),
+    kid("c4", 3),
+  ]);
+  assert.deepEqual(stays.handoff, { anchorId: "c1", nextId: "B" });
+  assert.equal(stays.rendered, "B");
+  // Exactly one row survives: the batch collapses to that plain row.
+  const plain = plan([kid("c1", 0), kid("c2", 1), kid("c3", 2)], [kid("c1", 0), kid("c2", 1), kid("c3", 2)]);
+  assert.deepEqual(plain.handoff, { anchorId: "c1", nextId: "c3" });
+  assert.equal(plain.rendered, "c3");
+  // The pool decides batch-or-plain, not the window: an active sibling the
+  // window never shows still keeps the batch row beside one windowed child.
+  const activeSibling = plan(
+    [kid("c1", 0), kid("c2", 1), kid("c3", 2), kid("a1", 3, "running")],
+    [kid("c1", 0), kid("c2", 1), kid("c3", 2)],
+  );
+  assert.deepEqual(activeSibling.handoff, { anchorId: "c1", nextId: "B" });
+  assert.equal(activeSibling.rendered, "B");
+
+  // Nothing windowed survives: the batch is gone and its neighbour in DOM
+  // order takes focus — the row after it, else the one before, else nothing
+  // (the page title).
+  const gone = plan([kid("c1", 0), kid("c2", 1)], [kid("c1", 0), kid("c2", 1)]);
+  assert.deepEqual(gone.handoff, { anchorId: "c1", nextId: "y" });
+  assert.equal(gone.rendered, null);
+  assert.deepEqual(
+    planHiddenBatchFocus(["x", "B"], "c1", removed, "B", [kid("c1", 0), kid("c2", 1)], [kid("c1", 0), kid("c2", 1)]),
+    { anchorId: "c1", nextId: "x" },
+  );
+  assert.deepEqual(
+    planHiddenBatchFocus(["B"], "c1", removed, "B", [kid("c1", 0), kid("c2", 1)], [kid("c1", 0), kid("c2", 1)]),
+    { anchorId: "c1", nextId: null },
+  );
+  // An active-only remainder renders no batch row either.
+  const activeOnly = plan(
+    [kid("c1", 0), kid("a1", 1, "running")],
+    [kid("c1", 0)],
+  );
+  assert.deepEqual(activeOnly.handoff, { anchorId: "c1", nextId: "y" });
+  assert.equal(activeOnly.rendered, null);
+  // A batch row the DOM does not hold leaves the anchor alone (the title).
+  assert.deepEqual(
+    planHiddenBatchFocus(["x"], "c1", removed, "B", [kid("c1", 0), kid("c2", 1)], [kid("c1", 0), kid("c2", 1)]),
+    { anchorId: "c1", nextId: null },
+  );
 });

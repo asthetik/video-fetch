@@ -37,8 +37,34 @@ test("the finished list renders in bounded batches", () => {
   );
   assert.match(
     page,
-    /setRenderLimit\(\(limit\) => limit \+ 200\)/,
-    "the expander widens the window by 200 rows per click",
+    /onClick=\{\(\) => \{\s*const next = renderLimit \+ 200;\s*lastRenderLimit = next;\s*setRenderLimit\(next\);\s*\}\}/,
+    "the expander widens the window by 200 rows per click and remembers the new width",
+  );
+});
+
+test("the widened render window survives the page remount", () => {
+  // The page remounts on every switch, so a fresh useState(100) clamped a
+  // restored scroll offset past the first window to the window end.
+  assert.match(
+    page,
+    /let lastRenderLimit = HISTORY_RENDER_BATCH;/,
+    "the last window width must live at module scope, outside the remounted component",
+  );
+  assert.match(
+    page,
+    /const \[renderLimit, setRenderLimit\] = useState\(lastRenderLimit\);/,
+    "a remount must start from the remembered width, not the first batch",
+  );
+  // The filter-scope reset stays component-local: a remounted page starts
+  // unfiltered, so the reset must not write the remembered width back to 100.
+  const reset = page.match(
+    /if \(prevScopeRef\.current !== filterScope\) \{[\s\S]*?\n  \}/,
+  );
+  assert.ok(reset, "the filter-scope reset block must exist");
+  assert.doesNotMatch(
+    reset[0],
+    /lastRenderLimit =/,
+    "the filter-scope reset must not shrink the remembered window",
   );
 });
 
