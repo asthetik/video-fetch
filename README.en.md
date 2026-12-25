@@ -16,12 +16,10 @@
 <p align="center"><sub>The app UI is currently in Chinese; Chinese labels appear in parentheses so you can match them on screen.</sub></p>
 
 <p align="center">
+  <a href="https://github.com/asthetik/video-fetch/actions/workflows/ci.yml"><img src="https://github.com/asthetik/video-fetch/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
   <a href="https://github.com/asthetik/video-fetch/releases/latest"><img src="https://img.shields.io/github/v/release/asthetik/video-fetch?style=flat-square" alt="Latest release" /></a>
   <a href="https://github.com/asthetik/video-fetch/releases"><img src="https://img.shields.io/github/downloads/asthetik/video-fetch/total?style=flat-square&label=downloads" alt="Downloads" /></a>
-  <a href="https://github.com/asthetik/video-fetch/stargazers"><img src="https://img.shields.io/github/stars/asthetik/video-fetch?style=flat-square" alt="Stars" /></a>
-  <a href="https://github.com/asthetik/video-fetch/actions/workflows/ci.yml"><img src="https://github.com/asthetik/video-fetch/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/github/license/asthetik/video-fetch?style=flat-square" alt="License" /></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%28Apple%20Silicon%29%20%7C%20Linux-555?style=flat-square" alt="Platforms" />
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-555?style=flat-square" alt="Platforms" />
 </p>
 
 <p align="center">
