@@ -108,6 +108,22 @@ pub fn require_supported(url: &str) -> Result<String, &'static str> {
 pub(crate) struct ResolveCtx<'a> {
     pub client: &'a reqwest::Client,
     pub cookie_header: Option<&'a str>,
+    /// Owner callback for a fast-path endpoint rejecting the request's
+    /// session (-101): the owner marks the stored session possibly expired
+    /// so the UI offers re-login. `None` when there is no session to mark.
+    pub session_rejected: Option<&'a (dyn Fn() + Send + Sync)>,
+}
+
+impl ResolveCtx<'_> {
+    /// Report a fast-path failure: only a login-required rejection reaches
+    /// the owner; every other failure stays a fallback to yt-dlp.
+    pub(crate) fn report_fast_path_error(&self, err: &crate::error::AppError) {
+        if let Some(session_rejected) = self.session_rejected
+            && crate::bilibili_favorites::is_login_required_error(err)
+        {
+            session_rejected();
+        }
+    }
 }
 
 /// The resolve orchestration's event sink. The production implementation
@@ -225,6 +241,8 @@ mod tests {
             "https://example.com/video",
             "http://127.0.0.1:8731/x.mp4",
             "file:///etc/passwd",
+            "file://www.bilibili.com/video/BV1xx411c7mD",
+            "ftp://www.bilibili.com/video/BV1xx411c7mD",
             "https://www.bilibili.com.evil.test/video/BV1",
         ] {
             assert!(
@@ -248,5 +266,42 @@ mod tests {
             !message.contains("最小可行产品"),
             "dev jargon leaked into user copy: {message}"
         );
+    }
+
+    /// Only a login-required rejection reaches the owner; every other
+    /// fast-path failure is a plain yt-dlp fallback and must leave the
+    /// stored session alone.
+    #[test]
+    fn fast_path_errors_report_only_a_login_required_rejection() {
+        let client = crate::test_http_client();
+        let reported = std::sync::atomic::AtomicUsize::new(0);
+        let hook = || {
+            reported.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        };
+        let ctx = ResolveCtx {
+            client: &client,
+            cookie_header: None,
+            session_rejected: Some(&hook),
+        };
+        ctx.report_fast_path_error(&crate::bilibili_favorites::login_required_error());
+        ctx.report_fast_path_error(&crate::error::AppError::Message(
+            "view API code -404: 啥都木有".into(),
+        ));
+        ctx.report_fast_path_error(&crate::error::AppError::Io(std::io::Error::other(
+            "connection reset",
+        )));
+        assert_eq!(
+            reported.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "exactly the -101 rejection must reach the owner"
+        );
+
+        // No session to mark: reporting is a no-op, not a panic.
+        let bare = ResolveCtx {
+            client: &client,
+            cookie_header: None,
+            session_rejected: None,
+        };
+        bare.report_fast_path_error(&crate::bilibili_favorites::login_required_error());
     }
 }

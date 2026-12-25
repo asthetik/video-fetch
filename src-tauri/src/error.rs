@@ -45,8 +45,10 @@ impl AppError {
 
     /// The wire message: user-facing Chinese copy with the raw cause kept
     /// for diagnosis. `Message` and `Ipc` already carry final copy; the
-    /// `#[from]` variants are where raw English leaks in.
-    fn user_message(&self) -> String {
+    /// `#[from]` variants are where raw English leaks in. Callers that
+    /// place an error's text into a user-visible field (not a thrown IPC
+    /// error) read this instead of `Display`.
+    pub(crate) fn user_message(&self) -> String {
         match self {
             AppError::Message(m) => m.clone(),
             AppError::Ipc { user_message, .. } => user_message.clone(),
@@ -142,6 +144,56 @@ mod tests {
         );
     }
 
+    /// The ErrorKind value set is pinned from both sides of the wire: the
+    /// TS unions and the `toApiError` whitelist are pinned to the fixture
+    /// list (src/lib/errorKindContract.test.ts), and this test pins the
+    /// enum to the same list. Rust cannot enumerate variants at runtime,
+    /// so the list below is first checked against the enum's source: a
+    /// variant added without being listed fails here before its wire name
+    /// can drift.
+    #[test]
+    fn error_kind_value_set_matches_the_fixture() {
+        let all = [
+            ErrorKind::Cancelled,
+            ErrorKind::AuthExpired,
+            ErrorKind::Db,
+            ErrorKind::Io,
+        ];
+        let listed: Vec<String> = all.iter().map(|kind| format!("{kind:?}")).collect();
+        assert_eq!(
+            sorted(listed),
+            sorted(error_kind_source_variants()),
+            "this list must name every ErrorKind variant; a new variant also needs the \
+             fixture's ApiErrorKind and the TS copies updated"
+        );
+        let wire: Vec<String> = all
+            .iter()
+            .map(|kind| {
+                serde_json::to_value(kind)
+                    .expect("ErrorKind must serialize")
+                    .as_str()
+                    .expect("an ErrorKind must serialize as a string")
+                    .to_owned()
+            })
+            .collect();
+        let fixture: Vec<String> = contract()["ApiErrorKind"]
+            .as_array()
+            .expect("the fixture must list ApiErrorKind as an array")
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .expect("every fixture ApiErrorKind entry must be a string")
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            sorted(wire),
+            sorted(fixture),
+            "ErrorKind value set drifted from src/types.contract.json"
+        );
+    }
+
     /// B20: `#[from]` errors are where raw English leaks to the UI — the
     /// envelope maps them to Chinese copy with the original kept for
     /// diagnosis, and carries the matching kind.
@@ -189,5 +241,39 @@ mod tests {
         let actual = serde_json::to_value(&err).unwrap();
         assert_eq!(actual["kind"], "io");
         assert_eq!(actual["message"], "自定义文案");
+    }
+
+    fn sorted<T: Ord>(mut values: Vec<T>) -> Vec<T> {
+        values.sort();
+        values
+    }
+
+    /// Variant identifiers of `ErrorKind`, read from this file's source.
+    /// Only doc comments and unit variants are understood; any other line
+    /// (a variant-level attribute, a tuple or struct variant) would break
+    /// the `rename_all = "snake_case"` wire names and fails the parse.
+    fn error_kind_source_variants() -> Vec<String> {
+        const HEADER: &str = "pub enum ErrorKind {";
+        let source = include_str!("error.rs");
+        let start = source
+            .find(HEADER)
+            .unwrap_or_else(|| panic!("error.rs must declare `{HEADER}`"));
+        let body = &source[start + HEADER.len()..];
+        let body = &body[..body.find('}').expect("the ErrorKind body must close")];
+        body.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("///"))
+            .map(|line| {
+                let ident = line.strip_suffix(',').unwrap_or_else(|| {
+                    panic!("only unit variants without attributes are understood: {line}")
+                });
+                assert!(
+                    ident.chars().next().is_some_and(char::is_uppercase)
+                        && ident.chars().all(|c| c.is_ascii_alphanumeric()),
+                    "not a unit variant identifier: {line}"
+                );
+                ident.to_owned()
+            })
+            .collect()
     }
 }

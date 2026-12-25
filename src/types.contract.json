@@ -231,6 +231,12 @@
     "kind": "cancelled",
     "message": "登录已取消"
   },
+  "ApiErrorKind": [
+    "cancelled",
+    "auth_expired",
+    "db",
+    "io"
+  ],
   "EngineVersions": {
     "ytDlp": "2026.11.23",
     "ffmpeg": "9.0.2",

@@ -58,12 +58,27 @@ pub mod testing {
     pub use crate::ytdlp::YtDlpConfig;
 }
 
+/// HTTP client for tests that call loopback stand-in servers. Automatic
+/// proxy detection would send those requests to the machine's proxy instead
+/// of the stand-in, so the tests would fail only where a proxy is configured.
+#[cfg(test)]
+pub(crate) fn test_http_client() -> reqwest::Client {
+    // Spelled `ClientBuilder::new`: the source guard in
+    // commands::tests::resolve_reuses_the_shared_http_client counts
+    // `Client::builder()` and expects only build_app_state's, and counts
+    // this spelling as its single test-only exception.
+    reqwest::ClientBuilder::new()
+        .no_proxy()
+        .build()
+        .expect("the proxy-free test client builder")
+}
+
 // Log-shape invariant (product decision 2026-09-15): a healthy startup
 // produces ZERO log lines. Routine lifecycle events (start/exit, engine
 // versions, timing) carry no troubleshooting value in a single-user desktop
 // app and were deliberately removed — do not add them back (a startup timing
 // line crept back in via PR #133 and was dropped again in #138). The only
-// allowed tracing sites on this path are the 启动失败 error line in setup
+// allowed tracing sites on this path are the startup failure error line in setup
 // below, the four anomaly-gated lines in build_app_state (orphans /
 // interrupted rows left by a previous session, both `> 0` guarded, plus the
 // cookie / save_dir fallback warns), and the three degradation warns in the

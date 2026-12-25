@@ -152,6 +152,44 @@ pub(crate) fn owns_job(tokens: &RunnerTokens, job_id: &str, token: u64) -> bool 
     lock_tokens(tokens).get(job_id).copied() == Some(token)
 }
 
+/// Job id → token of the runner relocating that job's finished product out of
+/// the work dir. A successor spawned by a pause + immediate resume while a
+/// cross-volume copy runs waits for the move to settle before it starts:
+/// otherwise it relocates the same file beside the predecessor, or finds the
+/// work dir already emptied by that move and downloads the video again.
+pub type Relocations = Arc<Mutex<HashMap<String, u64>>>;
+
+/// Same recovery rule as the other plain-data locks: the map holds ids and
+/// counters, so a poisoned lock must not silently drop the registration that
+/// makes a successor wait.
+pub(crate) fn lock_relocations(
+    relocations: &Relocations,
+) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
+    relocations.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Clears a job's relocation entry when the move settles, on error and unwind
+/// too, but only while the entry is still this runner's. `job_id` is `None`
+/// when the runner took no registration (another runner's move was already
+/// registered).
+struct RelocationGuard<'a> {
+    manager: &'a DownloadManager,
+    job_id: Option<String>,
+    token: u64,
+}
+
+impl Drop for RelocationGuard<'_> {
+    fn drop(&mut self) {
+        let Some(job_id) = &self.job_id else {
+            return;
+        };
+        let mut map = lock_relocations(&self.manager.relocating);
+        if map.get(job_id).copied() == Some(self.token) {
+            map.remove(job_id);
+        }
+    }
+}
+
 /// What the runner does at a checkpoint. A stop flag wins over ownership: a
 /// cancelled job must end Failed even when a newer runner owns it. With no
 /// flag, the three cases are — a cancel re-asserts the Failed row; a pause
@@ -246,8 +284,13 @@ impl Downloader for YtDlpDownloader {
             return Err(e.to_string());
         }
 
-        let output_template =
-            naming::bake_local_datetime_tokens(&job.output_template, &chrono::Local::now());
+        // The run is one video (`--no-playlist`), so yt-dlp renders
+        // `playlist_index` as NA: the job's own page index takes its place,
+        // the value the name preview predicts with.
+        let output_template = naming::bake_page_index(
+            &naming::bake_local_datetime_tokens(&job.output_template, &chrono::Local::now()),
+            job.page_index,
+        );
 
         // The work dir is not this layer's call: whether the error is a real
         // failure or the tail of a stop depends on who owns the job right now,
@@ -412,6 +455,10 @@ pub struct DownloadManager {
     running_tasks: RunningTasks,
     stop_flags: StopFlags,
     runner_tokens: RunnerTokens,
+    /// Job id → token of the runner moving that job's product out of the work
+    /// dir right now (`begin_relocation`). A successor runner waits for the
+    /// entry to clear before it starts.
+    relocating: Relocations,
     /// Source of runner tokens; starts at zero so no token is ever `0`.
     next_token: Arc<AtomicU64>,
     /// Serializes startup orphan cleanup against the first runner spawn:
@@ -484,6 +531,7 @@ impl DownloadManager {
             running_tasks: Arc::new(Mutex::new(HashMap::new())),
             stop_flags,
             runner_tokens: Arc::new(Mutex::new(HashMap::new())),
+            relocating: Arc::new(Mutex::new(HashMap::new())),
             next_token: Arc::new(AtomicU64::new(0)),
             startup_maintenance: Arc::new(std::sync::Mutex::new(())),
             abandoned: Arc::new(AtomicBool::new(false)),
@@ -553,6 +601,28 @@ impl DownloadManager {
                 );
         }
 
+        // A template without the video identity token can name two different
+        // videos the same; reserve the next copy suffix now so this job's work
+        // product and recorded output name match instead of relocating onto
+        // that file. The probe stats the save dir, so it runs before the
+        // critical section like the skip-existing lookup: on a stalled
+        // network mount every lock_db caller (progress ticks, terminal
+        // writes, the sync list IPC) would wait behind it. Two concurrent
+        // enqueues may reserve the same name — neither product exists yet —
+        // and relocation's copy-suffix loop stays the backstop for that.
+        let mut reserved_template = None;
+        if !naming::template_has_video_identity(&job.output_template) {
+            reserved_template = Some(naming::next_available_output_template(
+                &save_dir,
+                &job.output_template,
+                &job.title,
+                &job.video_id,
+                &job.uploader,
+                job.page_index,
+                job.audio_format.as_deref(),
+            ));
+        }
+
         // Never allow a second active job for the same video page (not bypassed
         // by save_as_copy). The active-check and the insert share one db critical
         // section so two concurrent enqueues cannot both pass the check in
@@ -574,20 +644,7 @@ impl DownloadManager {
             if existing_output {
                 return Ok(EnqueueKind::AlreadyExists);
             }
-            // A template without the video identity token can predict a path
-            // another same-title video's file already holds. Reserve the next
-            // copy suffix now so this job's work product and recorded output
-            // name match instead of relocating onto that file.
-            if !naming::template_has_video_identity(&job.output_template) {
-                let next_template = naming::next_available_output_template(
-                    &save_dir,
-                    &job.output_template,
-                    &job.title,
-                    &job.video_id,
-                    &job.uploader,
-                    job.page_index,
-                    job.audio_format.as_deref(),
-                );
+            if let Some(next_template) = reserved_template {
                 job.output_template = next_template;
             }
 
@@ -651,19 +708,28 @@ impl DownloadManager {
         template: &str,
     ) -> AppResult<DownloadConflict> {
         let save_dir = self.effective_save_dir()?;
-        let db = lock_db(&self.db);
         let mut downloading = false;
         let mut exists = false;
         let mut file_exists = false;
         for &page_index in page_indexes {
-            if db.has_active_job(platform, video_id, page_index, audio_format)? {
+            // Same rule as enqueue_classified: the db reads take the lock, the
+            // save-dir stats run after it — a stalled network mount must not
+            // hold every lock_db caller behind a per-page stat.
+            let (active, conflict, recorded) = {
+                let db = lock_db(&self.db);
+                (
+                    db.has_active_job(platform, video_id, page_index, audio_format)?,
+                    db.find_job_conflict(platform, video_id, page_index, format_id, audio_format)?,
+                    db.find_done_output_paths(platform, video_id, page_index)?,
+                )
+            };
+            if active {
                 downloading = true;
             }
-            match db.find_job_conflict(platform, video_id, page_index, format_id, audio_format)? {
+            match conflict {
                 JobConflict::Done => exists = true,
                 JobConflict::Active | JobConflict::None => {}
             }
-            let recorded = db.find_done_output_paths(platform, video_id, page_index)?;
             if recorded_output_exists(&recorded, audio_format)
                 || local_output_exists(
                     &save_dir,
@@ -950,33 +1016,40 @@ impl DownloadManager {
     pub async fn resume(&self, id: &str) -> AppResult<DownloadJob> {
         // Read-modify-write under one db lock (mirrors pause()): a concurrent
         // delete between read and write would otherwise surface update_job's
-        // missing-row error instead of the friendly one below.
+        // missing-row error instead of the friendly one below. The paused
+        // life's runner is superseded inside the same section, before the row
+        // turns Pending: a runner still finishing its relocation stretch then
+        // reads StandDown (never ReturnSilently, whose post-move arm would
+        // write Done over this resume) and fail_job stands down instead of
+        // failing a job the resume already took over.
         let job = {
             let db = lock_db(&self.db);
             let mut job = db.find_job(id)?.ok_or_else(missing_job_err)?;
             if job.status != JobStatus::Paused {
                 return Err(AppError::Message("只能继续已暂停的任务".into()));
             }
+            // Only our own Pause marker is cleared: a racing Cancel marker
+            // must survive so the freshly spawned runner re-asserts Failed
+            // instead of leaving a ghost Pending row (pause() enforces the
+            // same rule; retry() keeps its unconditional clear by design — it
+            // exists to resurrect).
+            self.retract_stop_marker(id, StopKind::Pause);
+            self.retire_runner_token(id);
             job.status = JobStatus::Pending;
             job.error = None;
             db.update_job(&job)?;
+            // Emitted under the db lock: a superseded runner's terminal write
+            // can only happen once this section ends, so its event always
+            // follows this Pending one.
+            self.emit(&job);
             job
         };
-        // Only our own Pause marker is cleared: a racing Cancel marker must
-        // survive so the freshly spawned runner re-asserts Failed instead of
-        // leaving a ghost Pending row (pause() enforces the same rule; retry()
-        // keeps its unconditional clear by design — it exists to resurrect).
-        self.retract_stop_marker(id, StopKind::Pause);
         // A resume whose work dir went missing (external cleanup) silently
         // re-downloads from scratch; leave a trace so "why did it restart" is
         // answerable from the log.
         if job.progress > 0.0 && !fsutil::work_dir_for(&self.work_root, id).exists() {
             tracing::info!(target: "core", "download: 工作目录缺失，重新下载 {id}");
         }
-        // Whatever runner the paused life left behind is superseded; the spawn
-        // below mints the token its own runner carries.
-        self.retire_runner_token(id);
-        self.emit(&job);
         self.spawn_runner(id.to_string());
         Ok(job)
     }
@@ -1097,6 +1170,12 @@ impl DownloadManager {
         lock_db(&self.db).list_jobs()
     }
 
+    /// Running + pending rows by a SQL COUNT. The updater reads it on every
+    /// status emit and poll, so it must not decode the job history.
+    pub fn active_job_count(&self) -> AppResult<u32> {
+        lock_db(&self.db).count_active_jobs()
+    }
+
     /// Single-row lookup (`None` when the row is gone). Bulk delete uses this
     /// to capture the undo graveyard row without scanning the whole table per
     /// row.
@@ -1116,14 +1195,24 @@ impl DownloadManager {
     }
 
     /// The exact recorded path for a display path the webview handed back.
-    /// `None` when the string matches no recorded row, so the caller opens it
-    /// as given.
-    pub(crate) fn recorded_exact_path(&self, display: &str) -> Option<PathBuf> {
-        let bytes = lock_db(&self.db)
-            .exact_output_path_for(display)
+    /// `Ok(None)` when no recorded row matches, so the caller opens the
+    /// string as given. An error when recorded rows sharing the display
+    /// disagree on the bytes: the display then names no single file, and
+    /// opening an arbitrary row's would be a guess.
+    pub(crate) fn recorded_exact_path(&self, display: &str) -> AppResult<Option<PathBuf>> {
+        let bytes = lock_db(&self.db).exact_output_path_for(display)?;
+        Ok(bytes.map(|bytes| fsutil::path_from_record_bytes(&bytes)))
+    }
+
+    /// The raw exact-bytes record of the row `id` (`None` when the row is
+    /// gone or carries no record): the undo snapshot must take it before
+    /// the delete removes the row, because the job model only holds the
+    /// display string.
+    pub(crate) fn recorded_exact_path_for(&self, id: &str) -> Option<Vec<u8>> {
+        lock_db(&self.db)
+            .exact_output_path_for_job(id)
             .ok()
-            .flatten()?;
-        Some(fsutil::path_from_record_bytes(&bytes))
+            .flatten()
     }
 
     pub fn get_resolve_cache(&self, key: &str) -> AppResult<Option<(VideoMeta, i64)>> {
@@ -1142,9 +1231,18 @@ impl DownloadManager {
     /// Re-insert a stashed row from the session's delete graveyard (the
     /// undo affordance for record-only deletes). The row keeps its id,
     /// status and timestamps; an id that re-appeared meanwhile surfaces as
-    /// a plain constraint error.
-    pub async fn restore(&self, job: DownloadJob) -> AppResult<()> {
-        lock_db(&self.db).insert_job(&job)
+    /// a plain constraint error. `output_path_exact` is the exact-bytes
+    /// record snapshot taken before the delete; it goes in the same
+    /// transaction as the insert, through a write that leaves `updated_at`
+    /// alone — a restored non-UTF-8 output stays openable and deletable by
+    /// its row without the undo re-dating the completion, and a restore that
+    /// fails midway leaves no row for the retry to collide with.
+    pub async fn restore(
+        &self,
+        job: DownloadJob,
+        output_path_exact: Option<&[u8]>,
+    ) -> AppResult<()> {
+        lock_db(&self.db).insert_job_restored(&job, output_path_exact)
     }
 
     pub async fn delete(&self, id: &str, delete_file: bool) -> AppResult<()> {
@@ -1278,6 +1376,46 @@ impl DownloadManager {
         }
     }
 
+    /// Register this runner as relocating `job_id`'s product until the guard
+    /// drops. Taken before the pre-move stop check, so a pause + resume
+    /// landing right after that check spawns a successor which still sees the
+    /// move in flight.
+    fn begin_relocation(&self, job_id: &str, token: u64) -> RelocationGuard<'_> {
+        let registered = {
+            // The ownership read and the registration share one critical
+            // section, so a resume cannot retire this token between them.
+            let tokens = lock_tokens(&self.runner_tokens);
+            let owns = tokens.get(job_id).copied() == Some(token);
+            let mut map = lock_relocations(&self.relocating);
+            // The job's own runner always claims the move, taking over a
+            // superseded predecessor's stale entry: a stale entry must not
+            // make the real mover skip its claim, or a third runner would
+            // start beside an unregistered move. A superseded runner never
+            // registers — its pre-check stands it down at once — so its exit
+            // can never clear a live owner's entry.
+            if owns {
+                map.insert(job_id.to_string(), token);
+                Some(job_id.to_string())
+            } else {
+                None
+            }
+        };
+        RelocationGuard {
+            manager: self,
+            job_id: registered,
+            token,
+        }
+    }
+
+    /// True while a runner other than `token` is moving this job's product
+    /// out of the work dir.
+    fn relocation_in_flight(&self, job_id: &str, token: u64) -> bool {
+        lock_relocations(&self.relocating)
+            .get(job_id)
+            .copied()
+            .is_some_and(|owner| owner != token)
+    }
+
     /// Drop the job's marker if it is still the one this call raised. Every
     /// command that raises a marker before writing the row it exists for
     /// (pause, cancel) retracts it when that write cannot happen — but never a
@@ -1293,16 +1431,27 @@ impl DownloadManager {
     /// What a runner must do at a checkpoint. The marker is read before the
     /// token on purpose: a command that supersedes a runner raises its marker
     /// first and retires the token second, so reading in that order can miss a
-    /// marker but never miss the supersede. The marker also wins over the
-    /// token — a cancelled job must end Failed even when a newer runner owns it.
+    /// marker but never miss the supersede. The missed marker is read again
+    /// once the token is gone — a first read landing before the marker and the
+    /// token read landing after the retire would otherwise report a pause as a
+    /// plain supersede, and the post-move arm hands a Running row (its Paused
+    /// write not landed yet) back to the pause of a job already delivered.
+    /// The marker also wins over the token — a cancelled job must end Failed
+    /// even when a newer runner owns it.
     fn stop_disposition_for(&self, job_id: &str, token: u64) -> Option<StopDisposition> {
-        if let Some(kind) = stop_kind_of(&self.stop_flags, job_id) {
+        let marker = stop_kind_of(&self.stop_flags, job_id);
+        // Test seam: a command's marker-then-token write lands between the
+        // two reads (see stop_read_hook).
+        #[cfg(test)]
+        stop_read_hook::fire(job_id);
+        if let Some(kind) = marker {
             return stop_disposition(Some(kind));
         }
-        if !owns_job(&self.runner_tokens, job_id, token) {
-            return Some(StopDisposition::StandDown);
+        if owns_job(&self.runner_tokens, job_id, token) {
+            return None;
         }
-        None
+        stop_disposition(stop_kind_of(&self.stop_flags, job_id))
+            .or(Some(StopDisposition::StandDown))
     }
 
     /// Startup orphan cleanup, off the window-reveal path: the sweep is
@@ -1444,6 +1593,27 @@ impl DownloadManager {
             return;
         }
 
+        // A predecessor runner may still be moving this job's product out of
+        // the work dir (a pause + immediate resume while the cross-volume copy
+        // runs). Starting now would relocate the same file beside it or find
+        // the work dir already emptied by that move and download the video
+        // again; wait for the move to settle and let the row decide. Only a
+        // Pending row waits: with any other status another path already
+        // settled the job.
+        while self.relocation_in_flight(&job_id, token) {
+            #[cfg(test)]
+            relocation_wait_hook::fire(&job_id);
+            let settled = match lock_db(&self.db).find_job(&job_id) {
+                Ok(Some(job)) => job.status != JobStatus::Pending,
+                Ok(None) => true,
+                Err(_) => false,
+            };
+            if settled {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
         // Read → status check → stop re-check → write Running must happen in
         // one db critical section: a pause landing between the checks must not
         // leave a zombie Running row (no process, no runner) behind. While the
@@ -1495,6 +1665,7 @@ impl DownloadManager {
             if let Some(d) = self.stop_disposition_for(&job_id, token) {
                 self.apply_stop_disposition(&job_id, d).await;
             }
+            self.unregister_task(&job_id, token);
             return;
         };
         tracing::info!(target: "core", "download: 开始 {job_id}");
@@ -1743,9 +1914,11 @@ impl DownloadManager {
     }
 
     /// Move a finished product into the save dir and mark the job Done. `Ok`
-    /// means the caller has nothing left to do — including when the runner no
-    /// longer owns the job, in which case nothing was moved: a newer command's
-    /// runner owns this work dir and row now.
+    /// means the caller has nothing left to do. A stop or a supersede seen
+    /// before the move delivers nothing — a newer command's runner owns this
+    /// work dir and row now; seen after it, the product is already delivered
+    /// and `land_done_row` decides between the cancel's terminal row and the
+    /// Done write, removing the work dir only with the write.
     fn complete_relocation(
         &self,
         job_id: &str,
@@ -1754,6 +1927,9 @@ impl DownloadManager {
         work_path: &Path,
         save_dir: &Path,
     ) -> Result<(), String> {
+        // Registered before the stop check below, so a pause + resume landing
+        // right after it spawns a successor that still sees the move in flight.
+        let _relocating = self.begin_relocation(job_id, token);
         // Checked before touching the file system: a cross-volume move is a
         // long synchronous stretch, exactly where an abort cannot reach the
         // runner that a pause superseded.
@@ -1778,6 +1954,10 @@ impl DownloadManager {
             return Err("下载相对路径非法，已拒绝写出保存目录外".into());
         }
         let mut dest = save_dir.join(&rel);
+        // Test seam: lands a command between the stop check above and the
+        // move (see relocation_hook).
+        #[cfg(test)]
+        relocation_hook::fire(job_id);
         // A template without the video identity token can name two different
         // videos the same; land a later same-title product under the next copy
         // suffix instead of failing on the first one's file.
@@ -1808,7 +1988,6 @@ impl DownloadManager {
                 work_path.display()
             )
         })?;
-        let _ = fsutil::remove_job_work_dir(&self.work_root, job_id);
         self.land_done_row(job_id, token, running, &dest)
     }
 
@@ -1816,7 +1995,16 @@ impl DownloadManager {
     /// testable on its own: the stop/ownership re-check shares the db
     /// critical section with the write (fail_job's rule). A cancel landing
     /// during the relocation stretch has already terminaled the row; this
-    /// write must not go over it.
+    /// write must not go over it. A pause landing there has not: the product
+    /// is delivered, so a row still waiting for its resume takes the Done
+    /// write — a resume would find nothing to continue and download the file
+    /// a second time next to the delivered one.
+    ///
+    /// The work dir goes with the Done write, removed under the same lock and
+    /// only on the paths that write: a superseded runner whose successor is
+    /// already running (a Running row under the successor's token) leaves the
+    /// dir to it. Every path that does write makes the row terminal, so no
+    /// runner can be downloading into the dir at that moment.
     fn land_done_row(
         &self,
         job_id: &str,
@@ -1834,34 +2022,81 @@ impl DownloadManager {
         let done = {
             let db = lock_db(&self.db);
             if let Some(disposition) = self.stop_disposition_for(job_id, token) {
-                tracing::debug!(
-                    target: "core",
-                    "download: 不覆盖停止终态（{disposition:?}）{job_id}"
-                );
-                if matches!(disposition, StopDisposition::MarkCancelled) {
-                    // The relocation already delivered the file before the
-                    // cancel landed; the row stays Failed, but its message
-                    // must say where the finished product is — nothing else
-                    // ever names the save-dir location again.
-                    match db.get_job(job_id) {
-                        Ok(mut row) => {
-                            row.error = Some(format!("已取消；成品已交付至 {}", dest.display()));
-                            if let Err(e) = db.update_job(&row) {
+                match disposition {
+                    StopDisposition::MarkCancelled => {
+                        tracing::debug!(
+                            target: "core",
+                            "download: 不覆盖停止终态（{disposition:?}）{job_id}"
+                        );
+                        // The relocation already delivered the file before the
+                        // cancel landed; the row stays Failed, but its message
+                        // must say where the finished product is — nothing else
+                        // ever names the save-dir location again.
+                        match db.get_job(job_id) {
+                            Ok(mut row) => {
+                                row.error =
+                                    Some(format!("已取消；成品已交付至 {}", dest.display()));
+                                if let Err(e) = db.update_job(&row) {
+                                    tracing::warn!(
+                                        target: "core",
+                                        "download: 取消附注写入失败 {job_id}: {e}"
+                                    );
+                                }
+                            }
+                            Err(e) => {
                                 tracing::warn!(
                                     target: "core",
-                                    "download: 取消附注写入失败 {job_id}: {e}"
+                                    "download: 取消附注读取失败 {job_id}: {e}"
                                 );
                             }
                         }
-                        Err(e) => {
-                            tracing::warn!(
+                        return Ok(());
+                    }
+                    StopDisposition::ReturnSilently | StopDisposition::StandDown => {
+                        // The move delivered the product, so a row still
+                        // waiting to be resumed has nothing to continue from:
+                        // left Paused, the resume downloads again and lands
+                        // beside the delivered file (a copy suffix, or a
+                        // relocation failure). Under a pause marker no runner
+                        // is live — the pause write stands down on a terminal
+                        // row — so a Running row counts too; with only the
+                        // token retired (resume/retry), a Running row is the
+                        // new runner's and stays its own.
+                        let takes_done = match db.find_job(job_id) {
+                            Ok(Some(row)) => {
+                                matches!(
+                                    (disposition, row.status),
+                                    (
+                                        StopDisposition::ReturnSilently,
+                                        JobStatus::Pending | JobStatus::Running | JobStatus::Paused
+                                    ) | (
+                                        StopDisposition::StandDown,
+                                        JobStatus::Pending | JobStatus::Paused
+                                    )
+                                )
+                            }
+                            Ok(None) => false,
+                            Err(e) => {
+                                tracing::warn!(
+                                    target: "core",
+                                    "download: 暂停后行回读失败 {job_id}: {e}"
+                                );
+                                false
+                            }
+                        };
+                        if !takes_done {
+                            tracing::debug!(
                                 target: "core",
-                                "download: 取消附注读取失败 {job_id}: {e}"
+                                "download: 不覆盖停止终态（{disposition:?}）{job_id}"
                             );
+                            return Ok(());
                         }
+                        tracing::info!(
+                            target: "core",
+                            "download: 暂停在搬迁后落下，成品已交付，记录为完成 {job_id}"
+                        );
                     }
                 }
-                return Ok(());
             }
             if let Err(e) = db.set_output_path_exact(job_id, exact.as_deref()) {
                 tracing::warn!(target: "core", "download: 精确路径写入失败 {job_id}: {e}");
@@ -1875,7 +2110,18 @@ impl DownloadManager {
             // Test seam: drops the row so the write misses (see terminal_write_hook).
             #[cfg(test)]
             terminal_write_hook::fire(&db, job_id);
-            match db.update_job(&done) {
+            // A cancel whose marker landed after the snapshot above (its
+            // token retire still pending, so the token read as owned) wins
+            // over this write: the snapshot's marker and token reads are two
+            // steps, and a Done write here would go over the cancel in
+            // flight and clear its marker. Stand down without touching the
+            // marker, the token or the row — cancel's own Failed write is
+            // waiting on this lock and owns all three.
+            if stop_kind_of(&self.stop_flags, job_id) == Some(StopKind::Cancel) {
+                tracing::debug!(target: "core", "download: 取消已在途中，不写入完成 {job_id}");
+                return Ok(());
+            }
+            let done = match db.update_job(&done) {
                 Ok(()) => {
                     // The write stamps updated_at server-side; re-read so the
                     // emitted terminal event carries the authoritative timestamp.
@@ -1898,13 +2144,17 @@ impl DownloadManager {
                     stale.updated_at = None;
                     stale
                 }
-            }
+            };
+            // The product is delivered and the row terminal: the work dir has
+            // no user-reachable future (resume and retry refuse a Done row).
+            let _ = fsutil::remove_job_work_dir(&self.work_root, job_id);
+            done
         };
-        // Terminal writes retire the job's stop flag: a pause that raced this
-        // completion otherwise leaves a marker no later path would ever clear.
-        if let Ok(mut flags) = self.stop_flags.lock() {
-            flags.remove(job_id);
-        }
+        // A terminal write retires the pause that raced this completion —
+        // otherwise the marker stays with no later path to clear it. Only the
+        // runner's own kind: a Cancel marker belongs to the cancel that
+        // raised it and is still steering that command's row write.
+        self.retract_stop_marker(job_id, StopKind::Pause);
         // The token goes with it — its own, never a newer runner's.
         self.retire_own_runner_token(job_id, token);
         tracing::info!(target: "core", "download: 完成 {job_id} -> {}", dest.display());
@@ -2122,6 +2372,134 @@ mod terminal_write_hook {
     }
 }
 
+/// Test-only seam for the relocation stretch of `complete_relocation`: fires
+/// after the pre-move stop check and before the move, where a command can
+/// land and no abort reaches the runner. A test arms one callback per job
+/// id; it runs once and is consumed. Unarmed — and in production builds —
+/// the hook is never called.
+#[cfg(test)]
+mod relocation_hook {
+    use std::sync::Mutex;
+
+    type Callback = Box<dyn FnOnce() + Send>;
+
+    static ARMED: Mutex<Vec<(String, Callback)>> = Mutex::new(Vec::new());
+
+    /// Run the callback armed for `job_id`, if any, exactly once.
+    pub fn fire(job_id: &str) {
+        let callback = {
+            let mut armed = ARMED.lock().unwrap();
+            armed
+                .iter()
+                .position(|(id, _)| id == job_id)
+                .map(|pos| armed.remove(pos).1)
+        };
+        if let Some(callback) = callback {
+            callback();
+        }
+    }
+
+    /// Arm `callback` for the next `complete_relocation` of `job_id`.
+    pub fn arm(job_id: &str, callback: impl FnOnce() + Send + 'static) {
+        ARMED
+            .lock()
+            .unwrap()
+            .push((job_id.to_owned(), Box::new(callback)));
+    }
+}
+
+/// Test seam for `stop_disposition_for`: runs once, armed per job id,
+/// between its marker read and its token read — the window a pause's
+/// marker-then-token write can land in. Unarmed — and in production builds —
+/// the hook is never called.
+#[cfg(test)]
+mod stop_read_hook {
+    use std::sync::Mutex;
+
+    type Callback = Box<dyn FnOnce() + Send>;
+
+    static ARMED: Mutex<Vec<(String, Callback)>> = Mutex::new(Vec::new());
+
+    /// Run the callback armed for `job_id`, if any, exactly once.
+    pub fn fire(job_id: &str) {
+        let callback = {
+            let mut armed = ARMED.lock().unwrap();
+            armed
+                .iter()
+                .position(|(id, _)| id == job_id)
+                .map(|pos| armed.remove(pos).1)
+        };
+        if let Some(callback) = callback {
+            callback();
+        }
+    }
+
+    /// Arm `callback` for the next `stop_disposition_for` of `job_id`.
+    pub fn arm(job_id: &str, callback: impl FnOnce() + Send + 'static) {
+        ARMED
+            .lock()
+            .unwrap()
+            .push((job_id.to_owned(), Box::new(callback)));
+    }
+}
+
+/// Test seam for the successor's relocation wait in `run_job`: fires on each
+/// loop iteration that finds a move in flight, so a test can wait for the
+/// successor to actually reach the wait instead of guessing with sleeps.
+/// Unarmed — and in production builds — the hook is never called.
+#[cfg(test)]
+mod relocation_wait_hook {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    static ARMED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// Disarms its own id when dropped (also on test panic).
+    pub struct Guard {
+        job_id: String,
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ARMED.lock().unwrap().retain(|id| id != &self.job_id);
+            SEEN.lock().unwrap().retain(|id| id != &self.job_id);
+        }
+    }
+
+    /// Record that a waiting runner reached the wait for `job_id`.
+    pub fn fire(job_id: &str) {
+        let armed = ARMED.lock().unwrap();
+        if armed.iter().any(|id| id == job_id) {
+            SEEN.lock().unwrap().push(job_id.to_owned());
+        }
+    }
+
+    /// Arm the hook for `job_id`; `wait_seen` reports whether a runner has
+    /// reached the wait since.
+    pub fn arm(job_id: &str) -> Guard {
+        ARMED.lock().unwrap().push(job_id.to_owned());
+        Guard {
+            job_id: job_id.to_owned(),
+        }
+    }
+
+    /// True once a runner has reached the wait for `job_id`, waiting up to
+    /// `timeout` for it.
+    pub fn wait_seen(job_id: &str, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if SEEN.lock().unwrap().iter().any(|id| id == job_id) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 /// The exact-bytes record a delivery should keep: only a path the display
 /// string cannot carry needs one; a UTF-8 path clears any stale record.
 fn exact_output_path_record(dest: &Path) -> Option<Vec<u8>> {
@@ -2144,10 +2522,12 @@ fn resolve_work_product(work: &Path, reported: &Path) -> Option<PathBuf> {
 }
 
 /// True when a recorded path of the same kind (and, for audio, the same
-/// container) already exists on disk.
-fn recorded_output_exists(recorded_paths: &[String], audio_format: Option<&str>) -> bool {
-    recorded_paths.iter().any(|path| {
-        let p = Path::new(path);
+/// container) already exists on disk. The paths arrive resolved through the
+/// rows' exact-bytes records: a display string that melted non-UTF-8 bytes
+/// names no file, and for a title-only template the record is the only
+/// skip-existing signal (`local_output_exists` is gated off there).
+fn recorded_output_exists(recorded_paths: &[PathBuf], audio_format: Option<&str>) -> bool {
+    recorded_paths.iter().any(|p| {
         let kind_matches = match audio_format {
             Some(fmt) => p
                 .extension()
@@ -2495,10 +2875,52 @@ mod tests {
             Arc::new(MockDownloader::failure()) as Arc<dyn Downloader>,
         );
         assert_eq!(
-            manager.recorded_exact_path(&display),
+            manager.recorded_exact_path(&display).unwrap(),
             Some(PathBuf::from(std::ffi::OsStr::from_bytes(raw)))
         );
-        assert_eq!(manager.recorded_exact_path("/save/clip.mp4"), None);
+        assert_eq!(manager.recorded_exact_path("/save/clip.mp4").unwrap(), None);
+    }
+
+    /// Two non-UTF-8 names can melt to one display string. A lookup by that
+    /// string must then refuse instead of resolving to whichever row SQLite
+    /// happened to return first — open_path would open another row's file.
+    ///
+    /// Value: protects=the ambiguity refusal in exact_output_path_for;
+    /// fails_when=the lookup takes the first matching row (LIMIT 1); why_new=no
+    /// test ever had two recorded rows sharing a display; seam=none
+    #[cfg(unix)]
+    #[test]
+    fn recorded_exact_path_refuses_a_display_two_rows_melt_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let display = String::from_utf8_lossy(b"/save/bad-\xff-name.mp4").into_owned();
+        {
+            let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+                .unwrap()
+                .0;
+            for (id, raw) in [
+                ("melt-a", b"/save/bad-\xfe-name.mp4".as_slice()),
+                ("melt-b", b"/save/bad-\xff-name.mp4".as_slice()),
+            ] {
+                let mut job = sample_job(id);
+                job.output_path = Some(display.clone());
+                db.insert_job(&job).unwrap();
+                db.set_output_path_exact(id, Some(raw)).unwrap();
+            }
+        }
+        let (manager, _rx) = test_manager(
+            dir.path(),
+            &work,
+            Arc::new(MockDownloader::failure()) as Arc<dyn Downloader>,
+        );
+        let err = manager
+            .recorded_exact_path(&display)
+            .expect_err("two rows melt to this display");
+        assert!(
+            err.to_string().contains("无法确定"),
+            "the refusal must say why: {err}"
+        );
     }
 
     /// Only a path the display string cannot carry gets an exact record, and
@@ -4084,6 +4506,119 @@ mod tests {
         assert_eq!(
             manager.enqueue_classified(&mut job, false).unwrap(),
             EnqueueKind::AlreadyExists
+        );
+    }
+
+    /// A title-only re-enqueue must still skip on a done row whose display
+    /// path cannot name its file: a non-UTF-8 save dir or name melts to
+    /// U+FFFD in `output_path`, and with the local-file check gated off for
+    /// title-only templates the row is the only skip signal — so the lookup
+    /// has to resolve the row's exact-bytes record. macOS cannot create
+    /// non-UTF-8 names (EILSEQ), so the melt is pinned with a display that
+    /// names no file and a record that names the real one; the Linux case
+    /// below covers the real bytes end to end.
+    ///
+    /// Value: protects=find_done_output_paths resolving output_path_exact;
+    /// fails_when=the lookup returns only the display string — the re-enqueue
+    /// is admitted and the delivered file gets a numbered duplicate;
+    /// why_new=the done-record test above only covers a display string that
+    /// still names its file; seam=none
+    #[tokio::test]
+    async fn title_only_skip_existing_resolves_the_exact_record_of_a_melted_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let template = "%(title)s.%(ext)s";
+        let file_path = dir.path().join("demo.mp4");
+        std::fs::write(&file_path, b"video A").unwrap();
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        let mut done = sample_job("done-melted");
+        done.video_id = "BV1A".into();
+        done.status = JobStatus::Done;
+        done.progress = 1.0;
+        done.output_template = template.into();
+        // The melt: the display string is not the file's name on disk.
+        done.output_path = Some("/save/demo\u{FFFD}.mp4".into());
+        db.insert_job(&done).unwrap();
+        db.set_output_path_exact(
+            "done-melted",
+            Some(&fsutil::path_to_record_bytes(&file_path)),
+        )
+        .unwrap();
+        assert!(!Path::new(done.output_path.as_deref().unwrap()).is_file());
+
+        let (manager, _rx) = test_manager(
+            dir.path(),
+            &dir.path().join("work"),
+            Arc::new(ParkForeverDownloader),
+        );
+        let conflict = manager
+            .check_conflict("bilibili", "BV1A", &[1], "80", None, "demo", "", template)
+            .unwrap();
+        assert!(
+            conflict.file_exists,
+            "the exact record still proves the same video exists"
+        );
+        let mut job = sample_job("job-melted-dedupe");
+        job.video_id = "BV1A".into();
+        job.output_template = template.into();
+        assert_eq!(
+            manager.enqueue_classified(&mut job, false).unwrap(),
+            EnqueueKind::AlreadyExists
+        );
+    }
+
+    /// The real bytes: a non-UTF-8 save dir kept as the raw session override,
+    /// the default title-only template, skip-existing on. Linux only (APFS
+    /// rejects such names at creation).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn title_only_skip_existing_keeps_working_in_a_non_utf8_save_dir() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let save_dir = dir
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"bad-\xff-dir"));
+        std::fs::create_dir_all(&save_dir).unwrap();
+        let template = "%(title)s.%(ext)s";
+        let file_path = save_dir.join("demo.mp4");
+        std::fs::write(&file_path, b"video A").unwrap();
+        let display = file_path.to_string_lossy().into_owned();
+        assert!(
+            !Path::new(&display).is_file(),
+            "premise: the melted display path names no file"
+        );
+        let db = Db::open_with_outcome(&dir.path().join("jobs.db"))
+            .unwrap()
+            .0;
+        let mut done = sample_job("done-nonutf8");
+        done.video_id = "BV1A".into();
+        done.status = JobStatus::Done;
+        done.progress = 1.0;
+        done.output_template = template.into();
+        done.output_path = Some(display);
+        db.insert_job(&done).unwrap();
+        db.set_output_path_exact(
+            "done-nonutf8",
+            Some(&fsutil::path_to_record_bytes(&file_path)),
+        )
+        .unwrap();
+
+        let (manager, _rx) = test_manager(
+            dir.path(),
+            &dir.path().join("work"),
+            Arc::new(ParkForeverDownloader),
+        );
+        manager
+            .set_save_dir_override(Some(save_dir.clone()))
+            .unwrap();
+        let mut job = sample_job("job-nonutf8-dedupe");
+        job.video_id = "BV1A".into();
+        job.output_template = template.into();
+        assert_eq!(
+            manager.enqueue_classified(&mut job, false).unwrap(),
+            EnqueueKind::AlreadyExists,
+            "the melted display path names no file; the exact record must"
         );
     }
 
@@ -5686,6 +6221,27 @@ mod tests {
             _token: u64,
             _: Box<dyn Fn(ProgressUpdate) + Send>,
         ) -> Result<PathBuf, String> {
+            std::future::pending::<()>().await;
+            unreachable!("pending future never resolves")
+        }
+    }
+
+    /// Counts the times a successor runner reached its download. With the
+    /// relocation wait in place a successor whose predecessor is still moving
+    /// the product never gets here.
+    struct RecordingSuccessorDownloader {
+        runs: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Downloader for RecordingSuccessorDownloader {
+        async fn run(
+            &self,
+            _job: &DownloadJob,
+            _token: u64,
+            _: Box<dyn Fn(ProgressUpdate) + Send>,
+        ) -> Result<PathBuf, String> {
+            self.runs.fetch_add(1, Ordering::SeqCst);
             std::future::pending::<()>().await;
             unreachable!("pending future never resolves")
         }
@@ -7573,6 +8129,589 @@ mod tests {
         );
     }
 
+    /// A pause landing after the pre-move stop check (the cross-volume copy
+    /// is a synchronous stretch no abort reaches) finds the product delivered
+    /// and the work dir gone when the Done write runs: the row must record the
+    /// delivery, not stay Paused with nothing to resume from.
+    ///
+    /// Value: protects=land_done_row's post-relocation pause arm;
+    /// fails_when=the arm returns without a write — the row stays Paused with
+    /// output_path None, and a resume re-downloads onto the delivered file (a
+    /// copy suffix for a title-only template, a relocation failure for an
+    /// identity one); why_new=the cancel test above covers only the cancel
+    /// arm; seam=relocation_hook
+    fn assert_pause_during_relocation_lands_done(id: &str, template: &str, file_name: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let save_dir = dir.path().join("videos");
+        let work_root = save_dir.join("work");
+        std::fs::create_dir_all(&save_dir).unwrap();
+        let manager = manager_for(
+            &save_dir,
+            Arc::new(ParkForeverDownloader),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        let mut job = sample_job(id);
+        job.status = JobStatus::Running;
+        job.output_template = template.into();
+        manager.db.lock().unwrap().insert_job(&job).unwrap();
+        let token = manager.mint_runner_token(id);
+        let work = fsutil::work_dir_for(&work_root, id);
+        std::fs::create_dir_all(&work).unwrap();
+        // The downloader names the work product by the template, and the
+        // relocation keeps that name.
+        let product = work.join(file_name);
+        std::fs::write(&product, b"video").unwrap();
+
+        // The real pause command lands between the stop check and the move,
+        // driven on a throwaway runtime as the async command would be.
+        let pausing = manager.clone();
+        let pausing_id = id.to_owned();
+        relocation_hook::arm(id, move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let paused = rt.block_on(pausing.pause(&pausing_id)).unwrap();
+            assert_eq!(paused.status, JobStatus::Paused);
+        });
+
+        manager
+            .complete_relocation(id, token, &job, &product, &save_dir)
+            .unwrap();
+
+        let dest = save_dir.join(file_name);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"video");
+        assert!(!work.exists(), "the work dir goes with the delivery");
+        let row = manager
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|j| j.id == id)
+            .unwrap();
+        assert_eq!(row.status, JobStatus::Done);
+        assert_eq!(row.progress, 1.0);
+        assert_eq!(row.output_path, Some(dest.to_string_lossy().into_owned()));
+        assert!(row.error.is_none());
+        assert_eq!(
+            stop_kind_of(&manager.stop_flags, id),
+            None,
+            "the delivered job must not keep its pause marker"
+        );
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert!(
+            rt.block_on(manager.resume(id)).is_err(),
+            "a delivered job has nothing to resume"
+        );
+        // A re-enqueue meets skip-existing on the recorded delivery instead of
+        // a second download next to it.
+        let mut again = sample_job("job-pause-mid-again");
+        again.video_id = job.video_id.clone();
+        again.output_template = template.into();
+        assert_eq!(
+            manager.enqueue_classified(&mut again, false).unwrap(),
+            EnqueueKind::AlreadyExists
+        );
+    }
+
+    #[test]
+    fn a_pause_during_relocation_lands_done_for_a_title_only_template() {
+        assert_pause_during_relocation_lands_done(
+            "job-pause-mid-title",
+            "%(title)s.%(ext)s",
+            "demo.mp4",
+        );
+    }
+
+    #[test]
+    fn a_pause_during_relocation_lands_done_for_an_identity_template() {
+        assert_pause_during_relocation_lands_done(
+            "job-pause-mid-id",
+            "%(title)s [%(id)s].%(ext)s",
+            "demo [BV1xx].mp4",
+        );
+    }
+
+    /// The post-move arm decides on the row it re-reads under the lock: a
+    /// pause marker whose Paused write has not landed yet (the row is still
+    /// Pending or Running) still takes the Done write — that write would
+    /// otherwise turn the delivered job Paused; a token retired by a resume
+    /// (the row back to Pending) takes it too, and the respawned runner finds
+    /// a terminal row at its start section; a Running row under a retired
+    /// token alone is the new runner's and stays untouched.
+    ///
+    /// Value: protects=the status arm of the post-relocation re-read;
+    /// fails_when=Running is missing from the pause-marker arm (the pause
+    /// write lands on the delivered job) or Pending from the retired-token
+    /// arm (the respawned runner re-downloads beside the delivered file);
+    /// why_new=the relocation tests above only produce an already-Paused row;
+    /// seam=none
+    #[test]
+    fn post_move_pause_arm_decides_on_the_reread_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let save_dir = dir.path().join("videos");
+        std::fs::create_dir_all(&save_dir).unwrap();
+        let manager = manager_for(
+            &save_dir,
+            Arc::new(ParkForeverDownloader),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        let cases: [(&str, JobStatus); 3] = [
+            ("job-marker-running", JobStatus::Running),
+            ("job-resumed-pending", JobStatus::Pending),
+            ("job-new-runner", JobStatus::Running),
+        ];
+        let mut tokens = Vec::new();
+        for (id, status) in &cases {
+            let mut job = sample_job(id);
+            job.status = status.clone();
+            manager.db.lock().unwrap().insert_job(&job).unwrap();
+            // Each command retires the runner's token before its row write.
+            let stale = manager.mint_runner_token(id);
+            manager.retire_runner_token(id);
+            tokens.push(stale);
+        }
+        manager
+            .stop_flags
+            .lock()
+            .unwrap()
+            .insert("job-marker-running".into(), StopKind::Pause);
+        let new_owner = manager.mint_runner_token("job-new-runner");
+        let dest = save_dir.join("demo.mp4");
+        std::fs::write(&dest, b"video").unwrap();
+
+        for ((id, _), token) in cases.iter().zip(tokens) {
+            let job = manager.db.lock().unwrap().get_job(id).unwrap();
+            manager.land_done_row(id, token, &job, &dest).unwrap();
+        }
+
+        let status_of = |id: &str| {
+            manager
+                .list()
+                .unwrap()
+                .into_iter()
+                .find(|j| j.id == id)
+                .unwrap()
+                .status
+        };
+        assert_eq!(status_of("job-marker-running"), JobStatus::Done);
+        assert_eq!(status_of("job-resumed-pending"), JobStatus::Done);
+        assert_eq!(
+            status_of("job-new-runner"),
+            JobStatus::Running,
+            "a running successor owns its row"
+        );
+        assert!(
+            owns_job(&manager.runner_tokens, "job-new-runner", new_owner),
+            "the successor keeps its token"
+        );
+        assert_eq!(
+            stop_kind_of(&manager.stop_flags, "job-marker-running"),
+            None
+        );
+    }
+
+    /// pause() writes marker, token, row in that order. The post-move arm
+    /// whose marker read lands before the marker and whose token read lands
+    /// after the retire must still classify the job as paused: taken for a
+    /// plain supersede, the Running row (its Paused write not landed yet)
+    /// is handed back to the pause, which pauses a job whose product is
+    /// delivered and whose work dir is gone — the resume re-downloads beside
+    /// the file.
+    ///
+    /// Value: protects=the marker re-read in stop_disposition_for;
+    /// fails_when=the retired token alone decides (StandDown on a Running row
+    /// writes nothing, and the pause lands on the delivered job);
+    /// why_new=the relocation tests above complete the whole pause inside
+    /// the hook, so the arm never sees the window between the marker and the
+    /// token; seam=relocation_hook arming stop_read_hook
+    #[test]
+    fn a_pause_split_between_the_marker_and_token_reads_still_lands_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let save_dir = dir.path().join("videos");
+        std::fs::create_dir_all(&save_dir).unwrap();
+        let manager = manager_for(
+            &save_dir,
+            Arc::new(ParkForeverDownloader),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        let id = "job-pause-split";
+        let mut job = sample_job(id);
+        job.status = JobStatus::Running;
+        manager.db.lock().unwrap().insert_job(&job).unwrap();
+        let token = manager.mint_runner_token(id);
+        let work = fsutil::work_dir_for(&save_dir.join("work"), id);
+        std::fs::create_dir_all(&work).unwrap();
+        let product = work.join("demo.mp4");
+        std::fs::write(&product, b"video").unwrap();
+
+        // pause()'s first two writes land between the post-move arm's marker
+        // read and its token read; its row write is what follows below.
+        let pausing = manager.clone();
+        let split_id = id.to_owned();
+        let armed_id = split_id.clone();
+        relocation_hook::arm(id, move || {
+            stop_read_hook::arm(&split_id, move || {
+                pausing
+                    .stop_flags
+                    .lock()
+                    .unwrap()
+                    .insert(armed_id.clone(), StopKind::Pause);
+                pausing.retire_runner_token(&armed_id);
+            });
+        });
+
+        manager
+            .complete_relocation(id, token, &job, &product, &save_dir)
+            .unwrap();
+
+        // The rest of pause(): the kill finds nothing, and the row write
+        // must step back from a job that finished under it.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let paused = rt.block_on(manager.pause_marked(id)).unwrap();
+        assert_eq!(paused.status, JobStatus::Done);
+
+        let dest = save_dir.join("demo.mp4");
+        let row = manager
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|j| j.id == id)
+            .unwrap();
+        assert_eq!(row.status, JobStatus::Done);
+        assert_eq!(row.progress, 1.0);
+        assert_eq!(row.output_path, Some(dest.to_string_lossy().into_owned()));
+        assert!(row.error.is_none());
+        assert_eq!(stop_kind_of(&manager.stop_flags, id), None);
+        assert!(!work.exists(), "the work dir goes with the delivery");
+    }
+
+    /// The job's own runner always claims the move registration (taking over
+    /// a superseded predecessor's stale entry); a superseded runner may only
+    /// register into an empty map and never takes an owner's entry over, so
+    /// its exit cannot clear the owner's registration and let a third runner
+    /// start beside the move.
+    #[test]
+    fn a_late_relocation_registration_keeps_the_existing_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let save_dir = dir.path().join("videos");
+        std::fs::create_dir_all(&save_dir).unwrap();
+        let manager = manager_for(
+            &save_dir,
+            Arc::new(ParkForeverDownloader),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        let id = "job-owner";
+        let superseded = manager.mint_runner_token(id);
+        let owner = manager.mint_runner_token(id);
+
+        let owner_guard = manager.begin_relocation(id, owner);
+        let late_guard = manager.begin_relocation(id, superseded);
+        drop(late_guard);
+        assert!(
+            manager.relocation_in_flight(id, superseded),
+            "the owner's registration survives the superseded runner's exit"
+        );
+        assert!(!manager.relocation_in_flight(id, owner));
+        drop(owner_guard);
+        assert!(
+            !manager.relocation_in_flight(id, superseded),
+            "the owner's guard clears the entry when the move settles"
+        );
+
+        // The reverse order: a runner that owned the job when it registered,
+        // then got superseded, leaves its entry behind — the new owner's
+        // claim takes the entry over, and the superseded runner's exit cannot
+        // clear it.
+        let first = manager.mint_runner_token(id);
+        let stale_guard = manager.begin_relocation(id, first);
+        let owner = manager.mint_runner_token(id);
+        let owner_guard = manager.begin_relocation(id, owner);
+        drop(stale_guard);
+        assert!(
+            manager.relocation_in_flight(id, first),
+            "the owner's claim replaces the superseded runner's registration"
+        );
+        assert!(!manager.relocation_in_flight(id, owner));
+        drop(owner_guard);
+        assert!(!manager.relocation_in_flight(id, first));
+    }
+
+    /// A pause + immediate resume while the predecessor's cross-volume move
+    /// is running: the successor must wait for the move to settle instead of
+    /// relocating the same product beside it or finding the work dir already
+    /// emptied by that move and downloading the video again. The superseded
+    /// runner still lands the row Done (a Pending row under a retired token
+    /// takes the write) and removes the work dir with it; the successor then
+    /// reads the Done row and exits without touching anything.
+    ///
+    /// Value: protects=the relocation wait in run_job (begin_relocation /
+    /// relocation_in_flight); fails_when=the successor starts at once (it
+    /// writes Running and reaches its downloader, or collides on the move);
+    /// why_new=the earlier version let the successor download into the dir
+    /// mid-move, which this wait makes impossible; seam=relocation_hook
+    /// running pause + resume
+    #[test]
+    fn a_successor_waits_for_a_relocation_in_flight_and_the_row_decides() {
+        let dir = tempfile::tempdir().unwrap();
+        let save_dir = dir.path().join("videos");
+        std::fs::create_dir_all(&save_dir).unwrap();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let manager = manager_for(
+            &save_dir,
+            Arc::new(RecordingSuccessorDownloader {
+                runs: Arc::clone(&runs),
+            }),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        let id = "job-wait";
+        let mut job = sample_job(id);
+        job.status = JobStatus::Running;
+        manager.db.lock().unwrap().insert_job(&job).unwrap();
+        let token = manager.mint_runner_token(id);
+        let work = fsutil::work_dir_for(&save_dir.join("work"), id);
+        std::fs::create_dir_all(&work).unwrap();
+        let product = work.join("demo.mp4");
+        std::fs::write(&product, b"video").unwrap();
+
+        let _wait_armed = relocation_wait_hook::arm(id);
+        let pausing = manager.clone();
+        let resumed_id = id.to_owned();
+        relocation_hook::arm(id, move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let paused = rt.block_on(pausing.pause(&resumed_id)).unwrap();
+            assert_eq!(paused.status, JobStatus::Paused);
+            rt.block_on(pausing.resume(&resumed_id)).unwrap();
+            // The move is registered before the hook fires, and the successor
+            // reaches its wait for it while the predecessor is still inside
+            // the move: both are barriers, not timing luck.
+            assert!(
+                pausing.relocation_in_flight(&resumed_id, u64::MAX),
+                "the move must be registered before the pre-move check"
+            );
+            assert!(
+                relocation_wait_hook::wait_seen(&resumed_id, std::time::Duration::from_secs(10)),
+                "the successor never reached its wait for the move"
+            );
+        });
+
+        manager
+            .complete_relocation(id, token, &job, &product, &save_dir)
+            .unwrap();
+
+        // The move delivered the file; the superseded runner landed Done on
+        // the Pending row the resume wrote, and the work dir went with it.
+        let dest = save_dir.join("demo.mp4");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"video");
+        let row = manager
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|j| j.id == id)
+            .unwrap();
+        assert_eq!(row.status, JobStatus::Done);
+        assert_eq!(row.output_path, Some(dest.to_string_lossy().into_owned()));
+        assert_eq!(stop_kind_of(&manager.stop_flags, id), None);
+        assert!(!work.exists(), "the work dir goes with the delivery");
+        assert!(
+            !manager.relocation_in_flight(id, token),
+            "the move's registration clears when it settles"
+        );
+
+        // The successor's runner waits on the move, then reads the Done row
+        // and exits: it never downloads, never rewrites the row, and leaves
+        // the task registry empty.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !lock_running_tasks(&manager.running_tasks).is_empty()
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            lock_running_tasks(&manager.running_tasks).is_empty(),
+            "the successor runner must exit once the row it waited on is settled"
+        );
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            0,
+            "the successor must not download"
+        );
+        assert_eq!(
+            manager
+                .list()
+                .unwrap()
+                .into_iter()
+                .find(|j| j.id == id)
+                .unwrap()
+                .status,
+            JobStatus::Done,
+            "the successor must not rewrite the row"
+        );
+    }
+
+    /// A cancel whose marker lands after the post-move snapshot but before
+    /// its token retire: the snapshot still reads the token as owned, and a
+    /// Done write on that alone would go over the cancel in flight and clear
+    /// its marker. The marker re-read before the write stands down instead;
+    /// the cancel's own Failed write, waiting on the db lock, lands.
+    ///
+    /// Value: protects=the Cancel re-read before the Done write in
+    /// land_done_row; fails_when=the owned token alone decides (the row ends
+    /// Done, the marker is gone and the cancel returns the Done row);
+    /// why_new=the cancel test above completes the whole cancel before the
+    /// snapshot, so the token never reads as owned under a Cancel marker;
+    /// seam=relocation_hook arming stop_read_hook
+    #[test]
+    fn a_cancel_between_the_post_move_snapshot_and_the_done_write_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let save_dir = dir.path().join("videos");
+        std::fs::create_dir_all(&save_dir).unwrap();
+        let manager = manager_for(
+            &save_dir,
+            Arc::new(ParkForeverDownloader),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        let id = "job-cancel-split";
+        let mut job = sample_job(id);
+        job.status = JobStatus::Running;
+        manager.db.lock().unwrap().insert_job(&job).unwrap();
+        let token = manager.mint_runner_token(id);
+        let work = fsutil::work_dir_for(&save_dir.join("work"), id);
+        std::fs::create_dir_all(&work).unwrap();
+        let product = work.join("demo.mp4");
+        std::fs::write(&product, b"video").unwrap();
+
+        // cancel()'s marker write lands between the post-move snapshot's
+        // marker read and its token read; its retire and row write are what
+        // the rest of this test performs.
+        let cancelling = manager.clone();
+        let armed_id = id.to_owned();
+        let split_id = armed_id.clone();
+        relocation_hook::arm(id, move || {
+            stop_read_hook::arm(&armed_id, move || {
+                cancelling
+                    .stop_flags
+                    .lock()
+                    .unwrap()
+                    .insert(split_id, StopKind::Cancel);
+            });
+        });
+
+        manager
+            .complete_relocation(id, token, &job, &product, &save_dir)
+            .unwrap();
+
+        let dest = save_dir.join("demo.mp4");
+        assert_eq!(
+            std::fs::read(&dest).unwrap(),
+            b"video",
+            "the move had delivered"
+        );
+        let row = manager
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|j| j.id == id)
+            .unwrap();
+        assert_eq!(
+            row.status,
+            JobStatus::Running,
+            "the runner must not write Done over the cancel in flight"
+        );
+        assert_eq!(
+            stop_kind_of(&manager.stop_flags, id),
+            Some(StopKind::Cancel),
+            "the cancel's marker is not the runner's to clear"
+        );
+
+        // The rest of cancel(): the retire, then the Failed row.
+        manager.retire_runner_token(id);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let cancelled = rt.block_on(manager.cancel_marked(id)).unwrap();
+        assert_eq!(cancelled.status, JobStatus::Failed);
+        assert_eq!(
+            cancelled.error.as_deref(),
+            Some(stop_message(StopKind::Cancel))
+        );
+        assert!(dest.is_file(), "the delivered product stays");
+    }
+
+    /// The same window under a Pause marker lands Done: the product is
+    /// delivered, so a pause in flight steps back from the finished job —
+    /// only a cancel stands the runner down.
+    ///
+    /// Value: protects=the Cancel-only scope of the pre-write re-read;
+    /// fails_when=the re-read stands down on any marker (the pause's row
+    /// write then turns the delivered job Paused); why_new=the cancel test
+    /// above pins only the cancel arm; seam=relocation_hook arming
+    /// stop_read_hook
+    #[test]
+    fn a_pause_between_the_post_move_snapshot_and_the_done_write_lands_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let save_dir = dir.path().join("videos");
+        std::fs::create_dir_all(&save_dir).unwrap();
+        let manager = manager_for(
+            &save_dir,
+            Arc::new(ParkForeverDownloader),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        let id = "job-pause-presplit";
+        let mut job = sample_job(id);
+        job.status = JobStatus::Running;
+        manager.db.lock().unwrap().insert_job(&job).unwrap();
+        let token = manager.mint_runner_token(id);
+        let work = fsutil::work_dir_for(&save_dir.join("work"), id);
+        std::fs::create_dir_all(&work).unwrap();
+        let product = work.join("demo.mp4");
+        std::fs::write(&product, b"video").unwrap();
+
+        let pausing = manager.clone();
+        let armed_id = id.to_owned();
+        let split_id = armed_id.clone();
+        relocation_hook::arm(id, move || {
+            stop_read_hook::arm(&armed_id, move || {
+                pausing
+                    .stop_flags
+                    .lock()
+                    .unwrap()
+                    .insert(split_id, StopKind::Pause);
+            });
+        });
+
+        manager
+            .complete_relocation(id, token, &job, &product, &save_dir)
+            .unwrap();
+
+        let dest = save_dir.join("demo.mp4");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"video");
+        assert!(!work.exists(), "the work dir goes with the delivery");
+        assert_eq!(stop_kind_of(&manager.stop_flags, id), None);
+        // The rest of pause(): the kill finds nothing, and the row write
+        // steps back from a job that finished under it.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let paused = rt.block_on(manager.pause_marked(id)).unwrap();
+        assert_eq!(paused.status, JobStatus::Done);
+        assert_eq!(paused.progress, 1.0);
+        assert_eq!(
+            paused.output_path,
+            Some(dest.to_string_lossy().into_owned())
+        );
+    }
+
     /// A deleted job with delete_file=true must remove the real file through
     /// the recorded exact bytes, not the display string: for a non-UTF-8
     /// delivery the display string is melted and can never match. macOS
@@ -7686,6 +8825,163 @@ mod tests {
             !file_b.exists() && file_a.exists(),
             "delete must remove its own row's file (b), never the sibling's (a)"
         );
+    }
+
+    /// The manager's active-job count is the db aggregate: running and
+    /// pending rows count, a terminal or paused row does not.
+    #[test]
+    fn active_job_count_reads_running_and_pending_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = manager_for(
+            dir.path(),
+            Arc::new(CountingDownloader::new(0, true)),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        assert_eq!(manager.active_job_count().unwrap(), 0);
+        for (id, status) in [
+            ("run", JobStatus::Running),
+            ("pending", JobStatus::Pending),
+            ("paused", JobStatus::Paused),
+            ("done", JobStatus::Done),
+            ("failed", JobStatus::Failed),
+        ] {
+            let mut row = sample_job(id);
+            row.status = status;
+            manager.db.lock().unwrap().insert_job(&row).unwrap();
+        }
+
+        assert_eq!(manager.active_job_count().unwrap(), 2);
+    }
+
+    /// The count is the SQL aggregate alone: a stored row that cannot decode
+    /// into DownloadJob (an unknown status string) breaks the full listing
+    /// but not the count, which never reads that row's columns.
+    ///
+    /// Value: protects=active_job_count's aggregate call site; fails_when=
+    /// the count is taken by listing and filtering rows (the undecodable row
+    /// fails the whole count); why_new=the test above asserts only the
+    /// number, which a list-and-filter count also produces; seam=a second
+    /// raw connection writing a row with an unknown status
+    #[test]
+    fn active_job_count_does_not_decode_job_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = manager_for(
+            dir.path(),
+            Arc::new(CountingDownloader::new(0, true)),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        for (id, status) in [("run", JobStatus::Running), ("pending", JobStatus::Pending)] {
+            let mut row = sample_job(id);
+            row.status = status;
+            manager.db.lock().unwrap().insert_job(&row).unwrap();
+        }
+        let conn = rusqlite::Connection::open(dir.path().join("jobs.db")).unwrap();
+        conn.execute(
+            "INSERT INTO jobs (id, url, video_id, page_index, format_id, title,
+                 output_template, status, created_at, updated_at)
+             VALUES ('odd', 'https://www.bilibili.com/video/BV1odd', 'BV1odd', 1,
+                 '80', '合集', '%(title)s.%(ext)s', 'archived', 'now', 'now')",
+            [],
+        )
+        .unwrap();
+
+        assert!(
+            manager.list().is_err(),
+            "the odd row must not decode into a job"
+        );
+        assert_eq!(manager.active_job_count().unwrap(), 2);
+    }
+
+    /// The yt-dlp argv carries the page index baked into the template: the
+    /// run is one video (`--no-playlist`), so a `%(playlist_index)` token
+    /// left in the argv renders `NA` and the delivered name stops matching
+    /// the preview the queue, skip-existing and the copy-suffix reservation
+    /// predict with.
+    ///
+    /// Value: protects=YtDlpDownloader's template bake; fails_when=the
+    /// `playlist_index` token reaches yt-dlp unexpanded; why_new=multi-P
+    /// names came out as `[PNA]` while every prediction said `[P2]`;
+    /// seam=unix fake sidecar recording its `-o` value
+    #[cfg(unix)]
+    async fn assert_ytdlp_argv_bakes_page_index(page_index: u32, baked: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-yt-dlp");
+        // Records the `-o` value it was given and delivers a product next to it.
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n\
+             d=$(dirname \"$0\")\n\
+             o=\"\"\n\
+             prev=\"\"\n\
+             for a in \"$@\"; do\n\
+               if [ \"$prev\" = \"-o\" ]; then o=\"$a\"; fi\n\
+               prev=\"$a\"\n\
+             done\n\
+             printf '%s' \"$o\" > \"$d/template.txt\"\n\
+             out=\"$(dirname \"$o\")/fake-product.mp4\"\n\
+             : > \"$out\"\n\
+             printf '%s\\n' \"$out\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let downloader = YtDlpDownloader::new(
+            YtDlpConfig {
+                yt_dlp_path: script,
+                ffmpeg_path: None,
+                deno_path: None,
+            },
+            dir.path().join("work"),
+            None,
+            Arc::new(ChildRegistry::new()),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        let mut job = sample_job("job-page");
+        job.page_index = page_index;
+        job.output_template = "%(title)s [P%(playlist_index)02d].%(ext)s".into();
+
+        let path = downloader.run(&job, 0, Box::new(|_| {})).await.unwrap();
+
+        let template = std::fs::read_to_string(dir.path().join("template.txt")).unwrap();
+        assert!(
+            template.ends_with(&format!("/{baked}")),
+            "the argv must carry the baked page index: {template}"
+        );
+        assert!(
+            !template.contains("playlist_index"),
+            "no playlist_index token may reach yt-dlp: {template}"
+        );
+        assert_eq!(path.file_name().unwrap(), "fake-product.mp4");
+    }
+
+    /// The yt-dlp argv carries the page index baked into the template: the
+    /// run is one video (`--no-playlist`), so a `%(playlist_index)` token
+    /// left in the argv renders `NA` and the delivered name stops matching
+    /// the preview the queue, skip-existing and the copy-suffix reservation
+    /// predict with.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_ytdlp_argv_carries_the_baked_page_index() {
+        assert_ytdlp_argv_bakes_page_index(2, "%(title)s [P02].%(ext)s").await;
+    }
+
+    /// The bake is not gated on the job being one of several pages: a
+    /// one-page selection (page_index 1) whose template carries the token
+    /// gets the same `NA` from yt-dlp, and the preview and the conflict
+    /// check predict `P01` for it just the same. Page index 0 is not a state
+    /// a job can hold — every enqueue path writes the 1-based page — so
+    /// there is nothing to leave the token alone for.
+    ///
+    /// Value: protects=the unconditional bake at YtDlpDownloader::run;
+    /// fails_when=the bake is skipped for page_index below 2 (the delivered
+    /// name regresses to `[PNA]`); why_new=the multi-P test above cannot
+    /// tell a gated bake from an unconditional one; seam=unix fake sidecar
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_single_page_job_bakes_its_page_index_too() {
+        assert_ytdlp_argv_bakes_page_index(1, "%(title)s [P01].%(ext)s").await;
     }
 
     /// An undeletable file (Windows lock, read-only dir) must surface as an

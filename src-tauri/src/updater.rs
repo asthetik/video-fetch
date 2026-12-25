@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::error::{AppError, AppResult};
-use crate::models::{AppSettings, DownloadJob, JobStatus};
+use crate::models::AppSettings;
 
 /// Emitted on every visible state change and on whole-percent progress
 /// updates; payload is the same [`UpdateStatus`] snapshot the commands return.
@@ -135,12 +135,29 @@ fn macos_bundle_supported(exe: &Path, read_only_volume: impl FnOnce(&Path) -> bo
 }
 
 /// True when `exe` sits at a `.../Foo.app/Contents/MacOS/<binary>` bundle on
-/// a writable volume. A mounted DMG or read-only volume cannot host the
-/// plugin's staged swap, and App Translocation runs from a randomized
-/// read-only copy, so those are not offered an in-app install that can only
-/// fail after the full download.
+/// a writable volume and no component of its path is a symlink. A mounted
+/// DMG or read-only volume cannot host the plugin's staged swap, and App
+/// Translocation runs from a randomized read-only copy, so those are not
+/// offered an in-app install that can only fail after the full download.
+/// The plugin resolves the executable through tauri-utils' `current_exe()`,
+/// which on macOS refuses any path with a symlink ancestor, so a bundle
+/// reached through a symlink (a link in `/Applications` to a bundle on
+/// another volume) is unsupported here too instead of failing every check
+/// with a raw io error.
 pub fn is_macos_app_bundle(exe: &Path) -> bool {
-    macos_bundle_supported(exe, volume_is_read_only)
+    macos_bundle_supported(exe, volume_is_read_only) && !has_symlink_ancestor(exe)
+}
+
+/// tauri-utils' `StartingBinary::has_symlink` rule: the path itself or any
+/// ancestor whose `symlink_metadata` is a symlink. Unconditional: the bundle
+/// check only runs on macOS in production, and a platform-independent rule
+/// lets the Linux CI lane pin it.
+fn has_symlink_ancestor(path: &Path) -> bool {
+    path.ancestors().any(|ancestor| {
+        ancestor
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -170,14 +187,6 @@ fn volume_is_read_only(path: &Path) -> bool {
 #[cfg(not(target_os = "macos"))]
 fn volume_is_read_only(_path: &Path) -> bool {
     false
-}
-
-/// Active download jobs: running or queued. Paused rows are not counted —
-/// they survive a restart as paused and remain resumable either way.
-pub fn active_job_count(jobs: &[DownloadJob]) -> u32 {
-    jobs.iter()
-        .filter(|job| matches!(job.status, JobStatus::Running | JobStatus::Pending))
-        .count() as u32
 }
 
 /// The Windows installer is launched only after `on_before_exit`; macOS and
@@ -222,8 +231,12 @@ impl UpdateHost for TauriHost {
             .app
             .try_state::<crate::commands::AppState>()
             .ok_or_else(|| "下载任务状态不可用".to_string())?;
-        let jobs = state.downloads.list().map_err(|err| err.to_string())?;
-        Ok(active_job_count(&jobs))
+        // Read on every emit (whole-percent steps, the status poll, each IPC
+        // response): a SQL COUNT, never a decode of the whole job history.
+        state
+            .downloads
+            .active_job_count()
+            .map_err(|err| err.to_string())
     }
 }
 
@@ -1488,11 +1501,17 @@ mod tests {
         }
     }
 
+    /// Watchdogs far beyond the `wait_for_phase` horizon. The gated fakes hold
+    /// their download open across task hops (one test sleeps 20 ms before
+    /// opening the gate), so a short stall here races the test thread on a
+    /// loaded runner and can flip a gated download to `Error` before its gate
+    /// opens. Only the stalled-download test needs a short stall, and it
+    /// passes its own.
     fn fast_timeouts() -> UpdateTimeouts {
         UpdateTimeouts {
             check: Duration::from_secs(1),
-            download_stall: Duration::from_millis(40),
-            download_total: Duration::from_secs(5),
+            download_stall: Duration::from_secs(60),
+            download_total: Duration::from_secs(60),
             stall_poll: Duration::from_millis(5),
         }
     }
@@ -1544,38 +1563,39 @@ mod tests {
         ));
     }
 
+    /// The plugin resolves the executable through tauri-utils' `current_exe()`,
+    /// which on macOS rejects any path with a symlink ancestor (a link in
+    /// `/Applications` to a bundle on another volume, or a symlinked parent
+    /// directory) with a raw io error on every check. The support check
+    /// applies the same rule so such a bundle is reported as unsupported.
+    #[cfg(unix)]
     #[test]
-    fn active_job_count_counts_running_and_pending_only() {
-        let job = |id: &str, status: JobStatus| DownloadJob {
-            id: id.into(),
-            url: "https://www.bilibili.com/video/BV1xx411c7mD".into(),
-            video_id: "BV1xx411c7mD".into(),
-            page_index: 1,
-            format_id: "80".into(),
-            audio_format: None,
-            title: "示例视频标题".into(),
-            uploader: "示例UP主".into(),
-            output_template: "%(title)s.%(ext)s".into(),
-            status,
-            progress: 0.0,
-            error: None,
-            output_path: None,
-            thumbnail_url: None,
-            duration_secs: None,
-            file_size: None,
-            created_at: None,
-            updated_at: None,
-            batch_id: None,
-            platform: "bilibili".into(),
-        };
-        let jobs = vec![
-            job("run", JobStatus::Running),
-            job("pending", JobStatus::Pending),
-            job("paused", JobStatus::Paused),
-            job("done", JobStatus::Done),
-            job("failed", JobStatus::Failed),
-        ];
-        assert_eq!(active_job_count(&jobs), 2);
+    fn macos_support_rejects_a_bundle_behind_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        // `tempdir` lives under `/var`, itself a symlink on macOS; the real
+        // bundle path has no symlink ancestor once canonicalized.
+        let real = dir.path().canonicalize().unwrap();
+        let bundle = real.join("Real.app");
+        std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+        let exe = bundle.join("Contents/MacOS/video-fetch");
+        assert!(is_macos_app_bundle(&exe));
+
+        let linked_bundle = real.join("Linked.app");
+        std::os::unix::fs::symlink(&bundle, &linked_bundle).unwrap();
+        let linked_exe = linked_bundle.join("Contents/MacOS/video-fetch");
+        assert!(!is_macos_app_bundle(&linked_exe));
+        assert!(!update_supported(
+            false,
+            false,
+            true,
+            false,
+            Some(&linked_exe)
+        ));
+
+        let linked_dir = real.join("linked-dir");
+        std::os::unix::fs::symlink(&real, &linked_dir).unwrap();
+        let through_dir = linked_dir.join("Real.app/Contents/MacOS/video-fetch");
+        assert!(!is_macos_app_bundle(&through_dir));
     }
 
     #[test]
@@ -1915,7 +1935,13 @@ mod tests {
 
     #[tokio::test]
     async fn stalled_download_times_out_and_retry_recovers() {
-        let rig = rig(false, fast_timeouts());
+        let rig = rig(
+            false,
+            UpdateTimeouts {
+                download_stall: Duration::from_millis(40),
+                ..fast_timeouts()
+            },
+        );
         rig.queue_check_found("1.2.3");
         rig.queue_download(DownloadReply::Stall);
         rig.queue_download(DownloadReply::Bytes(vec![1]));

@@ -27,6 +27,8 @@ fn cookies_fingerprint(cookies: &[Cookie]) -> String {
 pub trait AuthStore: Send + Sync {
     fn get(&self) -> AppResult<Option<String>>;
     fn set(&self, value: &str) -> AppResult<()>;
+    /// Forget the stored value together with anything an interrupted write
+    /// left beside it, so logout leaves no session bytes at rest.
     fn delete(&self) -> AppResult<()>;
 }
 
@@ -60,6 +62,32 @@ impl FileStore {
         let mut tmp_name = name.to_os_string();
         tmp_name.push(format!(".{}.tmp", staging_suffix()));
         Ok(self.file_path.with_file_name(tmp_name))
+    }
+
+    /// Remove the staging siblings a kill between `write_all` and `rename`
+    /// in `set` left behind: only a returned error removes its own staging
+    /// file, and a stranded one holds the full session cookie JSON. Only
+    /// `auth_cookies.json.<suffix>.tmp` names match, so nothing else in the
+    /// directory is touched; a failed removal is ignored, as for the jar's
+    /// stranded sweep, so a surprise in the cache directory cannot fail
+    /// logout. Callers hold `write_lock`: no other `set` on this store is
+    /// mid-write, so every staging sibling on disk is a leftover.
+    fn remove_stranded(&self) {
+        let Some(dir) = self.file_path.parent() else {
+            return;
+        };
+        let mut prefix = std::ffi::OsString::from(AUTH_JSON_FILENAME);
+        prefix.push(".");
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let bytes = name.as_encoded_bytes();
+            if bytes.starts_with(prefix.as_encoded_bytes()) && bytes.ends_with(b".tmp") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
     }
 }
 
@@ -115,6 +143,10 @@ impl AuthStore for FileStore {
             let _ = fs::remove_file(&tmp);
             return Err(e);
         }
+        // This write's staging file was renamed into place; under the lock
+        // every staging sibling still on disk is a leftover of an
+        // interrupted write.
+        self.remove_stranded();
         // Persist the rename itself: without the directory flush a power loss
         // can undo the publish and leave neither the previous jar nor the new
         // one on disk.
@@ -123,9 +155,14 @@ impl AuthStore for FileStore {
     }
 
     fn delete(&self) -> AppResult<()> {
+        let _guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| AppError::Message("auth store lock poisoned".into()))?;
         if self.file_path.exists() {
             fs::remove_file(&self.file_path)?;
         }
+        self.remove_stranded();
         Ok(())
     }
 }
@@ -331,9 +368,10 @@ impl<S: AuthStore> AuthManager<S> {
     pub fn clear_auth(&self) -> AppResult<()> {
         let _guard = self.lock_state();
         self.store.delete()?;
-        // A kill between staging and rename can strand a staging sibling
-        // with SESSDATA inside; logout must not leave it behind. Serialized
-        // with the writers so a concurrent materialize is not half deleted.
+        // The store (in `delete`) and the jar both stage a sibling and rename
+        // it into place: a kill in between strands a file with SESSDATA
+        // inside, and logout must not leave it behind. Serialized with the
+        // writers so a concurrent materialize is not half deleted.
         cookies::remove_jar_and_stranded(&self.cookies_file_path())?;
         self.clear_expired_marker_best_effort();
         self.revision.fetch_add(1, Ordering::SeqCst);
@@ -536,6 +574,64 @@ mod tests {
         assert!(
             !tmp.exists(),
             "logged-out materialize must clean the stranded staging file too"
+        );
+    }
+
+    /// The sibling `FileStore::set` stages: the cookie file's name with the
+    /// per-attempt suffix, left behind by a kill before the rename.
+    #[cfg(unix)]
+    fn stranded_auth_temp_path(dir: &Path) -> PathBuf {
+        let mut name = std::ffi::OsString::from(AUTH_JSON_FILENAME);
+        name.push(".");
+        name.push(staging_suffix());
+        name.push(".tmp");
+        dir.join(name)
+    }
+
+    /// A login publishes a new session, which retires the stranded staging
+    /// file of an earlier interrupted write: it holds the full cookie JSON.
+    #[cfg(unix)]
+    #[test]
+    fn import_removes_a_stranded_auth_store_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = AuthManager::new(dir.path().to_path_buf());
+        let stranded = stranded_auth_temp_path(dir.path());
+        fs::write(&stranded, r#"[{"name":"SESSDATA","value":"abc123"}]"#).unwrap();
+
+        assert_eq!(
+            mgr.import_cookies_text(SAMPLE).unwrap(),
+            AuthStatus::LoggedIn
+        );
+
+        assert!(dir.path().join(AUTH_JSON_FILENAME).is_file());
+        assert!(
+            !stranded.exists(),
+            "a temp stranded by a kill holds the session cookies and must not outlive the next login"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clear_auth_removes_a_stranded_auth_store_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = AuthManager::new(dir.path().to_path_buf());
+        mgr.import_cookies_text(SAMPLE).unwrap();
+        let stranded = stranded_auth_temp_path(dir.path());
+        fs::write(&stranded, r#"[{"name":"SESSDATA","value":"abc123"}]"#).unwrap();
+        // Shares the prefix but is not a staging name: logout never touches it.
+        let keeper = dir.path().join("auth_cookies.json.bak");
+        fs::write(&keeper, "user note").unwrap();
+
+        mgr.clear_auth().unwrap();
+
+        assert!(!dir.path().join(AUTH_JSON_FILENAME).exists());
+        assert!(
+            !stranded.exists(),
+            "a temp stranded by a kill holds the session cookies and must not survive logout"
+        );
+        assert!(
+            keeper.exists(),
+            "only the store's own staging names are removed"
         );
     }
 

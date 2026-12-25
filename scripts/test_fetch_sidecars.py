@@ -2221,7 +2221,7 @@ class TestDenoCacheAnchor(TmpDirTestCase):
         self.assertTrue(path.exists())
 
 
-class TestDenoSnapshotAnchor(unittest.TestCase):
+class TestDenoSnapshotAnchor(TmpDirTestCase):
     def test_repo_pins_file_matches_the_pinned_deno_snapshot(self) -> None:
         self.assertIsNone(verify_deno_snapshot(load_pins()))
 
@@ -2233,6 +2233,46 @@ class TestDenoSnapshotAnchor(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         verify_deno_snapshot(pins)
                 self.assertIn("--update-pins", err.getvalue())
+
+    def test_main_unlinks_a_stale_deno_cache(self) -> None:
+        # A valid ffmpeg snapshot lets main() reach the deno check, which is
+        # the only place the cached deno binary is invalidated.
+        stale = _write_pins(
+            json.dumps(
+                {
+                    "schema": 2,
+                    "downloads": {},
+                    "ffmpeg_snapshot": ffmpeg_snapshot(),
+                    "deno_snapshot": {"version": "1.0.0"},
+                }
+            )
+        )
+        self.addCleanup(stale.unlink)
+        bin_dir = self.tmpdir()
+        cached = bin_dir / "deno-x86_64-unknown-linux-gnu"
+        cached.write_bytes(b"the superseded deno release")
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(fetch_sidecars, "PINS_FILE", stale),
+            mock.patch.object(fetch_sidecars, "SIDECAR_DIR", bin_dir),
+            mock.patch.object(
+                fetch_sidecars, "host_triple", return_value="x86_64-unknown-linux-gnu"
+            ),
+            mock.patch.object(
+                fetch_sidecars,
+                "download_and_verify",
+                side_effect=AssertionError("main() must die before fetching"),
+            ),
+            contextlib.redirect_stderr(stderr),
+        ):
+            with self.assertRaises(SystemExit):
+                fetch_sidecars.main()
+        self.assertIn("another Deno release", stderr.getvalue())
+        self.assertFalse(
+            cached.exists(),
+            "a deno cached against the superseded snapshot must not stay "
+            "where a build would bundle it",
+        )
 
     def test_wellformed_snapshot_is_validated_on_load(self) -> None:
         pins = {

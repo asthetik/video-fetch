@@ -386,9 +386,91 @@ fn resolve_youtube_conflict_video_id(
     ))
 }
 
+/// A b23.tv share link: its path is a share code — which may merely look like
+/// a BV id — so the BV id exists only after yt-dlp resolves it. The host root
+/// alone is not a share link.
+fn is_b23_short_link(url: &str) -> bool {
+    Url::parse(url).ok().is_some_and(|u| {
+        matches!(u.host_str(), Some("b23.tv" | "www.b23.tv"))
+            && !u.path().trim_matches('/').is_empty()
+    })
+}
+
+/// A bilibili `/av<digits>` page: a single video, but its BV id exists only
+/// after the view API or yt-dlp resolves it. Only the video paths count —
+/// `/av<n>` or `/video/av<n>` — not an `av…` segment on some list page.
+fn is_bilibili_av_page(url: &str) -> bool {
+    Url::parse(url).ok().is_some_and(|u| {
+        let segments: Vec<&str> = u
+            .path_segments()
+            .map(|segments| segments.filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default();
+        let is_av = |segment: &str| {
+            segment
+                .strip_prefix("av")
+                .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+        };
+        match segments.as_slice() {
+            [only] => is_av(only),
+            [first, second] => first.eq_ignore_ascii_case("video") && is_av(second),
+            _ => false,
+        }
+    })
+}
+
+/// The Bilibili video id for an enqueue or a conflict check. `canonical_url`
+/// is the backend-canonicalized URL when the caller supplied one. A URL that
+/// carries a well-formed BV id is authoritative: it must agree with a
+/// supplied id and keys the job even when the payload's id is empty. A b23.tv
+/// short link, an av page and a legacy conflict payload carry no BV id before
+/// the video is resolved: there the supplied id is the key and must itself
+/// have the BV shape. Any other URL — the home page, a malformed or
+/// lowercase `bv` in the path — names no single video and is refused, so
+/// nothing keys dedupe or the conflict check on an id that is not one.
+fn resolve_bilibili_video_id(canonical_url: Option<&str>, supplied_id: &str) -> AppResult<String> {
+    let supplied_key = || {
+        if supplied_id.is_empty() {
+            Err(AppError::Message("缺少视频 ID，请重新解析".into()))
+        } else if crate::space::is_valid_bvid(supplied_id) {
+            Ok(supplied_id.to_string())
+        } else {
+            Err(AppError::Message("视频 ID 无效，请重新解析".into()))
+        }
+    };
+    let Some(url) = canonical_url else {
+        return supplied_key();
+    };
+    if is_b23_short_link(url) || is_bilibili_av_page(url) {
+        return supplied_key();
+    }
+    let Some(canonical_id) =
+        platform::canonical_video_id(url).filter(|id| crate::space::is_valid_bvid(id))
+    else {
+        return Err(AppError::Message("请输入有效的视频链接".into()));
+    };
+    if !supplied_id.is_empty() && supplied_id != canonical_id {
+        return Err(AppError::Message("视频信息与链接不匹配，请重新解析".into()));
+    }
+    Ok(canonical_id)
+}
+
+/// Async so the per-page save-directory stats of the conflict check run on the
+/// async runtime (`enqueue_download`): a stalled network mount must not block
+/// the main thread for a stat per page.
 #[tauri::command]
-pub fn check_download_conflict(
+pub async fn check_download_conflict(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
+    args: CheckConflictArgs,
+) -> AppResult<DownloadConflict> {
+    ensure_main_window_label(window.label())?;
+    check_download_conflict_impl(&state, args).await
+}
+
+/// [`check_download_conflict`] body, split out so tests can drive the video
+/// id cross-check without a Tauri `State`.
+async fn check_download_conflict_impl(
+    state: &AppState,
     args: CheckConflictArgs,
 ) -> AppResult<DownloadConflict> {
     if args.page_indexes.is_empty() {
@@ -422,10 +504,15 @@ pub fn check_download_conflict(
     {
         return Err(AppError::Message("YouTube 视频暂仅支持单页下载".into()));
     }
-    let video_id = if platform == platform::Platform::YouTube {
-        resolve_youtube_conflict_video_id(canonical_url.as_deref(), &args.video_id)?
-    } else {
-        args.video_id.clone()
+    let video_id = match platform {
+        platform::Platform::YouTube => {
+            resolve_youtube_conflict_video_id(canonical_url.as_deref(), &args.video_id)?
+        }
+        // Same cross-check as enqueue_download: the id predicts every
+        // conflict below, so a Bilibili pair that disagrees is refused too.
+        platform::Platform::Bilibili => {
+            resolve_bilibili_video_id(canonical_url.as_deref(), &args.video_id)?
+        }
     };
     let title = if args.title.is_empty() {
         video_id.clone()
@@ -593,19 +680,43 @@ fn strip_page_query(base: &str) -> String {
     u.to_string()
 }
 
+/// Whether `template` already names the page through a `playlist_index`
+/// field in any of its forms — `%(playlist_index)s`, `%(playlist_index)02d`,
+/// `%(playlist_index|0)03d` — read with the token boundaries
+/// `naming::validate_output_template` accepts (`%(` to the first `)`, the
+/// field before any `>format` or `|default`).
+fn template_has_playlist_index(template: &str) -> bool {
+    let mut rest = template;
+    while let Some(start) = rest.find("%(")
+        && let Some(close) = rest[start + 2..].find(')')
+    {
+        let inner = &rest[start + 2..start + 2 + close];
+        let field = inner.split_once('>').map_or(inner, |(field, _)| field);
+        let field = field.split_once('|').map_or(field, |(field, _)| field);
+        if field == "playlist_index" {
+            return true;
+        }
+        rest = &rest[start + 2 + close + 1..];
+    }
+    false
+}
+
 /// Avoid multi-P filename collisions when the template has no playlist index token.
+/// The two-digit form keeps pages in order under name sorting;
+/// `naming::bake_page_index` fills it with the job's page index before yt-dlp
+/// runs (a one-video run has no playlist and would render the token as NA).
 pub fn ensure_playlist_index_template(template: &str, multi_page: bool) -> String {
-    if !multi_page || template.contains("%(playlist_index)") {
+    if !multi_page || template_has_playlist_index(template) {
         return template.to_string();
     }
     if let Some(pos) = template.rfind(".%(ext)s") {
         let mut out = String::with_capacity(template.len() + 24);
         out.push_str(&template[..pos]);
-        out.push_str(" [P%(playlist_index)s]");
+        out.push_str(" [P%(playlist_index)02d]");
         out.push_str(&template[pos..]);
         return out;
     }
-    format!("{template} [P%(playlist_index)s]")
+    format!("{template} [P%(playlist_index)02d]")
 }
 
 fn tauri_cookie_to_app(c: &tauri::webview::Cookie<'_>) -> Cookie {
@@ -686,7 +797,10 @@ pub async fn resolve_url(
     // Cookies are a Bilibili-only capability in v1: YouTube never reads,
     // materializes, or sends the Bilibili cookie jar. Both the jar and the
     // request header come from one locked session read so a concurrent
-    // logout/login cannot pair them across revisions.
+    // logout/login cannot pair them across revisions. The revision is read
+    // before that session goes out, so a -101 the fast path reports can
+    // only mark the session the request actually used.
+    let session_revision = state.auth.session_revision();
     let (cookies, cookie_header) = if kind == platform::Platform::Bilibili {
         state.auth.materialize_cookies_with_header()?
     } else {
@@ -706,9 +820,17 @@ pub async fn resolve_url(
     // resolve — one connection pool and DNS cache instead of fresh ones
     // every call.
     let client = state.http_client.clone();
+    // A view/playurl -101 means the stored session is dead: the favorites
+    // paths mark it through notify_login_required; resolve has no error to
+    // branch on (it falls back to yt-dlp), so the fast path reports it.
+    let emit_app = app.clone();
+    let session_rejected = || {
+        mark_session_possibly_expired(&emit_app, &state.auth, session_revision);
+    };
     let ctx = platform::ResolveCtx {
         client: &client,
         cookie_header: cookie_header.as_deref(),
+        session_rejected: Some(&session_rejected),
     };
     let events = TauriResolveEvents { app };
     run_resolve(ResolveTask {
@@ -1252,13 +1374,25 @@ fn notify_login_required<T>(
 ) -> AppResult<T> {
     if let Err(err) = &result
         && crate::bilibili_favorites::is_login_required_error(err)
-        && auth.mark_possibly_expired(session_revision)
     {
-        let _ = window
-            .app_handle()
-            .emit("auth://status", models::AuthStatus::PossiblyExpired);
+        mark_session_possibly_expired(window.app_handle(), auth, session_revision);
     }
     result
+}
+
+/// Persist a -101 rejection for the session revision the request started
+/// under and tell the AuthChip; `false` when a newer login/logout already
+/// replaced that session or there is no stored session to mark.
+fn mark_session_possibly_expired(
+    app: &AppHandle,
+    auth: &AuthManager,
+    session_revision: u64,
+) -> bool {
+    if auth.mark_possibly_expired(session_revision) {
+        let _ = app.emit("auth://status", models::AuthStatus::PossiblyExpired);
+        return true;
+    }
+    false
 }
 
 #[tauri::command]
@@ -1358,15 +1492,18 @@ async fn enqueue_download_impl(state: &AppState, args: EnqueueArgs) -> AppResult
     if kind == platform::Platform::YouTube && args.page_indexes.iter().any(|&index| index != 1) {
         return Err(AppError::Message("YouTube 视频暂仅支持单页下载".into()));
     }
-    let video_id = if kind == platform::Platform::YouTube {
-        let canonical_id = platform::canonical_video_id(&base_url)
-            .ok_or_else(|| AppError::Message("请输入有效的 YouTube 视频链接".into()))?;
-        if !args.video_id.is_empty() && args.video_id != canonical_id {
-            return Err(AppError::Message("视频信息与链接不匹配，请重新解析".into()));
+    let video_id = match kind {
+        platform::Platform::YouTube => {
+            let canonical_id = platform::canonical_video_id(&base_url)
+                .ok_or_else(|| AppError::Message("请输入有效的 YouTube 视频链接".into()))?;
+            if !args.video_id.is_empty() && args.video_id != canonical_id {
+                return Err(AppError::Message("视频信息与链接不匹配，请重新解析".into()));
+            }
+            canonical_id
         }
-        canonical_id
-    } else {
-        args.video_id.clone()
+        // The BV id keys dedup, skip-existing and the row while yt-dlp
+        // downloads base_url, so the pair must agree here too.
+        platform::Platform::Bilibili => resolve_bilibili_video_id(Some(&base_url), &args.video_id)?,
     };
 
     let settings = state
@@ -1711,11 +1848,13 @@ async fn bilibili_enqueue_batch_impl(
         }
         let mut job = batch_item_to_job(&args, item, &audio_format, &settings.filename_template);
         job.batch_id = Some(batch_id.clone());
+        // The item's failure text renders verbatim in the failure details,
+        // so it takes the same Chinese mapping a thrown error gets on the wire.
         match state.downloads.enqueue_classified(&mut job, false) {
             Ok(kind) => record_batch_outcome(&mut result, kind),
             Err(e) => result.failed.push(models::BatchEnqueueFailed {
                 bvid: item.bvid.clone(),
-                error: e.to_string(),
+                error: e.user_message(),
             }),
         }
     }
@@ -1884,11 +2023,13 @@ async fn youtube_enqueue_batch_impl(
             &selector,
         );
         job.batch_id = Some(batch_id.clone());
+        // Same mapping as the Bilibili loop: the failure text renders
+        // verbatim in the failure details.
         match state.downloads.enqueue_classified(&mut job, false) {
             Ok(kind) => record_youtube_batch_outcome(&mut result, kind),
             Err(e) => result.failed.push(models::YoutubeBatchEnqueueFailed {
                 video_id: item.video_id.clone(),
-                error: e.to_string(),
+                error: e.user_message(),
             }),
         }
     }
@@ -2151,14 +2292,21 @@ pub struct DeleteJobArgs {
     pub delete_file: bool,
 }
 
+/// One stashed graveyard row: its id, the undo target, the exact-bytes
+/// output record the job model cannot carry, and when it was deleted.
+type GraveyardEntry = (String, DownloadJob, Option<Vec<u8>>, std::time::Instant);
+
 /// Rows this session deleted record-only, kept so the delete toast's undo
 /// action can put them back. In-memory on purpose: an app restart
 /// legitimately ends every undo window, and a TTL + cap keep a delete
 /// storm bounded. `take` is the only way out — the frontend hands back an
 /// id and the backend restores what it remembers deleting, never a row
-/// the frontend supplies.
+/// the frontend supplies. Each entry also carries the row's exact-bytes
+/// output record: the `DownloadJob` model holds only the display string,
+/// which melts non-UTF-8 names, and without the snapshot a restored row
+/// could neither open nor delete its own file.
 pub(crate) struct RecentDeletedJobs {
-    entries: std::sync::Mutex<Vec<(String, DownloadJob, std::time::Instant)>>,
+    entries: std::sync::Mutex<Vec<GraveyardEntry>>,
 }
 
 impl RecentDeletedJobs {
@@ -2184,29 +2332,35 @@ impl RecentDeletedJobs {
         matches!(job.status, JobStatus::Done | JobStatus::Failed).then_some(job)
     }
 
-    fn record(&self, job: DownloadJob, now: std::time::Instant) {
+    fn record(
+        &self,
+        job: DownloadJob,
+        output_path_exact: Option<Vec<u8>>,
+        now: std::time::Instant,
+    ) {
         let mut entries = self
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        entries.retain(|(_, _, at)| now.duration_since(*at) < Self::TTL);
-        entries.push((job.id.clone(), job, now));
+        entries.retain(|(_, _, _, at)| now.duration_since(*at) < Self::TTL);
+        entries.push((job.id.clone(), job, output_path_exact, now));
         if entries.len() > Self::CAP {
             let excess = entries.len() - Self::CAP;
             entries.drain(0..excess);
         }
     }
 
-    fn take(&self, id: &str, now: std::time::Instant) -> Option<DownloadJob> {
+    /// The stashed row and its exact-bytes output record for `id`, consumed.
+    fn take(&self, id: &str, now: std::time::Instant) -> Option<(DownloadJob, Option<Vec<u8>>)> {
         let mut entries = self
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let pos = entries
-            .iter()
-            .position(|(entry_id, _, at)| entry_id == id && now.duration_since(*at) < Self::TTL)?;
-        let (_, job, _) = entries.remove(pos);
-        Some(job)
+        let pos = entries.iter().position(|(entry_id, _, _, at)| {
+            entry_id == id && now.duration_since(*at) < Self::TTL
+        })?;
+        let (_, job, output_path_exact, _) = entries.remove(pos);
+        Some((job, output_path_exact))
     }
 }
 
@@ -2233,6 +2387,12 @@ async fn delete_job_impl(state: &AppState, id: &str, delete_file: bool) -> AppRe
         .ok()
         .flatten()
         .and_then(|job| RecentDeletedJobs::undoable_row(job, delete_file));
+    // Snapshot the exact-bytes record before the delete removes the row:
+    // the job model carries only the display string, so this is the undo's
+    // only way to give a non-UTF-8 output back its real path.
+    let undo_exact = undo_row
+        .as_ref()
+        .and_then(|job| state.downloads.recorded_exact_path_for(&job.id));
     state
         .downloads
         .delete(id, delete_file)
@@ -2241,7 +2401,7 @@ async fn delete_job_impl(state: &AppState, id: &str, delete_file: bool) -> AppRe
     if let Some(job) = undo_row {
         state
             .recent_deleted_jobs
-            .record(job, std::time::Instant::now());
+            .record(job, undo_exact, std::time::Instant::now());
     }
     // The row is gone: its output directory must stop being an openable root.
     // Drop the cache so the next `open_path` recomputes from the surviving
@@ -2268,17 +2428,21 @@ pub async fn restore_deleted_job(
 /// [`restore_deleted_job`] body, split out so tests can drive the restore
 /// path without a Tauri `State`.
 async fn restore_deleted_job_impl(state: &AppState, id: &str) -> AppResult<DownloadJob> {
-    let job = state
+    let (job, output_path_exact) = state
         .recent_deleted_jobs
         .take(id, std::time::Instant::now())
         .ok_or_else(|| AppError::Message("撤销窗口已过期，或该记录不是本次会话删除的".into()))?;
     tracing::info!(target: "core", "download: 撤销删除 {}", id);
-    if let Err(e) = state.downloads.restore(job.clone()).await {
+    if let Err(e) = state
+        .downloads
+        .restore(job.clone(), output_path_exact.as_deref())
+        .await
+    {
         // A failed re-insert must not burn the undo window: put the row
         // back so the user can retry.
         state
             .recent_deleted_jobs
-            .record(job, std::time::Instant::now());
+            .record(job, output_path_exact, std::time::Instant::now());
         return Err(AppError::Message(format!("恢复失败：{e}")));
     }
     Ok(job)
@@ -2336,6 +2500,12 @@ pub fn save_settings(
     settings: AppSettings,
 ) -> AppResult<()> {
     ensure_main_window_label(window.label())?;
+    save_settings_impl(&state, settings)
+}
+
+/// [`save_settings`] body, split out so tests can drive the auto-update
+/// switch's immediate effects without a Tauri `State`.
+fn save_settings_impl(state: &AppState, settings: AppSettings) -> AppResult<()> {
     naming::validate_output_template(&settings.filename_template)
         .map_err(AppError::Message)
         .inspect_err(|e| warn_cmd("settings: 保存失败", e))?;
@@ -2852,11 +3022,12 @@ pub async fn open_path(
     ensure_main_window_label(window.label())?;
     // The webview can only hand back the display string. A row whose file
     // name is not valid UTF-8 recorded the exact OS bytes, so the real file
-    // opens instead of the U+FFFD-melted name.
+    // opens instead of the U+FFFD-melted name. Two such rows melting to one
+    // display are refused rather than guessed at.
     let opened = state
         .downloads
         .recorded_exact_path(&path)
-        .unwrap_or_else(|| PathBuf::from(&path));
+        .map(|exact| exact.unwrap_or_else(|| PathBuf::from(&path)))?;
     // Validated as resolved, opened as given. `canonicalize` is what makes the
     // root check sound, but on Windows it also returns a `\\?\`-prefixed path,
     // and the opener hands that to ShellExecuteW, which does not understand the
@@ -3628,6 +3799,7 @@ mod tests {
         // The three-argument forms take the injected `window` guard param
         // (see ensure_main_window_label).
         assert_async3(enqueue_download);
+        assert_async3(check_download_conflict);
         assert_async2(cancel_job);
         assert_async2(cancel_all_jobs);
         assert_async2(pause_job);
@@ -3707,6 +3879,25 @@ mod tests {
             hits, 1,
             "and exactly once — every other path must borrow the shared client"
         );
+        // The test-only proxy-free client is the one other constructor; its
+        // spelling is counted too, so a third constructor fails here.
+        let helper = ["reqwest::Client", "Builder::new()"].concat();
+        let helper_files: Vec<&String> =
+            sources.iter().filter(|src| src.contains(&helper)).collect();
+        assert_eq!(
+            helper_files.len(),
+            1,
+            "exactly one file may construct a second client: the test-only proxy-free helper"
+        );
+        assert!(
+            helper_files[0].contains("fn test_http_client()"),
+            "and it must be the cfg(test) helper in lib.rs"
+        );
+        let helper_hits: usize = sources.iter().map(|src| src.matches(&helper).count()).sum();
+        assert_eq!(
+            helper_hits, 1,
+            "the test-only constructor appears exactly once"
+        );
     }
 
     #[test]
@@ -3757,9 +3948,9 @@ mod tests {
             "build_app_state must wire the manager's settings handle into AppState"
         );
         let save_body = src
-            .split("pub fn save_settings(")
+            .split("fn save_settings_impl(")
             .nth(1)
-            .expect("save_settings present")
+            .expect("save_settings_impl present")
             .split("\n}")
             .next()
             .unwrap()
@@ -3771,6 +3962,18 @@ mod tests {
         assert!(
             !save_body.contains("*state"),
             "save_settings must not write a second settings copy directly — the manager's update_settings owns the single shared storage"
+        );
+        let wrapper_body = src
+            .split("pub fn save_settings(")
+            .nth(1)
+            .expect("save_settings present")
+            .split("\n}")
+            .next()
+            .unwrap()
+            .to_string();
+        assert!(
+            wrapper_body.contains("save_settings_impl(&state, settings)"),
+            "the window-guarded command must delegate its whole body to the impl"
         );
     }
 
@@ -3862,8 +4065,8 @@ mod tests {
         let src = include_str!("commands.rs");
         assert_eq!(
             src.matches(&needle).count(),
-            19,
-            "exactly nineteen commands must guard on the caller's window label"
+            20,
+            "exactly twenty commands must guard on the caller's window label"
         );
     }
 
@@ -3911,30 +4114,52 @@ mod tests {
     #[test]
     fn the_graveyard_roundtrips_and_consumes() {
         let graveyard = RecentDeletedJobs::new();
-        graveyard.record(undo_sample(JobStatus::Done), std::time::Instant::now());
-        let restored = graveyard.take("u1", std::time::Instant::now()).unwrap();
+        graveyard.record(
+            undo_sample(JobStatus::Done),
+            None,
+            std::time::Instant::now(),
+        );
+        let (restored, exact) = graveyard.take("u1", std::time::Instant::now()).unwrap();
         assert_eq!(restored.id, "u1");
+        assert_eq!(exact, None);
         // Consumed: a second undo of the same id finds nothing.
         assert!(graveyard.take("u1", std::time::Instant::now()).is_none());
         assert!(graveyard.take("other", std::time::Instant::now()).is_none());
+    }
+
+    /// The entry must carry the exact-bytes record: the job model only has
+    /// the melted display string, so the snapshot is the undo's only path
+    /// back to a non-UTF-8 output.
+    #[test]
+    fn the_graveyard_keeps_the_exact_output_record() {
+        let graveyard = RecentDeletedJobs::new();
+        let raw = b"/save/bad-\xff-name.mp4";
+        graveyard.record(
+            undo_sample(JobStatus::Done),
+            Some(raw.to_vec()),
+            std::time::Instant::now(),
+        );
+        let (restored, exact) = graveyard.take("u1", std::time::Instant::now()).unwrap();
+        assert_eq!(restored.id, "u1");
+        assert_eq!(exact.as_deref(), Some(&raw[..]));
     }
 
     #[test]
     fn graveyard_entries_expire_and_cap() {
         let graveyard = RecentDeletedJobs::new();
         let t0 = std::time::Instant::now();
-        graveyard.record(undo_sample(JobStatus::Done), t0);
+        graveyard.record(undo_sample(JobStatus::Done), None, t0);
         // TTL: an entry at/after its expiry is neither taken nor kept.
         assert!(graveyard.take("u1", t0 + RecentDeletedJobs::TTL).is_none());
-        graveyard.record(undo_sample(JobStatus::Done), t0);
+        graveyard.record(undo_sample(JobStatus::Done), None, t0);
         let mut second = undo_sample(JobStatus::Failed);
         second.id = "u2".into();
-        graveyard.record(second, t0);
+        graveyard.record(second, None, t0);
         // Cap: the oldest entry is evicted when the map overflows.
         for i in 0..RecentDeletedJobs::CAP {
             let mut job = undo_sample(JobStatus::Done);
             job.id = format!("x{i}");
-            graveyard.record(job, t0);
+            graveyard.record(job, None, t0);
         }
         let entries = graveyard
             .entries
@@ -3942,7 +4167,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(entries.len() <= RecentDeletedJobs::CAP);
         assert!(
-            !entries.iter().any(|(id, _, _)| id == "u1"),
+            !entries.iter().any(|(id, _, _, _)| id == "u1"),
             "the oldest entry must be evicted first"
         );
     }
@@ -4397,7 +4622,7 @@ mod tests {
         assert_eq!(ensure_playlist_index_template(t, false), t);
         assert_eq!(
             ensure_playlist_index_template(t, true),
-            "%(title)s [%(id)s] [P%(playlist_index)s].%(ext)s"
+            "%(title)s [%(id)s] [P%(playlist_index)02d].%(ext)s"
         );
         let already = "%(title)s [P%(playlist_index)s].%(ext)s";
         assert_eq!(ensure_playlist_index_template(already, true), already);
@@ -4408,7 +4633,50 @@ mod tests {
         );
         assert_eq!(
             ensure_playlist_index_template(title_only, true),
-            "%(title)s [P%(playlist_index)s].%(ext)s"
+            "%(title)s [P%(playlist_index)02d].%(ext)s"
+        );
+    }
+
+    /// A template that already names the page through a width or default form
+    /// of the token is complete: appending a second marker would render the
+    /// page twice and break the name the settings preview showed.
+    #[test]
+    fn ensure_playlist_index_keeps_every_form_of_the_token() {
+        for already in [
+            "%(playlist_index)03d_%(title)s.%(ext)s",
+            "%(playlist_index|0)03d_%(title)s.%(ext)s",
+            "%(title)s [%(playlist_index|unknown)s].%(ext)s",
+            "%(title)s/%(playlist_index)02d.%(ext)s",
+        ] {
+            assert_eq!(
+                ensure_playlist_index_template(already, true),
+                already,
+                "the token in {already} already names the page"
+            );
+        }
+        // A literal mention outside a token is not a page marker.
+        let literal = "%(title)s playlist_index.%(ext)s";
+        assert_eq!(
+            ensure_playlist_index_template(literal, true),
+            "%(title)s playlist_index [P%(playlist_index)02d].%(ext)s"
+        );
+    }
+
+    /// The appended token must be a form the page-index bake and the preview
+    /// both render, or the delivered name and the prediction diverge again.
+    #[test]
+    fn ensure_playlist_index_token_bakes_to_the_predicted_name() {
+        let template = ensure_playlist_index_template("%(title)s.%(ext)s", true);
+        assert_eq!(template, "%(title)s [P%(playlist_index)02d].%(ext)s");
+        let baked = naming::bake_page_index(&template, 12);
+        assert_eq!(
+            naming::preview_filename(&baked, "T", "BV1", "up", "mp4", 1),
+            naming::preview_filename(&template, "T", "BV1", "up", "mp4", 12),
+            "the baked template must predict the same name as the job template"
+        );
+        assert_eq!(
+            naming::preview_filename(&template, "T", "BV1", "up", "mp4", 12),
+            "T [P12].mp4"
         );
     }
 }
@@ -4475,13 +4743,21 @@ mod openable_roots_delete_tests {
     pub(super) fn state_with_history(
         make_jobs: impl FnOnce(&Path) -> Vec<DownloadJob>,
     ) -> (tempfile::TempDir, AppState) {
+        state_seeded(|root, db| {
+            for job in make_jobs(root) {
+                db.insert_job(&job).unwrap();
+            }
+        })
+    }
+
+    /// App state whose history `seed` fills through the raw `Db` (for rows
+    /// that need more than `insert_job`, such as an exact-bytes record).
+    fn state_seeded(seed: impl FnOnce(&Path, &Db)) -> (tempfile::TempDir, AppState) {
         let root = tempfile::tempdir().unwrap();
         let db = Db::open_with_outcome(&root.path().join("jobs.db"))
             .unwrap()
             .0;
-        for job in make_jobs(root.path()) {
-            db.insert_job(&job).unwrap();
-        }
+        seed(root.path(), &db);
         let (emitter, _rx) = ChannelProgressEmitter::new();
         let settings = AppSettings {
             save_dir: root.path().join("save").to_string_lossy().into(),
@@ -4514,7 +4790,7 @@ mod openable_roots_delete_tests {
             },
             platform: std::sync::Arc::new(crate::platform::BilibiliPlatform::new()),
             youtube_platform: std::sync::Arc::new(crate::platform::YoutubePlatform::new()),
-            http_client: reqwest::Client::new(),
+            http_client: crate::test_http_client(),
             active_resolve_id: AtomicU64::new(0),
             resolve_seq: AtomicU64::new(0),
             active_youtube_resolve_id: AtomicU64::new(0),
@@ -4567,6 +4843,40 @@ mod openable_roots_delete_tests {
         assert!(restore_deleted_job_impl(&state, "job-1").await.is_err());
     }
 
+    /// The undo writes the exact-bytes record back after the re-insert; that
+    /// write must not stamp `updated_at`, or an undone non-UTF-8 completion
+    /// re-dates itself as the newest one while a UTF-8 twin keeps its time
+    /// (the queue orders done rows by `updated_at`).
+    #[tokio::test]
+    async fn undo_restoring_an_exact_record_keeps_the_completion_time() {
+        let (_root, state) = state_seeded(|_root, db| {
+            let mut row = finished_job("exact-timed", Path::new("/save/melted.mp4"));
+            row.updated_at = Some("2026-12-15 11:04:04".into());
+            db.insert_job(&row).unwrap();
+            db.restore_output_path_exact("exact-timed", b"/save/bad-\xff-name.mp4")
+                .unwrap();
+        });
+
+        delete_job_impl(&state, "exact-timed", false).await.unwrap();
+        restore_deleted_job_impl(&state, "exact-timed")
+            .await
+            .unwrap();
+
+        let restored = state.downloads.find("exact-timed").unwrap().unwrap();
+        assert_eq!(
+            restored.updated_at.as_deref(),
+            Some("2026-12-15 11:04:04"),
+            "the record write-back must not re-date the completion"
+        );
+        assert!(
+            state
+                .downloads
+                .recorded_exact_path_for("exact-timed")
+                .is_some(),
+            "the exact-bytes record must still be written back"
+        );
+    }
+
     #[tokio::test]
     async fn file_deletes_are_not_undoable() {
         let (_root, state) = stray_output_job();
@@ -4574,6 +4884,60 @@ mod openable_roots_delete_tests {
         assert!(
             restore_deleted_job_impl(&state, "job-1").await.is_err(),
             "a delete that removed the file must not leave an undo behind"
+        );
+    }
+
+    /// A row whose output name is not UTF-8 can only carry its melted display
+    /// string; the real path lives in the exact-bytes record, so the undo
+    /// must carry that record or the restored row could neither open nor
+    /// delete its own file. (APFS refuses invalid UTF-8 names, so the on-disk
+    /// half uses a real file whose display string stands in for the melt.)
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn undo_restores_the_exact_output_path_record() {
+        use std::os::unix::ffi::OsStrExt;
+        let raw = b"/save/bad-\xff-name.mp4";
+        let melted = String::from_utf8_lossy(raw).into_owned();
+        let (root, state) = state_seeded(|root, db| {
+            let file = root.join("save").join("real output.mp4");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"x").unwrap();
+
+            let mut raw_row = finished_job("exact-raw", Path::new(&melted));
+            raw_row.output_path = Some(melted.clone());
+            db.insert_job(&raw_row).unwrap();
+            db.set_output_path_exact("exact-raw", Some(raw)).unwrap();
+
+            // The webview only ever carries the display string; the record
+            // is what names the file on disk.
+            let mut file_row = finished_job("exact-file", &file);
+            file_row.output_path = Some("melted display.mp4".into());
+            db.insert_job(&file_row).unwrap();
+            db.set_output_path_exact("exact-file", Some(file.as_os_str().as_bytes()))
+                .unwrap();
+        });
+
+        for id in ["exact-raw", "exact-file"] {
+            delete_job_impl(&state, id, false).await.unwrap();
+            restore_deleted_job_impl(&state, id).await.unwrap();
+        }
+        assert_eq!(state.downloads.list().unwrap().len(), 2);
+
+        // The record's raw bytes survive the graveyard intact.
+        let exact = state
+            .downloads
+            .recorded_exact_path(&melted)
+            .expect("one restored row answers to the display")
+            .expect("the restored row must keep its exact-bytes record");
+        assert_eq!(exact.as_os_str().as_bytes(), &raw[..]);
+
+        // Delete-with-file resolves the display string through the record.
+        let real = root.path().join("save").join("real output.mp4");
+        assert!(real.is_file(), "precondition: the output exists");
+        state.downloads.delete("exact-file", true).await.unwrap();
+        assert!(
+            !real.exists(),
+            "delete-with-file must remove the output the record names"
         );
     }
 
@@ -4907,6 +5271,341 @@ mod space_batch_tests {
         args.url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into();
         let err = enqueue_download_impl(&state, args).await.unwrap_err();
         assert!(err.to_string().contains("不匹配"), "got: {err}");
+    }
+
+    /// The BV id keys dedup, skip-existing and the row while yt-dlp downloads
+    /// the URL, so a Bilibili pair that disagrees is refused like YouTube's.
+    #[tokio::test]
+    async fn enqueue_bilibili_rejects_mismatched_video_id() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let mut args = enqueue_args("BV1yy411c7mE", vec![1]);
+        args.url = "https://www.bilibili.com/video/BV1xx411c7mD?p=2".into();
+        let err = enqueue_download_impl(&state, args).await.unwrap_err();
+        assert!(err.to_string().contains("不匹配"), "got: {err}");
+        assert!(
+            state.downloads.list().unwrap().is_empty(),
+            "a refused pair must not leave a row"
+        );
+    }
+
+    /// A b23.tv short link carries no BV id before yt-dlp resolves it, so
+    /// the frontend's id stays the only key there; an agreeing pair passes.
+    #[tokio::test]
+    async fn enqueue_bilibili_short_link_keeps_the_supplied_video_id() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let mut args = enqueue_args("BV1xx411c7mD", vec![1]);
+        args.url = "https://b23.tv/abcdef".into();
+        let job = enqueue_download_impl(&state, args).await.unwrap();
+        assert_eq!(job.video_id, "BV1xx411c7mD");
+
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let job = enqueue_download_impl(&state, enqueue_args("BV1xx411c7mD", vec![2]))
+            .await
+            .unwrap();
+        assert_eq!(
+            job.video_id, "BV1xx411c7mD",
+            "an agreeing pair is keyed by the BV id"
+        );
+    }
+
+    /// The link's BV id is the authoritative key: a direct BV link enqueued
+    /// with an empty payload id must not persist an empty key, and a link that
+    /// carries no BV id (b23.tv, before yt-dlp resolves it) has no key at all
+    /// without a supplied one.
+    #[tokio::test]
+    async fn enqueue_bilibili_derives_the_id_from_the_link_and_refuses_an_id_less_pair() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let mut args = enqueue_args("BV1xx411c7mD", vec![1]);
+        args.video_id = String::new();
+        let job = enqueue_download_impl(&state, args).await.unwrap();
+        assert_eq!(
+            job.video_id, "BV1xx411c7mD",
+            "the link's BV id keys the row"
+        );
+
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let mut args = enqueue_args("BV1xx411c7mD", vec![1]);
+        args.video_id = String::new();
+        args.url = "https://b23.tv/abcdef".into();
+        let err = enqueue_download_impl(&state, args).await.unwrap_err();
+        assert!(err.to_string().contains("缺少视频 ID"), "got: {err}");
+        assert!(
+            state.downloads.list().unwrap().is_empty(),
+            "a keyless pair must not leave a row"
+        );
+    }
+
+    fn conflict_args(url: &str, video_id: &str) -> CheckConflictArgs {
+        CheckConflictArgs {
+            video_id: video_id.into(),
+            page_indexes: vec![1],
+            format_id: "80".into(),
+            audio_format: None,
+            title: "合集".into(),
+            uploader: "up".into(),
+            platform: Some("bilibili".into()),
+            url: Some(url.into()),
+        }
+    }
+
+    /// The id predicts every conflict below, so the check refuses the same
+    /// pairs enqueue refuses instead of predicting from the payload's id.
+    #[tokio::test]
+    async fn check_download_conflict_refuses_a_mismatched_or_keyless_bilibili_pair() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let err = check_download_conflict_impl(
+            &state,
+            conflict_args(
+                "https://www.bilibili.com/video/BV1xx411c7mD",
+                "BV1yy411c7mE",
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("不匹配"), "got: {err}");
+
+        let err = check_download_conflict_impl(&state, conflict_args("https://b23.tv/abcdef", ""))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("缺少视频 ID"), "got: {err}");
+    }
+
+    /// The BV shape is exact and case-sensitive wherever the id comes from,
+    /// and the supplied-id fallback is legitimate only for a b23.tv short
+    /// link, an av page or a legacy payload without a URL. Any other URL must
+    /// carry the BV id itself: a malformed or lowercase `bv` path and the
+    /// home page are refused instead of keying the job on an id that is not
+    /// one.
+    ///
+    /// Value: protects=the BV-shape check and the fallback's scope in
+    /// resolve_bilibili_video_id; fails_when=the fallback accepts any
+    /// non-empty id for a URL without a BV id (AV, home page, lowercase) or
+    /// the loose path extraction keys the job on `BV1`; why_new=the tests
+    /// above cover only a valid BV id and a b23.tv link; seam=none
+    #[test]
+    fn bilibili_video_id_requires_the_bv_shape_wherever_it_comes_from() {
+        let resolve = resolve_bilibili_video_id;
+        // A malformed id in the path is refused, never derived as the key.
+        for (url, id) in [
+            ("https://www.bilibili.com/video/BV1", ""),
+            ("https://www.bilibili.com/video/BV1xx411c7m", "BV1xx411c7m"),
+            ("https://www.bilibili.com/video/BV1xx411c7mDX", ""),
+        ] {
+            let err = resolve(Some(url), id).unwrap_err();
+            assert!(err.to_string().contains("有效的视频链接"), "{url}: {err}");
+        }
+        // Lowercase is refused, not rewritten: Bilibili serves no `bv` page.
+        let err = resolve(
+            Some("https://www.bilibili.com/video/bv1xx411c7mD"),
+            "BV1xx411c7mD",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("有效的视频链接"), "{err}");
+        let err = resolve(Some("https://b23.tv/abcdef"), "bv1xx411c7md").unwrap_err();
+        assert!(err.to_string().contains("视频 ID 无效"), "{err}");
+        // The home page names no video: a well-formed stale id cannot key it.
+        let err = resolve(Some("https://www.bilibili.com/"), "BV1xx411c7mD").unwrap_err();
+        assert!(err.to_string().contains("有效的视频链接"), "{err}");
+        // Only the video paths count as an av page: an `av…` segment on a
+        // list page is not a single video, and a bare b23.tv host is not a
+        // share link either.
+        for url in [
+            "https://www.bilibili.com/list/av1",
+            "https://b23.tv/",
+            "https://www.bilibili.com/video/av170001/extra",
+        ] {
+            let err = resolve(Some(url), "BV1xx411c7mD").unwrap_err();
+            assert!(err.to_string().contains("有效的视频链接"), "{url}: {err}");
+        }
+        // An av page is a single video whose BV id the resolve supplies.
+        assert_eq!(
+            resolve(Some("https://www.bilibili.com/av170001"), "BV1xx411c7mD").unwrap(),
+            "BV1xx411c7mD"
+        );
+        assert_eq!(
+            resolve(
+                Some("https://www.bilibili.com/video/av170001/"),
+                "BV1xx411c7mD"
+            )
+            .unwrap(),
+            "BV1xx411c7mD"
+        );
+        assert_eq!(
+            resolve(
+                Some("https://www.bilibili.com/video/av170001"),
+                "BV1xx411c7mD"
+            )
+            .unwrap(),
+            "BV1xx411c7mD"
+        );
+        let err = resolve(Some("https://www.bilibili.com/video/av170001"), "av170001").unwrap_err();
+        assert!(err.to_string().contains("视频 ID 无效"), "{err}");
+        let err = resolve(Some("https://www.bilibili.com/video/av170001"), "").unwrap_err();
+        assert!(err.to_string().contains("缺少视频 ID"), "{err}");
+        // A b23.tv share code that looks like a BV id is not one: the
+        // supplied id stays the key and is not cross-checked against the code.
+        assert_eq!(
+            resolve(Some("https://b23.tv/BV1GJ411x7h7"), "BV1xx411c7mD").unwrap(),
+            "BV1xx411c7mD"
+        );
+        let err = resolve(Some("https://b23.tv/abcdef"), "not-a-bvid").unwrap_err();
+        assert!(err.to_string().contains("视频 ID 无效"), "{err}");
+        // A legacy conflict payload carries no URL: the id must still be a BV id.
+        assert_eq!(resolve(None, "BV1xx411c7mD").unwrap(), "BV1xx411c7mD");
+        let err = resolve(None, "BV1").unwrap_err();
+        assert!(err.to_string().contains("视频 ID 无效"), "{err}");
+        let err = resolve(None, "").unwrap_err();
+        assert!(err.to_string().contains("缺少视频 ID"), "{err}");
+    }
+
+    /// Through the commands: a malformed BV path, a lowercase bv path and the
+    /// home page are refused at enqueue and at the conflict check, and the
+    /// refused enqueue leaves no row; an av page is keyed by the supplied BV
+    /// id and refuses an `av` number as that id.
+    #[tokio::test]
+    async fn enqueue_and_conflict_refuse_bilibili_urls_that_name_no_video() {
+        let (_root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        for (url, id) in [
+            ("https://www.bilibili.com/video/BV1", ""),
+            (
+                "https://www.bilibili.com/video/bv1xx411c7mD",
+                "BV1xx411c7mD",
+            ),
+            ("https://www.bilibili.com/", "BV1xx411c7mD"),
+        ] {
+            let mut args = enqueue_args("BV1xx411c7mD", vec![1]);
+            args.url = url.into();
+            args.video_id = id.into();
+            let err = enqueue_download_impl(&state, args).await.unwrap_err();
+            assert!(err.to_string().contains("有效的视频链接"), "{url}: {err}");
+            let err = check_download_conflict_impl(&state, conflict_args(url, id))
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("有效的视频链接"), "{url}: {err}");
+        }
+        assert!(
+            state.downloads.list().unwrap().is_empty(),
+            "a refused URL must not leave a row"
+        );
+
+        let mut args = enqueue_args("av170001", vec![1]);
+        args.url = "https://www.bilibili.com/video/av170001".into();
+        let err = enqueue_download_impl(&state, args).await.unwrap_err();
+        assert!(err.to_string().contains("视频 ID 无效"), "{err}");
+
+        let mut args = enqueue_args("BV1xx411c7mD", vec![1]);
+        args.url = "https://www.bilibili.com/video/av170001".into();
+        let job = enqueue_download_impl(&state, args).await.unwrap();
+        assert_eq!(job.video_id, "BV1xx411c7mD");
+        assert_eq!(job.url, "https://www.bilibili.com/video/av170001");
+    }
+
+    /// An empty payload id with a direct BV link is keyed by the link's BV id,
+    /// so the prediction still sees that video's queue row. The row is seeded
+    /// directly: an enqueued one is picked up by a runner on another thread
+    /// and could already be terminal when the check reads it.
+    #[tokio::test]
+    async fn check_download_conflict_derives_the_id_from_the_link() {
+        let queued: DownloadJob = serde_json::from_value(serde_json::json!({
+            "id": "queued",
+            "url": "https://www.bilibili.com/video/BV1xx411c7mD",
+            "video_id": "BV1xx411c7mD",
+            "page_index": 1,
+            "format_id": "80",
+            "title": "合集",
+            "output_template": "%(title)s [%(id)s].%(ext)s",
+            "status": "pending",
+            "progress": 0.0,
+            "error": null,
+            "output_path": null
+        }))
+        .unwrap();
+        let (_root, state) =
+            super::openable_roots_delete_tests::state_with_history(|_| vec![queued]);
+        let conflict = check_download_conflict_impl(
+            &state,
+            conflict_args("https://www.bilibili.com/video/BV1xx411c7mD", ""),
+        )
+        .await
+        .unwrap();
+        assert!(
+            conflict.downloading,
+            "the link's BV id must predict against the queued row"
+        );
+    }
+
+    /// The failure details render the per-item text verbatim, so a raw SQLite cause
+    /// must arrive mapped to the same Chinese copy a thrown error gets.
+    #[tokio::test]
+    async fn bilibili_batch_failures_carry_the_mapped_user_copy() {
+        let (root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        // Hold the write lock from a second connection: the item's first DB
+        // statement fails with SQLITE_BUSY once the 5 s busy timeout rusqlite
+        // arms on open expires.
+        let blocker = rusqlite::Connection::open(root.path().join("jobs.db")).unwrap();
+        blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let args: BilibiliBatchArgs = serde_json::from_value(serde_json::json!({
+            "format_id": "vh1080",
+            "uploader": "up",
+            "items": [{ "bvid": "BV1xx411c7mD", "title": "demo" }]
+        }))
+        .unwrap();
+        let result = bilibili_enqueue_batch_impl(&state, args).await.unwrap();
+        blocker.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(result.enqueued, 0);
+        assert_eq!(result.failed.len(), 1);
+        let failure = &result.failed[0];
+        assert!(
+            failure.error.starts_with("数据库错误"),
+            "a raw SQLite message leaked into 失败明细: {}",
+            failure.error
+        );
+    }
+
+    /// The YouTube loop renders the same verbatim field and must use the
+    /// same mapping; the behaviour is pinned by the lock test below, and this
+    /// source pin guards the call site against a third loop regressing.
+    #[test]
+    fn youtube_batch_failures_use_the_mapped_user_copy() {
+        let src = include_str!("commands.rs").replace("\r\n", "\n");
+        let needle = ["error: e.", "user_message(),"].concat();
+        assert_eq!(
+            src.matches(&needle).count(),
+            2,
+            "both batch loops must map per-item failures to user copy"
+        );
+        let raw = ["error: e.", "to_string(),"].concat();
+        assert!(
+            !src.contains(&raw),
+            "no batch loop may hand a raw Display string to the UI"
+        );
+    }
+
+    /// Same injection as the Bilibili lock test: the write lock held by a
+    /// second connection makes the item's first DB statement fail busy, and
+    /// the rendered failure must be the mapped copy, not the raw SQLite text.
+    #[tokio::test]
+    async fn youtube_batch_failures_carry_the_mapped_user_copy() {
+        let (root, state) = super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        let blocker = rusqlite::Connection::open(root.path().join("jobs.db")).unwrap();
+        blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let args: YoutubeBatchArgs = serde_json::from_value(serde_json::json!({
+            "format_id": "vh1080",
+            "uploader": "List Owner",
+            "items": [{ "video_id": "dQw4w9WgXcQ", "title": "demo" }]
+        }))
+        .unwrap();
+        let result = youtube_enqueue_batch_impl(&state, args).await.unwrap();
+        blocker.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(result.enqueued, 0);
+        assert_eq!(result.failed.len(), 1);
+        let failure = &result.failed[0];
+        assert_eq!(failure.video_id, "dQw4w9WgXcQ");
+        assert!(
+            failure.error.starts_with("数据库错误"),
+            "a raw SQLite message leaked into 失败明细: {}",
+            failure.error
+        );
     }
 
     #[tokio::test]
@@ -6089,7 +6788,7 @@ mod restart_cookie_tests {
             },
             platform: std::sync::Arc::new(crate::platform::BilibiliPlatform::new()),
             youtube_platform: std::sync::Arc::new(crate::platform::YoutubePlatform::new()),
-            http_client: reqwest::Client::new(),
+            http_client: crate::test_http_client(),
             active_resolve_id: AtomicU64::new(0),
             resolve_seq: AtomicU64::new(0),
             active_youtube_resolve_id: AtomicU64::new(0),
@@ -6821,10 +7520,11 @@ mod resolve_orchestrator_tests {
         force: bool,
         request_id: Option<u64>,
     ) -> AppResult<VideoMeta> {
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
         let ctx = ResolveCtx {
             client: &client,
             cookie_header: None,
+            session_rejected: None,
         };
         run_resolve(ResolveTask {
             platform,
@@ -7146,10 +7846,11 @@ mod resolve_orchestrator_tests {
         h.ytdlp_cfg.deno_path = Some(deno);
 
         let platform = crate::platform::YoutubePlatform::new();
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
         let ctx = ResolveCtx {
             client: &client,
             cookie_header: None,
+            session_rejected: None,
         };
         let meta = run_resolve(ResolveTask {
             platform: &platform,
@@ -7321,7 +8022,7 @@ mod bilibili_favorites_command_tests {
             (200, nav_body()),
             (200, video_body()),
         ]);
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
         let folders = bilibili_favorites_folders_for(&client, &auth, server.base_url())
             .await
             .unwrap();
@@ -7368,7 +8069,7 @@ mod bilibili_favorites_command_tests {
 
         let server = TestServer::start(vec![(200, watchlater_body())]);
         let page = bilibili_watchlater_for(
-            &reqwest::Client::new(),
+            &crate::test_http_client(),
             &auth,
             server.base_url(),
             None,
@@ -7418,7 +8119,7 @@ mod bilibili_favorites_command_tests {
         })
         .to_string();
         let server = TestServer::start(vec![(200, body.clone()), (200, body)]);
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
 
         let page = bilibili_watchlater_for(
             &client,
@@ -7465,7 +8166,7 @@ mod bilibili_favorites_command_tests {
         let cache = dir.path().join("cache");
         fs::create_dir_all(&cache).unwrap();
         let auth = AuthManager::new(cache);
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
         let unreachable = "http://127.0.0.1:9";
         assert!(
             crate::bilibili_favorites::is_login_required_error(
@@ -7573,8 +8274,8 @@ mod bilibili_favorites_command_tests {
             ["let session_revision = state.auth.", "session_revision();"].concat();
         assert_eq!(
             src.matches(&revision_needle).count(),
-            3,
-            "each favorites command must capture the session revision before the request"
+            4,
+            "the three favorites commands and resolve_url must capture the session revision before the request"
         );
         assert!(
             src.contains("emit(\"auth://status\", models::AuthStatus::PossiblyExpired)"),
@@ -7583,6 +8284,32 @@ mod bilibili_favorites_command_tests {
         assert!(
             src.contains("auth.mark_possibly_expired(session_revision)"),
             "the helper must guard against stale -101 responses by revision"
+        );
+    }
+
+    /// The resolve fast path falls back to yt-dlp instead of failing, so a
+    /// -101 from view/playurl has no thrown error to branch on: the
+    /// `ResolveCtx` hook is the only way the main download flow can mark a
+    /// dead session, and it must be wired to the same marking helper.
+    #[test]
+    fn resolve_url_reports_a_rejected_session_to_the_auth_manager() {
+        let src = include_str!("commands.rs").replace("\r\n", "\n");
+        let body = src
+            .split("\npub async fn resolve_url(")
+            .nth(1)
+            .expect("resolve_url present")
+            .split("\n}\n")
+            .next()
+            .expect("resolve_url body");
+        assert!(
+            body.contains("session_rejected: Some(&session_rejected)"),
+            "resolve must hand the fast path a session-rejected hook"
+        );
+        assert!(
+            body.contains(
+                "mark_session_possibly_expired(&emit_app, &state.auth, session_revision)"
+            ),
+            "the hook must mark the session for the revision the request started under"
         );
     }
 
@@ -7653,5 +8380,174 @@ mod bilibili_favorites_command_tests {
         );
         assert!(!body.contains("usable_cookies"));
         assert!(!body.contains("materialize_cookies_file_from"));
+    }
+}
+
+/// The auto-update switch's immediate effects live in `save_settings_impl`
+/// (the command itself needs a window); a fake backend observes the service
+/// the switch drives.
+#[cfg(test)]
+mod save_settings_tests {
+    use super::*;
+    use crate::updater::{
+        InstallFailure, UpdateBackend, UpdateCandidate, UpdateHost, UpdatePhase, UpdateStatus,
+        UpdateTimeouts, UpdaterService,
+    };
+    use std::time::Duration;
+
+    struct SilentHost;
+
+    impl UpdateHost for SilentHost {
+        fn emit(&self, _status: &UpdateStatus) {}
+
+        fn restart(&self) {}
+
+        fn active_jobs(&self) -> Result<u32, String> {
+            Ok(0)
+        }
+    }
+
+    /// Every check finds an update; the download either hangs forever (the
+    /// phase stays Downloading until the switch discards it) or completes
+    /// at once (the phase reaches Ready).
+    struct FakeBackend {
+        hang_download: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl UpdateBackend for FakeBackend {
+        async fn check(&self, _timeout: Duration) -> Result<Option<UpdateCandidate>, String> {
+            Ok(Some(UpdateCandidate {
+                version: "9.9.9".into(),
+                notes: None,
+                handle: Arc::new(()),
+            }))
+        }
+
+        async fn download(
+            &self,
+            _candidate: &UpdateCandidate,
+            _on_chunk: Box<dyn FnMut(usize, Option<u64>) + Send>,
+            _timeout: Duration,
+        ) -> Result<Vec<u8>, String> {
+            if self.hang_download {
+                return std::future::pending().await;
+            }
+            Ok(vec![1, 2, 3])
+        }
+
+        fn install(
+            &self,
+            _candidate: &UpdateCandidate,
+            _bytes: &[u8],
+        ) -> Result<(), InstallFailure> {
+            Err(InstallFailure::Retry("not in this test".into()))
+        }
+    }
+
+    /// A supported service whose update check already found a candidate and
+    /// auto-update is off: the state the settings page starts from.
+    async fn state_with_available_update(hang_download: bool) -> (tempfile::TempDir, AppState) {
+        let (root, mut state) =
+            super::openable_roots_delete_tests::state_with_history(|_| Vec::new());
+        state.updater = Arc::new(UpdaterService::new(
+            "0.4.10".into(),
+            true,
+            Arc::clone(&state.settings),
+            Arc::new(SilentHost),
+            Arc::new(FakeBackend { hang_download }),
+            UpdateTimeouts::default(),
+        ));
+        let status = state.updater.check(false).await.unwrap();
+        assert_eq!(status.phase, UpdatePhase::Available);
+        assert!(
+            !status.auto_update_enabled,
+            "precondition: the switch is off"
+        );
+        (root, state)
+    }
+
+    fn save_with_auto_update(state: &AppState, enabled: bool) {
+        let mut next = state.settings.lock().unwrap().clone();
+        next.auto_update_enabled = enabled;
+        save_settings_impl(state, next).unwrap();
+    }
+
+    async fn wait_for_phase(updater: &UpdaterService, phase: UpdatePhase) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = updater.snapshot();
+            if status.phase == phase {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {phase:?}; saw {:?}",
+                status.phase
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Turning the switch on with an update already known starts its
+    /// download at once; turning it off discards the in-flight download
+    /// and the service returns to Available.
+    #[tokio::test]
+    async fn switch_on_starts_the_download_and_switch_off_discards_it() {
+        let (_root, state) = state_with_available_update(true).await;
+
+        save_with_auto_update(&state, true);
+        assert_eq!(
+            state.updater.snapshot().phase,
+            UpdatePhase::Downloading,
+            "switching on must start the known update's download immediately"
+        );
+
+        save_with_auto_update(&state, false);
+        assert_eq!(
+            state.updater.snapshot().phase,
+            UpdatePhase::Available,
+            "switching off must discard the in-flight download"
+        );
+    }
+
+    /// A package that finished downloading (Ready) is discarded by the same
+    /// switch: nothing the user declined stays staged for install.
+    #[tokio::test]
+    async fn switch_off_discards_a_ready_package() {
+        let (_root, state) = state_with_available_update(false).await;
+
+        save_with_auto_update(&state, true);
+        wait_for_phase(&state.updater, UpdatePhase::Ready).await;
+
+        save_with_auto_update(&state, false);
+        assert_eq!(
+            state.updater.snapshot().phase,
+            UpdatePhase::Available,
+            "switching off must discard the ready package"
+        );
+        assert!(
+            state.updater.request_install(true).is_err(),
+            "a discarded package must leave nothing to install"
+        );
+    }
+
+    /// A save that leaves the switch alone must not touch the download
+    /// state: with auto-update off, a manually downloaded package (Ready)
+    /// survives an unrelated settings save — the switch is the sole trigger.
+    #[tokio::test]
+    async fn an_unrelated_save_leaves_the_update_state_alone() {
+        let (_root, state) = state_with_available_update(false).await;
+        state.updater.start_download().unwrap();
+        wait_for_phase(&state.updater, UpdatePhase::Ready).await;
+
+        let mut other = state.settings.lock().unwrap().clone();
+        other.skip_existing = !other.skip_existing;
+        save_settings_impl(&state, other).unwrap();
+        assert_eq!(
+            state.updater.snapshot().phase,
+            UpdatePhase::Ready,
+            "only the switch may discard a ready package"
+        );
     }
 }

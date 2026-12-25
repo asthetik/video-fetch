@@ -979,8 +979,9 @@ pub(crate) async fn fetch_watch_later_at(
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Receiver, channel};
+    use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
@@ -997,6 +998,7 @@ pub(crate) mod test_support {
         base: String,
         requests: Mutex<Receiver<RecordedRequest>>,
         handle: Option<JoinHandle<()>>,
+        closed: Arc<AtomicBool>,
     }
 
     impl TestServer {
@@ -1004,10 +1006,15 @@ pub(crate) mod test_support {
             let server = Server::http("127.0.0.1:0").expect("bind test server");
             let addr = server.server_addr().to_ip().expect("ip address");
             let (tx, rx) = channel();
+            let closed = Arc::new(AtomicBool::new(false));
+            let closed_in = Arc::clone(&closed);
             let handle = std::thread::spawn(move || {
                 for (status, body) in responses {
                     let deadline = Instant::now() + Duration::from_secs(10);
                     let request = loop {
+                        if closed_in.load(Ordering::Acquire) {
+                            break None;
+                        }
                         match server.recv_timeout(Duration::from_millis(50)) {
                             Ok(Some(request)) => break Some(request),
                             Ok(None) if Instant::now() < deadline => {}
@@ -1043,6 +1050,7 @@ pub(crate) mod test_support {
                 base: format!("http://{addr}"),
                 requests: Mutex::new(rx),
                 handle: Some(handle),
+                closed,
             }
         }
 
@@ -1057,10 +1065,23 @@ pub(crate) mod test_support {
                 .recv_timeout(Duration::from_secs(5))
                 .expect("request recorded")
         }
+
+        /// The next recorded request, or None when none arrives within
+        /// `wait`: how a test pins that a path stopped issuing requests.
+        pub(crate) fn next_within(&self, wait: Duration) -> Option<RecordedRequest> {
+            self.requests
+                .lock()
+                .expect("test server receiver lock")
+                .recv_timeout(wait)
+                .ok()
+        }
     }
 
     impl Drop for TestServer {
         fn drop(&mut self) {
+            // Stops the handler without waiting out the deadline of an
+            // unconsumed scripted response.
+            self.closed.store(true, Ordering::Release);
             if let Some(handle) = self.handle.take() {
                 let _ = handle.join();
             }
@@ -1074,6 +1095,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     fn keys() -> WbiKeys {
         WbiKeys {
@@ -1681,7 +1703,7 @@ mod tests {
     #[tokio::test]
     async fn fetch_nav_sends_cookie_and_parses_logged_in_payload() {
         let server = TestServer::start(vec![(200, nav_json(0, true).to_string())]);
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
         let nav = fetch_nav_at(&client, server.base_url(), Some("SESSDATA=secret"))
             .await
             .unwrap();
@@ -1701,7 +1723,7 @@ mod tests {
     #[tokio::test]
     async fn fetch_nav_guest_minus_101_returns_context_with_keys_but_logged_out() {
         let server = TestServer::start(vec![(200, nav_json(-101, false).to_string())]);
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
         let nav = fetch_nav_at(&client, server.base_url(), Some("SESSDATA=expired"))
             .await
             .unwrap();
@@ -1721,7 +1743,7 @@ mod tests {
             json!({"code": 0, "data": {"list": [{"id": 9, "title": "fav", "attr": 0}]}})
                 .to_string(),
         )]);
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
         let folders = fetch_favorite_folders_at(
             &client,
             server.base_url(),
@@ -1752,7 +1774,7 @@ mod tests {
                     .to_string(),
             ),
         ]);
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
         let folders = fetch_favorite_folders_at(
             &client,
             server.base_url(),
@@ -1788,7 +1810,7 @@ mod tests {
                     .to_string(),
             ),
         ]);
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
         let folders = fetch_favorite_folders_at(
             &client,
             server.base_url(),
@@ -1830,7 +1852,7 @@ mod tests {
             ),
         ]);
         let query = validate_favorite_query(123, 1, None, None).unwrap();
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
         let page = fetch_favorite_videos_at(
             &client,
             server.base_url(),
@@ -1848,6 +1870,141 @@ mod tests {
         assert!(retry.url.contains("w_rid="));
     }
 
+    fn forbidden_body() -> String {
+        json!({"code": -403, "message": "forbidden"}).to_string()
+    }
+
+    const FORBIDDEN_COPY: &str = "无权访问该收藏夹，或系统时间不准确，请检查后重试";
+
+    /// Waits long enough for a request the client already sent to be
+    /// recorded, short enough not to slow the passing case.
+    fn no_more_requests(server: &TestServer, why: &str) {
+        assert!(
+            server.next_within(Duration::from_millis(100)).is_none(),
+            "{why}"
+        );
+    }
+
+    /// A -403 the one fresh-key retry cannot clear ends as the API error.
+    /// The two spare responses exist for a loop that lost its retry bound:
+    /// it would consume them, and the fourth recorded request is what pins
+    /// the bound.
+    #[tokio::test]
+    async fn fetch_folders_persistent_forbidden_ends_with_the_api_error_after_one_retry() {
+        let server = TestServer::start(vec![
+            (200, forbidden_body()),
+            (200, nav_json(0, true).to_string()),
+            (200, forbidden_body()),
+            (200, nav_json(0, true).to_string()),
+            (200, forbidden_body()),
+        ]);
+        let client = crate::test_http_client();
+        let err = fetch_favorite_folders_at(
+            &client,
+            server.base_url(),
+            None,
+            42,
+            Some("SESSDATA=secret"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), FORBIDDEN_COPY);
+        assert_eq!(
+            server.next().url,
+            format!("{FAVORITES_FOLDERS_PATH}?up_mid=42")
+        );
+        assert_eq!(server.next().url, NAV_PATH);
+        let retry = server.next();
+        assert!(retry.url.starts_with(FAVORITES_FOLDERS_PATH));
+        assert!(retry.url.contains("w_rid="));
+        no_more_requests(
+            &server,
+            "a -403 that persists past the fresh-key retry must end as the API error, not loop nav and list",
+        );
+    }
+
+    /// A failed nav refresh yields no keys: the original -403 is reported as
+    /// is and the stale (here: absent) keys are not retried.
+    #[tokio::test]
+    async fn fetch_folders_forbidden_with_a_failing_nav_reports_the_api_error_without_retry() {
+        let server = TestServer::start(vec![
+            (200, forbidden_body()),
+            (412, "<html>blocked</html>".to_string()),
+        ]);
+        let client = crate::test_http_client();
+        let err = fetch_favorite_folders_at(
+            &client,
+            server.base_url(),
+            None,
+            42,
+            Some("SESSDATA=secret"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), FORBIDDEN_COPY);
+        assert_eq!(
+            server.next().url,
+            format!("{FAVORITES_FOLDERS_PATH}?up_mid=42")
+        );
+        assert_eq!(server.next().url, NAV_PATH);
+        no_more_requests(&server, "without fresh keys there is nothing to retry with");
+    }
+
+    #[tokio::test]
+    async fn fetch_videos_persistent_forbidden_ends_with_the_api_error_after_one_retry() {
+        let server = TestServer::start(vec![
+            (200, forbidden_body()),
+            (200, nav_json(0, true).to_string()),
+            (200, forbidden_body()),
+            (200, nav_json(0, true).to_string()),
+            (200, forbidden_body()),
+        ]);
+        let query = validate_favorite_query(123, 1, None, None).unwrap();
+        let client = crate::test_http_client();
+        let err = fetch_favorite_videos_at(
+            &client,
+            server.base_url(),
+            None,
+            &query,
+            Some("SESSDATA=secret"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), FORBIDDEN_COPY);
+        assert!(server.next().url.starts_with(FAVORITES_VIDEOS_PATH));
+        assert_eq!(server.next().url, NAV_PATH);
+        let retry = server.next();
+        assert!(retry.url.starts_with(FAVORITES_VIDEOS_PATH));
+        assert!(retry.url.contains("w_rid="));
+        no_more_requests(
+            &server,
+            "a -403 that persists past the fresh-key retry must end as the API error, not loop nav and list",
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_videos_forbidden_with_a_failing_nav_reports_the_api_error_without_retry() {
+        let server = TestServer::start(vec![
+            (200, forbidden_body()),
+            (412, "<html>blocked</html>".to_string()),
+        ]);
+        let query = validate_favorite_query(123, 1, None, None).unwrap();
+        let client = crate::test_http_client();
+        let err = fetch_favorite_videos_at(
+            &client,
+            server.base_url(),
+            None,
+            &query,
+            Some("SESSDATA=secret"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), FORBIDDEN_COPY);
+        assert!(server.next().url.starts_with(FAVORITES_VIDEOS_PATH));
+        assert_eq!(server.next().url, NAV_PATH);
+        no_more_requests(&server, "without fresh keys there is nothing to retry with");
+    }
+
     #[tokio::test]
     async fn fetch_folders_signs_up_mid_with_exact_query_bytes() {
         let server = TestServer::start(vec![(
@@ -1855,7 +2012,7 @@ mod tests {
             json!({"code": 0, "data": {"list": [{"id": 9, "title": "fav", "media_count": 3, "attr": 0}]}})
                 .to_string(),
         )]);
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
         let folders = fetch_favorite_folders_at(
             &client,
             server.base_url(),
@@ -1894,7 +2051,7 @@ mod tests {
             .to_string(),
         )]);
         let query = validate_favorite_query(123, 2, Some("view"), Some(" 猫 & 狗+1 ")).unwrap();
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
         let page = fetch_favorite_videos_at(
             &client,
             server.base_url(),
@@ -1945,7 +2102,7 @@ mod tests {
             })
         );
         let server = TestServer::start(vec![(200, body)]);
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
         let page = fetch_watch_later_at(&client, server.base_url(), Some("SESSDATA=secret"))
             .await
             .unwrap();
@@ -1961,7 +2118,7 @@ mod tests {
     #[tokio::test]
     async fn http_412_non_json_maps_to_risk_error_without_leaking_cookie_in_logs() {
         let server = TestServer::start(vec![(412, "<html>blocked</html>".into())]);
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
         let buf = LogBuf::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(buf.clone())
@@ -1988,7 +2145,7 @@ mod tests {
             200,
             json!({"code": -403, "message": "private https://example.com/x\nnext"}).to_string(),
         )]);
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
         let buf = LogBuf::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(buf.clone())

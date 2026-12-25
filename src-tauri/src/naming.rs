@@ -1,5 +1,7 @@
+use std::fmt::Write as _;
 use std::path::Path;
 
+use chrono::format::{Item, StrftimeItems};
 use chrono::{DateTime, Local};
 
 /// Video container extensions this app may produce (also used to spot the work-dir product).
@@ -53,16 +55,29 @@ pub fn validate_output_template(template: &str) -> Result<(), String> {
         return Err("文件名模板不能为空".into());
     }
     validate_path_shape(trimmed)?;
+    reject_trailing_separator(trimmed)?;
     validate_template_fields(trimmed)?;
     // The `>` formats are baked to literals before the template reaches
     // yt-dlp, so everything above only sees what was typed by hand. Bake with
     // any date and check the result too: `%(timestamp>/tmp/evil)s_…` becomes
     // an absolute path, and `output_dir.join` discards the work directory
-    // entirely for an absolute argument. The date itself does not matter —
-    // the shape is what is being checked.
+    // entirely for an absolute argument; `%(timestamp>%Y/)s` bakes into a
+    // trailing separator. The date itself does not matter — the shape is what
+    // is being checked.
     let baked = bake_local_datetime_tokens(trimmed, &Local::now());
     if baked != trimmed {
         validate_path_shape(&baked)?;
+        reject_trailing_separator(&baked)?;
+    }
+    Ok(())
+}
+
+/// A trailing separator names a directory, not a file: yt-dlp cannot deliver
+/// it, and the preview's empty last segment would diverge from the copy
+/// numbering that appends to the template's end.
+fn reject_trailing_separator(path: &str) -> Result<(), String> {
+    if path.ends_with(['/', '\\']) {
+        return Err("文件名模板不能以路径分隔符结尾".into());
     }
     Ok(())
 }
@@ -102,13 +117,19 @@ const ALLOWED_TEMPLATE_FIELDS: &[&str] = &[
 /// so the file lands above the work directory (verified against the pinned
 /// 2026.08.19 build). A `>` format is checked as well — it is baked to a
 /// literal before yt-dlp runs, so `%(timestamp>..)s` turns into a real `..`.
+///
+/// A `>` format is accepted only on a field the bake expands (verified
+/// against the pinned 2026.12.12 build). yt-dlp ends every token at the first
+/// `)`, so `%(timestamp|0>%Y (%H))s` is a KeyError there, and it reads the
+/// text after a `|default` as part of the default: `%(timestamp|0>%Y)s`
+/// expands to the raw epoch and `%(title>%Y)s` to `NA`. The default is
+/// dropped, because the bake always has a value to render.
 fn validate_template_fields(template: &str) -> Result<(), String> {
     let mut rest = template;
-    while let Some(start) = rest.find("%(") {
+    while let Some(start) = next_token_start(rest) {
         let after = &rest[start + 2..];
-        let close = after
-            .find(')')
-            .ok_or_else(|| "文件名模板里有未闭合的 %(...) 字段".to_string())?;
+        let close =
+            token_close(after).ok_or_else(|| "文件名模板里有未闭合的 %(...) 字段".to_string())?;
         let inner = &after[..close];
         let (field, format) = match inner.split_once('>') {
             Some((field, format)) => (field, Some(format)),
@@ -134,14 +155,94 @@ fn validate_template_fields(template: &str) -> Result<(), String> {
         {
             return Err(format!("文件名模板的默认值不能是路径：%({inner})s"));
         }
-        if let Some(format) = format
-            && format.contains("..")
-        {
-            return Err(format!("文件名模板的日期格式不能包含 ..：%({inner})s"));
+        if let Some(format) = format {
+            if format.contains("..") {
+                return Err(format!("文件名模板的日期格式不能包含 ..：%({inner})s"));
+            }
+            if !is_baked_datetime_field(field) {
+                return Err(format!("文件名模板不支持字段 %({inner})s"));
+            }
+            // Chrono renders the format, and `to_string()` on a render it
+            // fails panics; yt-dlp refuses the token unbaked.
+            if !datetime_format_renders(format) {
+                return Err(format!("文件名模板的日期格式无效：%({inner})s"));
+            }
         }
         rest = &after[close + 1..];
     }
     Ok(())
+}
+
+/// Offset of the next `%(` that opens a token in `text`, or `None`. A `%%`
+/// pair is a literal percent for yt-dlp (its token regex starts at a `%` not
+/// preceded by one, and the pair collapses to one `%`), so `%%(title)s` is
+/// text, not a field: `%%%(title)s` is a token, `%%(title)s` is not.
+fn next_token_start(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            i += 1;
+        } else if bytes.get(i + 1) == Some(&b'%') {
+            i += 2;
+        } else if bytes.get(i + 1) == Some(&b'(') {
+            return Some(i);
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// Offset of the `)` closing the token that starts at `after` (the text
+/// following `%(`), or `None` when the token is unclosed. yt-dlp ends every
+/// token at the first `)` and cannot expand a `>` token containing one, so
+/// the app's own `>` token (a `>` before the first `)`) ends at the first `)`
+/// followed by the `s` conversion the bake requires, which lets its chrono
+/// format contain parentheses. Every other token ends at the first `)`.
+/// Validation and the bake share this boundary, so the format checked is the
+/// format rendered.
+fn token_close(after: &str) -> Option<usize> {
+    let first = after.find(')')?;
+    if after[..first].contains('>') {
+        after.find(")s")
+    } else {
+        Some(first)
+    }
+}
+
+/// Fields whose `>` format the app bakes with chrono before yt-dlp runs.
+const BAKED_DATETIME_FIELDS: &[&str] = &["timestamp", "release_timestamp", "epoch", "upload_date"];
+
+fn is_baked_datetime_field(field: &str) -> bool {
+    BAKED_DATETIME_FIELDS.contains(&field)
+}
+
+/// True when `StrftimeItems` understands every spec in `fmt`: it yields
+/// `Item::Error` for each one it does not, and formatting stops with an error
+/// on the first of them.
+fn chrono_parses(fmt: &str) -> bool {
+    !StrftimeItems::new(fmt).any(|item| matches!(item, Item::Error))
+}
+
+/// True when the bake renders `fmt` on a local timestamp, the only `>` format
+/// a template may carry. Parsing is not enough: a spec chrono accepts for
+/// parsing only (`%#z` yields an item with no formatting arm) fails when a
+/// `DateTime<Local>` is formatted, and yt-dlp refuses an unbaked `>` token,
+/// so the check is the rendering itself.
+fn datetime_format_renders(fmt: &str) -> bool {
+    chrono_parses(fmt) && format_datetime(&Local::now(), fmt).is_some()
+}
+
+/// `when` rendered with a chrono `>` format, or `None` when chrono rejects
+/// the spec. Validation refuses such a spec up front; a template that reaches
+/// the bake anyway keeps its token instead of panicking. yt-dlp does not
+/// expand that token: it ends every token at the first `)` and takes the `>`
+/// text for a field name, so it refuses the whole template (KeyError).
+fn format_datetime(when: &DateTime<Local>, fmt: &str) -> Option<String> {
+    let mut out = String::new();
+    write!(out, "{}", when.format(fmt)).ok()?;
+    Some(out)
 }
 
 /// True for OS-absolute paths and for Unix-style roots that Windows does not
@@ -158,7 +259,10 @@ fn looks_like_absolute_path(template: &str) -> bool {
 }
 
 /// Replace datetime tokens with a concrete local-time string so yt-dlp does not
-/// expand `timestamp` in UTC.
+/// expand `timestamp` in UTC. A `%%` pair is left for yt-dlp to collapse, and
+/// a literal `%` in a rendered format is doubled: yt-dlp reads a lone `%` as
+/// the start of a token or an escape, so `%(timestamp>%%)s` has to reach it
+/// as `%%` to name a file with one percent.
 pub fn bake_local_datetime_tokens(template: &str, when: &DateTime<Local>) -> String {
     expand_datetime_tokens(template, when)
 }
@@ -175,30 +279,45 @@ fn expand_datetime_tokens(template: &str, when: &DateTime<Local>) -> String {
     let mut copied = 0;
     let mut i = 0;
     while i < bytes.len() {
+        if bytes[i] == b'%' && bytes.get(i + 1) == Some(&b'%') {
+            // A literal percent pair: no token starts inside it, and the
+            // pair as a whole is yt-dlp's text.
+            i += 2;
+            continue;
+        }
         if bytes[i] == b'%'
             && i + 1 < bytes.len()
             && bytes[i + 1] == b'('
-            && let Some(rel_end) = template[i + 2..].find(")s")
+            && let Some(rel_close) = token_close(&template[i + 2..])
         {
-            let inner = &template[i + 2..i + 2 + rel_end];
-            let token_end = i + 2 + rel_end + 2;
-            if let Some((field, fmt)) = inner.split_once('>') {
-                if matches!(
-                    field,
-                    "timestamp" | "release_timestamp" | "epoch" | "upload_date"
-                ) {
+            // The same token boundary `validate_template_fields` reads, so
+            // the `>` format baked here is exactly the one validation checked
+            // with chrono. Only the `s` conversion is baked.
+            let inner = &template[i + 2..i + 2 + rel_close];
+            let close_end = i + 2 + rel_close + 1;
+            if bytes.get(close_end) == Some(&b's') {
+                let token_end = close_end + 1;
+                if let Some((field, fmt)) = inner.split_once('>') {
+                    // `%(field|default>fmt)s`: the bake always has a value,
+                    // so the default never applies and is dropped, as the
+                    // preview drops it.
+                    let field = field.split('|').next().unwrap_or(field);
+                    if is_baked_datetime_field(field)
+                        && let Some(formatted) = format_datetime(when, fmt)
+                    {
+                        out.push_str(&template[copied..i]);
+                        out.push_str(&escape_template_percent(&formatted));
+                        i = token_end;
+                        copied = i;
+                        continue;
+                    }
+                } else if inner == "upload_date" || inner == "timestamp" {
                     out.push_str(&template[copied..i]);
-                    out.push_str(&when.format(fmt).to_string());
+                    out.push_str(&when.format("%Y-%m-%dT%H-%M-%S").to_string());
                     i = token_end;
                     copied = i;
                     continue;
                 }
-            } else if inner == "upload_date" || inner == "timestamp" {
-                out.push_str(&template[copied..i]);
-                out.push_str(&when.format("%Y-%m-%dT%H-%M-%S").to_string());
-                i = token_end;
-                copied = i;
-                continue;
             }
         }
         i += 1;
@@ -207,14 +326,42 @@ fn expand_datetime_tokens(template: &str, when: &DateTime<Local>) -> String {
     out
 }
 
-/// True when `template` contains the per-video identity token `%(id)s`.
+/// `literal` with every `%` doubled, so yt-dlp's template read leaves one
+/// `%` per pair and starts no token inside the literal.
+fn escape_template_percent(literal: &str) -> String {
+    literal.replace('%', "%%")
+}
+
+/// Replace every `%(playlist_index)…` token with `page_index` rendered by
+/// the token's own spec — the value [`preview_filename`] predicts with. A
+/// download run is one video (`--no-playlist`), where yt-dlp has no
+/// playlist and writes `NA` for the field. A token
+/// [`substitute_fields`] cannot reproduce stays verbatim for yt-dlp.
+pub fn bake_page_index(template: &str, page_index: u32) -> String {
+    substitute_fields(
+        template,
+        |field| (field == "playlist_index").then_some(FieldValue::Number(page_index)),
+        false,
+    )
+}
+
+/// True when `template` contains the per-video identity token `%(id)s`. A
+/// `%%(id)s` pair is literal text for yt-dlp — the filename it names carries
+/// no id — so only a token the scan opens counts.
 ///
 /// Only an identity-bearing template predicts one filename for one video; a
 /// title-only template maps distinct videos sharing a title to the same
 /// predicted path, so callers must not treat a file at that path as proof
 /// that the video exists.
 pub fn template_has_video_identity(template: &str) -> bool {
-    template.contains("%(id)s")
+    let mut rest = template;
+    while let Some(start) = next_token_start(rest) {
+        if rest[start + 2..].starts_with("id)s") {
+            return true;
+        }
+        rest = &rest[start + 1..];
+    }
+    false
 }
 
 pub fn preview_filename(
@@ -246,17 +393,26 @@ pub fn preview_filename_at(
     when: &DateTime<Local>,
 ) -> String {
     let mut out = expand_datetime_tokens(template, when);
-    let replacements = [
-        ("%(title)s", yt_dlp_value_sanitize(title)),
-        ("%(id)s", yt_dlp_value_sanitize(id)),
-        ("%(uploader)s", yt_dlp_value_sanitize(uploader)),
-        ("%(ext)s", yt_dlp_value_sanitize(ext)),
-        ("%(playlist_index)s", playlist_index.to_string()),
-        ("%(playlist_index)03d", format!("{:03}", playlist_index)),
-    ];
-    for (token, value) in replacements {
-        out = out.replace(token, &value);
-    }
+    // Substituted values get yt-dlp's own field sanitizing before the token's
+    // format spec applies, as in `prepare_outtmpl(sanitize=True)`.
+    let (title, id, uploader, ext) = (
+        yt_dlp_value_sanitize(title),
+        yt_dlp_value_sanitize(id),
+        yt_dlp_value_sanitize(uploader),
+        yt_dlp_value_sanitize(ext),
+    );
+    out = substitute_fields(
+        &out,
+        |field| match field {
+            "title" => Some(FieldValue::Text(title.clone())),
+            "id" => Some(FieldValue::Text(id.clone())),
+            "uploader" => Some(FieldValue::Text(uploader.clone())),
+            "ext" => Some(FieldValue::Text(ext.clone())),
+            "playlist_index" => Some(FieldValue::Number(playlist_index)),
+            _ => None,
+        },
+        true,
+    );
     // Keep '/' as the directory separator from the template. Per segment:
     // the app's escape guard first (a dot segment must never survive, on any
     // platform, whatever the later layers would do with it), then yt-dlp's
@@ -273,6 +429,205 @@ pub fn preview_filename_at(
         })
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// A field value the preview substitutes, before the token's format spec
+/// applies: only a number takes a numeric spec.
+enum FieldValue {
+    Text(String),
+    Number(u32),
+}
+
+/// Replace every `%(field|default)SPEC` token that `value_of` resolves with
+/// the text yt-dlp (pinned 2026.12.12) writes for it. The default only
+/// applies to a missing value, which never happens for these fields, so it is
+/// dropped. A `>` inside the token belongs to the datetime bake or to
+/// yt-dlp, and a spec [`format_field`] cannot reproduce must stay visible
+/// rather than predict a wrong name, so both keep the token verbatim. A `%%`
+/// pair is yt-dlp's literal percent, so no token starts inside it
+/// (`%%(title)s` is text). With `collapse_literals` the template text copied
+/// verbatim becomes the name yt-dlp writes, one `%` per pair; substituted
+/// field values are never collapsed, since yt-dlp inserts them as they are.
+fn substitute_fields(
+    template: &str,
+    value_of: impl Fn(&str) -> Option<FieldValue>,
+    collapse_literals: bool,
+) -> String {
+    let bytes = template.as_bytes();
+    let mut out = String::with_capacity(template.len());
+    // Verbatim span copy, as in `expand_datetime_tokens`.
+    let mut copied = 0;
+    let mut i = 0;
+    while i + 2 < bytes.len() {
+        if bytes[i] == b'%' && bytes[i + 1] == b'%' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'%'
+            && bytes[i + 1] == b'('
+            && let Some(rel_close) = template[i + 2..].find(')')
+        {
+            let inner = &template[i + 2..i + 2 + rel_close];
+            let spec = &template[i + 2 + rel_close + 1..];
+            let expanded = if inner.contains('>') {
+                None
+            } else {
+                let (field, default) = inner.split_once('|').unwrap_or((inner, "NA"));
+                value_of(field).and_then(|value| format_field(spec, &value, default))
+            };
+            if let Some((text, spec_len)) = expanded {
+                push_literal(&mut out, &template[copied..i], collapse_literals);
+                out.push_str(&text);
+                i = i + 2 + rel_close + 1 + spec_len;
+                copied = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    push_literal(&mut out, &template[copied..], collapse_literals);
+    out
+}
+
+/// Copy a verbatim template span into `out`, collapsing its `%%` pairs when
+/// the result is the final filename rather than a template for yt-dlp.
+fn push_literal(out: &mut String, text: &str, collapse: bool) {
+    if collapse {
+        out.push_str(&collapse_escaped_percent(text));
+    } else {
+        out.push_str(text);
+    }
+}
+
+/// `text` with each `%%` pair replaced by one `%`, paired left to right: the
+/// way yt-dlp's template read and `%` formatting leave a literal percent pair
+/// in the final name (`%%%%` → `%%`, `%%%(title)s` → `%` plus the title).
+fn collapse_escaped_percent(text: &str) -> String {
+    if !text.contains("%%") {
+        return text.to_string();
+    }
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'%' && bytes[i + 1] == b'%' {
+            // Through the first `%` of the pair; the second is the one dropped.
+            out.push_str(&text[copied..=i]);
+            i += 2;
+            copied = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// Largest width or precision the preview reproduces, far above any filename
+/// limit (NAME_MAX is 255 bytes on common filesystems). yt-dlp takes the
+/// digits verbatim and dies with a MemoryError on a huge one; reproducing it
+/// here would allocate that many characters in the sync preview command and
+/// abort the process, so such a token stays verbatim.
+const MAX_FIELD_SPEC_SIZE: usize = 4096;
+
+/// Render one `%(field|default)SPEC` value the way yt-dlp (pinned 2026.12.12)
+/// does. Its regex takes conversion flags, an optional width, an optional
+/// `.precision`, an optional length modifier and one required type character
+/// after `)`, and hands flags, width, precision and type to Python's `%`
+/// formatting unchanged. Flags `-`, `0`, `+`, space and `#` with types `s`
+/// and `d` are reproduced here; a `d` on text falls back to the default
+/// (yt-dlp's `NA` when none) with the spec dropped. Any other type, a length
+/// modifier, or a width or precision above [`MAX_FIELD_SPEC_SIZE`] returns
+/// `None` so the token stays verbatim. The second element is the spec's byte
+/// length.
+fn format_field(spec: &str, value: &FieldValue, default: &str) -> Option<(String, usize)> {
+    let bytes = spec.as_bytes();
+    let mut i = 0;
+    let (mut left_align, mut zero_pad, mut sign) = (false, false, None);
+    while i < bytes.len() && matches!(bytes[i], b'-' | b'0' | b'+' | b' ' | b'#') {
+        match bytes[i] {
+            b'-' => left_align = true,
+            b'0' => zero_pad = true,
+            // Given both, Python keeps `+`.
+            b'+' => sign = Some('+'),
+            b' ' => sign = sign.or(Some(' ')),
+            _ => {}
+        }
+        i += 1;
+    }
+    let width = take_digits(spec, &mut i)?;
+    let precision = if bytes.get(i) == Some(&b'.') {
+        i += 1;
+        Some(take_digits(spec, &mut i)?)
+    } else {
+        None
+    };
+    if width > MAX_FIELD_SPEC_SIZE || precision.is_some_and(|p| p > MAX_FIELD_SPEC_SIZE) {
+        return None;
+    }
+    // Length modifiers and the remaining types are not reproduced.
+    let text = match bytes.get(i) {
+        Some(b's') => {
+            i += 1;
+            let mut text = match value {
+                FieldValue::Text(text) => text.clone(),
+                FieldValue::Number(n) => n.to_string(),
+            };
+            if let Some(p) = precision {
+                text = text.chars().take(p).collect();
+            }
+            pad_spaces(text, width, left_align)
+        }
+        Some(b'd') => {
+            i += 1;
+            let FieldValue::Number(n) = value else {
+                return Some((default.to_string(), i));
+            };
+            // Python `%d`: the precision is a minimum digit count, and `0`
+            // pads after the sign unless `-` aligns left.
+            let mut digits = n.to_string();
+            if let Some(p) = precision
+                && p > digits.len()
+            {
+                digits = format!("{}{digits}", "0".repeat(p - digits.len()));
+            }
+            let sign = sign.map(String::from).unwrap_or_default();
+            if zero_pad && !left_align {
+                let zeros = "0".repeat(width.saturating_sub(sign.len() + digits.len()));
+                format!("{sign}{zeros}{digits}")
+            } else {
+                pad_spaces(format!("{sign}{digits}"), width, left_align)
+            }
+        }
+        _ => return None,
+    };
+    Some((text, i))
+}
+
+/// The ASCII digit run at `i` as a width or precision, `0` when there is
+/// none; `None` when it does not fit a `usize`.
+fn take_digits(spec: &str, i: &mut usize) -> Option<usize> {
+    let start = *i;
+    while *i < spec.len() && spec.as_bytes()[*i].is_ascii_digit() {
+        *i += 1;
+    }
+    if start == *i {
+        Some(0)
+    } else {
+        spec[start..*i].parse().ok()
+    }
+}
+
+/// Python `%` space padding: `width` counts characters, right-aligned unless
+/// `left_align`.
+fn pad_spaces(body: String, width: usize, left_align: bool) -> String {
+    let padding = " ".repeat(width.saturating_sub(body.chars().count()));
+    if left_align {
+        format!("{body}{padding}")
+    } else {
+        format!("{padding}{body}")
+    }
 }
 
 /// The field-value sanitizer yt-dlp actually applies by default (pinned
@@ -500,13 +855,40 @@ fn strip_marker_edges(s: &str) -> String {
     chars.into_iter().collect()
 }
 
-/// Insert ` (n)` before `.%(ext)s`, or append ` (n)` if that token is absent.
+/// Insert ` (n)` before the `.` of the last `%(ext|default)SPEC` token, or
+/// append ` (n)` when the template has no such token behind a `.`. The token
+/// is read the way [`substitute_fields`] reads it, so the copy number lands
+/// before the extension whatever form the `ext` token takes. Only a token
+/// behind a `.` becomes the file's extension; otherwise the number is
+/// appended, as `download::copy_numbered_rel` does for a path without one.
+/// Only the last `/` segment is searched: it names the file, and the
+/// segments before it name directories (`dir.%(ext)s/%(title)s` is the file
+/// `%(title)s` inside the directory `dir.mp4`).
 pub fn with_copy_suffix(template: &str, n: u32) -> String {
-    if let Some(pos) = template.rfind(".%(ext)s") {
-        format!("{} ({}){}", &template[..pos], n, &template[pos..])
-    } else {
-        format!("{template} ({n})")
-    }
+    let file_start = template.rfind('/').map_or(0, |i| i + 1);
+    let (dirs, file) = template.split_at(file_start);
+    let numbered = match last_ext_token_start(file) {
+        Some(start) if start > 0 && file.as_bytes()[start - 1] == b'.' => {
+            format!("{} ({}){}", &file[..start - 1], n, &file[start - 1..])
+        }
+        _ => format!("{file} ({n})"),
+    };
+    format!("{dirs}{numbered}")
+}
+
+/// Byte offset of the last token [`substitute_fields`] expands with the
+/// extension: `%(`, the text up to the first `)` with no `>` in it, and the
+/// field before any `|default` equal to `ext`.
+fn last_ext_token_start(template: &str) -> Option<usize> {
+    let bytes = template.as_bytes();
+    (0..bytes.len().saturating_sub(2)).rev().find(|&i| {
+        bytes[i] == b'%'
+            && bytes[i + 1] == b'('
+            && template[i + 2..].find(')').is_some_and(|close| {
+                let inner = &template[i + 2..i + 2 + close];
+                !inner.contains('>') && inner.split('|').next() == Some("ext")
+            })
+    })
 }
 
 fn any_ext_exists(
@@ -588,6 +970,46 @@ mod tests {
         assert!(!template_has_video_identity(
             "%(title)s [P%(playlist_index)s].%(ext)s"
         ));
+        assert!(
+            !template_has_video_identity("%%(id)s.%(ext)s"),
+            "an escaped pair is literal text, not the id token"
+        );
+        assert!(template_has_video_identity("%%%(id)s.%(ext)s"));
+    }
+
+    /// A trailing separator names a directory, not a file: yt-dlp cannot
+    /// deliver it, and the preview of the empty last segment would diverge
+    /// from the copy numbering appended to the template's end.
+    #[test]
+    fn validate_output_template_rejects_a_trailing_separator() {
+        for template in [
+            "demo/",
+            "%(title)s/",
+            "%(uploader)s\\",
+            "dir/%(title)s/",
+            "%(timestamp>%Y/)s",
+            "%(upload_date>%Y\\)s",
+        ] {
+            assert_eq!(
+                validate_output_template(template).unwrap_err(),
+                "文件名模板不能以路径分隔符结尾",
+                "{template}"
+            );
+        }
+        // The path-shape checks keep precedence over the trailing rule.
+        assert_eq!(
+            validate_output_template("/").unwrap_err(),
+            "文件名模板不能使用绝对路径"
+        );
+        assert_eq!(
+            validate_output_template("%(timestamp>/tmp/)s").unwrap_err(),
+            "文件名模板不能使用绝对路径"
+        );
+        assert_eq!(
+            validate_output_template("../").unwrap_err(),
+            "文件名模板不能包含相对路径段（. 或 ..）"
+        );
+        assert!(validate_output_template("dir/%(title)s").is_ok());
     }
 
     #[test]
@@ -599,6 +1021,89 @@ mod tests {
         assert_eq!(
             with_copy_suffix("%(title)s [%(id)s].%(ext)s", 2),
             "%(title)s [%(id)s] (2).%(ext)s"
+        );
+    }
+
+    /// The `ext` token is located through the tokenizer, not a literal
+    /// `.%(ext)s`, so any `%(ext|default)SPEC` form keeps the extension last.
+    #[test]
+    fn with_copy_suffix_inserts_before_the_ext_token_in_any_form() {
+        for (template, expected) in [
+            (
+                "%(title)s [%(id)s].%(ext|mp4)s",
+                "%(title)s [%(id)s] (1).%(ext|mp4)s",
+            ),
+            ("%(title)s.%(ext|NA)s", "%(title)s (1).%(ext|NA)s"),
+        ] {
+            assert_eq!(with_copy_suffix(template, 1), expected, "{template}");
+        }
+        // No token behind a `.`: no extension to keep last, so append.
+        for template in ["%(title)s.mp4", "%(title)s%(ext)s"] {
+            assert_eq!(
+                with_copy_suffix(template, 3),
+                format!("{template} (3)"),
+                "{template}"
+            );
+        }
+    }
+
+    /// yt-dlp splits the output on '/': `dir.%(ext)s/%(title)s` is the file
+    /// `%(title)s` inside the directory `dir.mp4` (verified against the pinned
+    /// 2026.12.12 build), so the copy number belongs to the file name and
+    /// never to a directory.
+    #[test]
+    fn with_copy_suffix_numbers_the_last_segment_only() {
+        for (template, expected) in [
+            ("dir.%(ext)s/%(title)s", "dir.%(ext)s/%(title)s (1)"),
+            (
+                "%(uploader)s/%(title)s.%(ext)s",
+                "%(uploader)s/%(title)s (1).%(ext)s",
+            ),
+            (
+                "%(uploader)s/%(title)s [%(id)s].%(ext|mp4)s",
+                "%(uploader)s/%(title)s [%(id)s] (1).%(ext|mp4)s",
+            ),
+            ("%(id)s/%(ext)s", "%(id)s/%(ext)s (1)"),
+            ("%(title)s.%(ext)s", "%(title)s (1).%(ext)s"),
+        ] {
+            assert_eq!(with_copy_suffix(template, 1), expected, "{template}");
+        }
+    }
+
+    /// Skip-existing and save-as-copy numbering predict the copy inside the
+    /// directory, where yt-dlp writes it.
+    #[test]
+    fn next_available_numbers_the_copy_in_the_last_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("dir.mp4")).unwrap();
+        fs::write(dir.path().join("dir.mp4").join("demo [BV1]"), b"x").unwrap();
+        let template = "dir.%(ext)s/%(title)s [%(id)s]";
+
+        let taken =
+            next_available_output_template(dir.path(), template, "demo", "BV1", "", 1, None);
+
+        assert_eq!(taken, "dir.%(ext)s/%(title)s [%(id)s] (1)");
+        assert_eq!(
+            preview_filename(&taken, "demo", "BV1", "", "mp4", 1),
+            "dir.mp4/demo [BV1] (1)"
+        );
+    }
+
+    /// Save-as-copy numbering with a default `ext` form: the existing file
+    /// is seen through the preview and the copy keeps its extension last.
+    #[test]
+    fn next_available_numbers_a_copy_before_a_default_ext_token() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("demo [BV1].webm"), b"x").unwrap();
+        let template = "%(title)s [%(id)s].%(ext|mp4)s";
+
+        let taken =
+            next_available_output_template(dir.path(), template, "demo", "BV1", "", 1, None);
+
+        assert_eq!(taken, "%(title)s [%(id)s] (1).%(ext|mp4)s");
+        assert_eq!(
+            preview_filename(&taken, "demo", "BV1", "", "webm", 1),
+            "demo [BV1] (1).webm"
         );
     }
 
@@ -838,6 +1343,492 @@ mod tests {
                 "should have been accepted: {template}"
             );
         }
+    }
+
+    /// A `>` spec chrono cannot parse must be refused with Chinese copy:
+    /// `to_string()` on a failed `DelayedFormat` panics, and save_settings and
+    /// preview_name are sync commands. A template that reaches the bake
+    /// anyway must keep its token instead of panicking.
+    #[test]
+    fn an_unparseable_datetime_format_is_rejected_instead_of_panicking() {
+        for template in [
+            "%(timestamp>%)s_%(title)s.%(ext)s",
+            "%(timestamp>%N)s_%(title)s.%(ext)s",
+            "%(timestamp>%E)s_%(title)s.%(ext)s",
+            "%(epoch>%.4f)s_%(title)s.%(ext)s",
+            "%(timestamp>%Y%(id)s)s_%(title)s.%(ext)s",
+            "%(timestamp|0>%)s_%(title)s.%(ext)s",
+        ] {
+            let err = validate_output_template(template).unwrap_err();
+            assert!(err.contains("日期格式无效"), "{template}: {err}");
+            assert_eq!(
+                bake_local_datetime_tokens(template, &sample_local()),
+                template,
+                "{template}: an unparseable token must not be expanded"
+            );
+            let preview =
+                preview_filename_at(template, "t", "BV1", "up", "mp4", 1, &sample_local());
+            assert!(
+                preview.contains("%(timestamp") || preview.contains("%(epoch"),
+                "{template}: the unparseable token must stay visible, saw {preview}"
+            );
+        }
+    }
+
+    /// A `>` token ends at the first `)` followed by `s`, so its chrono
+    /// format may contain parentheses. yt-dlp cannot expand such a token (it
+    /// ends every token at the first `)` and refuses the template with a
+    /// KeyError), so it has to be baked.
+    #[test]
+    fn a_parenthesized_datetime_format_bakes() {
+        let template = "%(timestamp>%Y-%m-%d (%H-%M))s_%(title)s.%(ext)s";
+        assert!(validate_output_template(template).is_ok());
+        assert_eq!(
+            bake_local_datetime_tokens(template, &sample_local()),
+            "2024-01-01 (12-00)_%(title)s.%(ext)s"
+        );
+        assert_eq!(
+            preview_filename_at(template, "t", "BV1", "up", "mp4", 1, &sample_local()),
+            "2024-01-01 (12-00)_t.mp4"
+        );
+    }
+
+    /// A `>` token that only looks closed — `%(timestamp>%Y)%(id)s)s`, where
+    /// the `)s` belongs to the next token — reads as the format `%Y)%(id`.
+    /// yt-dlp refuses it with a KeyError (it never formats a `>` token), so
+    /// chrono rejects it at save time instead of every download failing.
+    #[test]
+    fn a_gt_token_closed_only_by_a_nested_token_is_rejected() {
+        let template = "%(timestamp>%Y)%(id)s)s_%(title)s.%(ext)s";
+        let err = validate_output_template(template).unwrap_err();
+        assert!(err.contains("日期格式无效"), "{err}");
+        assert_eq!(
+            bake_local_datetime_tokens(template, &sample_local()),
+            template
+        );
+    }
+
+    /// Validation reads the `)s` boundary as well: a format that is valid up
+    /// to the inner `)` but invalid between it and the `)s` (`%N` after the
+    /// parentheses) is refused, so the format checked is exactly the format
+    /// the bake renders. Reading only up to the first `)` would accept it,
+    /// and the bake would then leave the token verbatim for yt-dlp to refuse.
+    #[test]
+    fn validation_reads_the_same_gt_boundary_as_the_bake() {
+        let template = "%(timestamp>%Y (%s)%N)s_%(title)s.%(ext)s";
+        let err = validate_output_template(template).unwrap_err();
+        assert!(err.contains("日期格式无效"), "{err}");
+    }
+
+    /// Validation and the bake share the token boundary, so every `>` token
+    /// validation accepts on a baked field is baked: none is left verbatim
+    /// for yt-dlp, which refuses it.
+    #[test]
+    fn every_accepted_datetime_format_bakes_completely() {
+        for template in [
+            "%(timestamp>%Y-%m-%d)s_%(title)s.%(ext)s",
+            "%(timestamp>%Y-%m-%d (%H-%M))s_%(title)s.%(ext)s",
+            "%(timestamp>%Y/%m)s/%(title)s.%(ext)s",
+            "%(upload_date>%Y%m%d)s_%(title)s.%(ext)s",
+            "%(release_timestamp>%Y%m%d)s_%(title)s.%(ext)s",
+            "%(epoch>%Y-%m-%dT%H-%M-%S)s_%(title)s.%(ext)s",
+            "%(timestamp>%%)s_%(title)s.%(ext)s",
+            "%(timestamp>%.3f)s_%(title)s.%(ext)s",
+            "%(timestamp|0>%Y-%m-%d)s_%(title)s.%(ext)s",
+            "%(timestamp|0>%Y-%m-%d (%H))s_%(title)s.%(ext)s",
+        ] {
+            assert!(validate_output_template(template).is_ok(), "{template}");
+            let baked = bake_local_datetime_tokens(template, &sample_local());
+            for token in [">", "|"] {
+                for field in BAKED_DATETIME_FIELDS {
+                    assert!(
+                        !baked.contains(&format!("%({field}{token}")),
+                        "{template}: baked to {baked}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A spec chrono parses but cannot format on a `DateTime<Local>` (`%#z`
+    /// yields a parse-only item) must be refused like an unparseable one:
+    /// the bake cannot render it and yt-dlp refuses the unbaked token.
+    #[test]
+    fn a_datetime_format_that_parses_but_fails_to_render_is_rejected() {
+        for fmt in ["%#z", "%Y %#z"] {
+            assert!(
+                chrono_parses(fmt),
+                "{fmt}: the premise is a spec chrono parses"
+            );
+            assert!(
+                format_datetime(&sample_local(), fmt).is_none(),
+                "{fmt}: chrono must fail to render it on a local timestamp"
+            );
+            let template = format!("%(timestamp>{fmt})s_%(title)s.%(ext)s");
+            let err = validate_output_template(&template).unwrap_err();
+            assert!(err.contains("日期格式无效"), "{template}: {err}");
+            assert_eq!(
+                bake_local_datetime_tokens(&template, &sample_local()),
+                template
+            );
+        }
+    }
+
+    #[test]
+    fn a_parseable_datetime_format_is_kept() {
+        for template in [
+            "%(timestamp>%Y-%m-%d)s_%(title)s.%(ext)s",
+            "%(timestamp>%.3f)s_%(title)s.%(ext)s",
+            "%(timestamp>%%)s_%(title)s.%(ext)s",
+            "%(release_timestamp>%Y%m%d)s-%(title)s.%(ext)s",
+            "%(timestamp|0>%Y-%m-%d)s_%(title)s.%(ext)s",
+            "%(timestamp|0>%Y (%H))s_%(title)s.%(ext)s",
+        ] {
+            assert!(
+                validate_output_template(template).is_ok(),
+                "should have been accepted: {template}"
+            );
+        }
+        assert_eq!(
+            bake_local_datetime_tokens("%(timestamp>%%)s_%(title)s.%(ext)s", &sample_local()),
+            "%%_%(title)s.%(ext)s"
+        );
+    }
+
+    /// yt-dlp reads the text after a `|default` as part of the default and
+    /// ends every token at the first `)` (verified against the pinned
+    /// 2026.12.12 build: `%(timestamp|0>%Y)s` names the file with the raw
+    /// epoch, `%(timestamp|0>%Y (%H))s` is a KeyError). The bake always has a
+    /// value, so the default is dropped and the token is baked like the plain
+    /// form.
+    #[test]
+    fn a_gt_format_after_a_default_is_baked_like_the_plain_form() {
+        let template = "%(timestamp|0>%Y-%m-%d (%H-%M))s_%(title)s.%(ext)s";
+        assert!(validate_output_template(template).is_ok());
+        assert_eq!(
+            bake_local_datetime_tokens(template, &sample_local()),
+            "2024-01-01 (12-00)_%(title)s.%(ext)s"
+        );
+        assert_eq!(
+            preview_filename_at(template, "t", "BV1", "up", "mp4", 1, &sample_local()),
+            "2024-01-01 (12-00)_t.mp4"
+        );
+        let template = "%(release_timestamp|20000101>%Y%m%d)s-%(title)s.%(ext)s";
+        assert!(validate_output_template(template).is_ok());
+        assert_eq!(
+            bake_local_datetime_tokens(template, &sample_local()),
+            "20240101-%(title)s.%(ext)s"
+        );
+    }
+
+    /// A `>` format on a field the bake does not expand reaches yt-dlp
+    /// verbatim, where it is wrong (verified against the pinned 2026.12.12
+    /// build: `%(title>%Y)s` names the file `NA`). It is refused like a field
+    /// the app does not substitute, default or not.
+    #[test]
+    fn a_gt_format_on_a_field_the_bake_does_not_expand_is_rejected() {
+        for template in [
+            "%(title>%Y)s_%(title)s.%(ext)s",
+            "%(ext>s)s_%(title)s.%(ext)s",
+            "%(playlist_index|0>%Y)s_%(title)s.%(ext)s",
+            "%(uploader|up>%Y-%m-%d)s/%(title)s.%(ext)s",
+        ] {
+            let err = validate_output_template(template).unwrap_err();
+            assert!(err.contains("不支持字段"), "{template}: {err}");
+            assert_eq!(
+                bake_local_datetime_tokens(template, &sample_local()),
+                template,
+                "{template}: a token yt-dlp refuses is not baked either"
+            );
+        }
+    }
+
+    /// A literal `%` a `>` format renders is doubled for yt-dlp, which reads
+    /// a lone `%` as the start of a token or an escape (verified against the
+    /// pinned 2026.12.12 build: `%(timestamp>%%(x)s` reaches it as `%(x_…`
+    /// and is refused with "stray % or incomplete format key", while `%%(x`
+    /// names `%(x`). A re-bake leaves the pair alone, so pause/resume keeps
+    /// the name.
+    #[test]
+    fn a_baked_literal_percent_is_escaped_for_yt_dlp() {
+        for (template, baked) in [
+            ("%(timestamp>%%)s_%(title)s.%(ext)s", "%%_%(title)s.%(ext)s"),
+            (
+                "%(timestamp>%%(x)s_%(title)s.%(ext)s",
+                "%%(x_%(title)s.%(ext)s",
+            ),
+            (
+                "%(timestamp|0>50%%%Y)s_%(title)s.%(ext)s",
+                "50%%2024_%(title)s.%(ext)s",
+            ),
+        ] {
+            assert!(validate_output_template(template).is_ok(), "{template}");
+            let once = bake_local_datetime_tokens(template, &sample_local());
+            assert_eq!(once, baked, "{template}");
+            assert_eq!(
+                bake_local_datetime_tokens(&once, &sample_local()),
+                once,
+                "{template}: a second bake must keep the escaped pair"
+            );
+        }
+    }
+
+    /// yt-dlp collapses every `%%` pair to one `%` and starts no token after
+    /// an escaped `%` (verified against the pinned 2026.12.12 build). The
+    /// preview predicts the same name, so skip-existing and the copy
+    /// numbering see the file yt-dlp wrote.
+    #[test]
+    fn preview_collapses_literal_percent_pairs_like_yt_dlp() {
+        let when = sample_local();
+        let cases = [
+            ("100%% %(title)s.%(ext)s", "100% T.mp4"),
+            ("50%%x%(title)s.%(ext)s", "50%xT.mp4"),
+            ("100% %(title)s.%(ext)s", "100% T.mp4"),
+            ("%%(title)s.%(ext)s", "%(title)s.mp4"),
+            ("%%%(title)s.%(ext)s", "%T.mp4"),
+            ("%%%%(title)s.%(ext)s", "%%(title)s.mp4"),
+            ("%%%%%(title)s.%(ext)s", "%%T.mp4"),
+            ("%(title)s.%%(ext)s", "T.%(ext)s"),
+            ("%(timestamp>%%)s_%(title)s.%(ext)s", "%_T.mp4"),
+            ("%(timestamp>%%(x)s_%(title)s.%(ext)s", "%(x_T.mp4"),
+            (
+                "%%(timestamp>%)s_%(title)s.%(ext)s",
+                "%(timestamp>%)s_T.mp4",
+            ),
+        ];
+        for (template, expected) in cases {
+            assert_eq!(
+                preview_filename_at(template, "T", "BV1", "up", "mp4", 2, &when),
+                expected,
+                "{template}"
+            );
+        }
+    }
+
+    /// Only the template text collapses its `%%` pairs: a substituted value
+    /// is inserted as yt-dlp inserts it, so a title that itself contains or
+    /// ends with a percent keeps every percent it brought.
+    #[test]
+    fn preview_leaves_percent_pairs_inside_field_values_alone() {
+        let when = sample_local();
+        let cases = [
+            ("%(title)s.%(ext)s", "50%% off", "50%% off.mp4"),
+            ("%(title)s %%.%(ext)s", "50%% off", "50%% off %.mp4"),
+            ("%(title)s%%", "T%", "T%%"),
+            ("%%%(title)s", "T%", "%T%"),
+        ];
+        for (template, title, expected) in cases {
+            assert_eq!(
+                preview_filename_at(template, title, "BV1", "up", "mp4", 2, &when),
+                expected,
+                "{template} with {title}"
+            );
+        }
+    }
+
+    /// A `%%(…)s` token is literal text for yt-dlp: it is neither checked as
+    /// a field nor baked, whichever format it carries.
+    #[test]
+    fn an_escaped_token_is_text_not_a_field() {
+        for template in [
+            "%%(nonexist)s.%(ext)s",
+            "%%(timestamp>%)s_%(title)s.%(ext)s",
+            "%%(timestamp>%Y)s_%(title)s.%(ext)s",
+            "%%(playlist_index)s_%(title)s.%(ext)s",
+        ] {
+            assert!(validate_output_template(template).is_ok(), "{template}");
+            assert_eq!(
+                bake_local_datetime_tokens(template, &sample_local()),
+                template,
+                "{template}: the bake must leave an escaped token alone"
+            );
+            assert_eq!(bake_page_index(template, 2), template, "{template}");
+        }
+        assert_eq!(
+            preview_filename_at(
+                "%%(timestamp>%Y)s_%(title)s.%(ext)s",
+                "T",
+                "BV1",
+                "up",
+                "mp4",
+                2,
+                &sample_local()
+            ),
+            "%(timestamp>%Y)s_T.mp4"
+        );
+        assert_eq!(
+            bake_page_index("%%%(playlist_index)02d_%(title)s", 3),
+            "%%03_%(title)s"
+        );
+    }
+
+    /// The file yt-dlp named with one `%` is found through the `%%` template,
+    /// so the copy is numbered instead of overwritten.
+    #[test]
+    fn next_available_sees_a_file_named_with_a_literal_percent() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("100% demo [BV1].mp4"), b"x").unwrap();
+        let template = "100%% %(title)s [%(id)s].%(ext)s";
+
+        let taken =
+            next_available_output_template(dir.path(), template, "demo", "BV1", "", 1, None);
+
+        assert_eq!(taken, "100%% %(title)s [%(id)s] (1).%(ext)s");
+        assert_eq!(
+            preview_filename(&taken, "demo", "BV1", "", "mp4", 1),
+            "100% demo [BV1] (1).mp4"
+        );
+    }
+
+    /// The preview and the skip-existing prediction share this expansion, so
+    /// `%(field|default)` and the width/precision specs must render as the
+    /// pinned yt-dlp does. Expected values are yt-dlp 2026.12.12
+    /// `evaluate_outtmpl` output for title "T" and playlist_index 2.
+    #[test]
+    fn preview_expands_default_and_width_forms_like_yt_dlp() {
+        let when = sample_local();
+        // The padded value ends in a space, which the Windows path layer
+        // turns into '#'.
+        let left_padded = if cfg!(windows) { "T   #" } else { "T    " };
+        let cases = [
+            ("%(playlist_index|0)03d_%(title)s.%(ext)s", "002_T.mp4"),
+            ("%(playlist_index)03d_%(title)s.%(ext)s", "002_T.mp4"),
+            ("%(playlist_index)05d", "00002"),
+            ("%(playlist_index)5d", "    2"),
+            ("%(playlist_index|-1)03d", "002"),
+            ("%(playlist_index)s", "2"),
+            ("%(title|x)s.%(ext)s", "T.mp4"),
+            ("%(title|x)5.1s", "    T"),
+            ("%(title)-5s", left_padded),
+            ("%(title).50s", "T"),
+            ("%(title)d", "NA"),
+            ("%(title|x)d", "x"),
+            ("%(title)s [P%(playlist_index)s].%(ext)s", "T [P2].mp4"),
+        ];
+        for (template, expected) in cases {
+            assert_eq!(
+                preview_filename_at(template, "T", "BV1", "up", "mp4", 2, &when),
+                expected,
+                "{template}"
+            );
+        }
+    }
+
+    #[test]
+    fn preview_keeps_specs_it_cannot_reproduce_visible() {
+        let when = sample_local();
+        for template in [
+            "%(title)q",
+            "%(title)r",
+            "%(id)ld",
+            "%(title)",
+            "%(title&x|y)s",
+            "%(title)99999999999999s",
+            "%(playlist_index)99999999999999d",
+            "%(playlist_index)99999999999999.5d",
+            "%(playlist_index).99999999999999d",
+            "%(title).99999999999999s",
+        ] {
+            assert_eq!(
+                preview_filename_at(template, "T", "BV1", "up", "mp4", 2, &when),
+                template,
+                "{template}"
+            );
+        }
+    }
+
+    /// The width/precision bound is inclusive: the largest allowed value is
+    /// still rendered the way yt-dlp renders it.
+    #[test]
+    fn preview_renders_width_and_precision_up_to_the_bound() {
+        let when = sample_local();
+        assert_eq!(
+            preview_filename_at("%(title)4096s", "T", "BV1", "up", "mp4", 2, &when),
+            format!("{}T", " ".repeat(4095))
+        );
+        assert_eq!(
+            preview_filename_at("%(title)4097s", "T", "BV1", "up", "mp4", 2, &when),
+            "%(title)4097s"
+        );
+        assert_eq!(
+            preview_filename_at("%(playlist_index).4096d", "T", "BV1", "up", "mp4", 2, &when),
+            format!("{}2", "0".repeat(4095))
+        );
+        assert_eq!(
+            preview_filename_at("%(playlist_index).4097d", "T", "BV1", "up", "mp4", 2, &when),
+            "%(playlist_index).4097d"
+        );
+    }
+
+    /// The bake renders each spec form yt-dlp would turn into `NA` under
+    /// `--no-playlist`, through the same field formatting the preview uses.
+    #[test]
+    fn bake_page_index_renders_each_spec_form() {
+        assert_eq!(
+            bake_page_index("%(title)s [P%(playlist_index)s].%(ext)s", 2),
+            "%(title)s [P2].%(ext)s"
+        );
+        assert_eq!(
+            bake_page_index("%(title)s [P%(playlist_index)02d].%(ext)s", 2),
+            "%(title)s [P02].%(ext)s"
+        );
+        assert_eq!(
+            bake_page_index("%(playlist_index)03d_%(title)s.%(ext)s", 12),
+            "012_%(title)s.%(ext)s"
+        );
+        assert_eq!(
+            bake_page_index("%(playlist_index|0)03d_%(title)s.%(ext)s", 2),
+            "002_%(title)s.%(ext)s"
+        );
+    }
+
+    /// Only the page token is touched: every other field stays for yt-dlp, a
+    /// template without the token comes back as is, and a spec the bake
+    /// cannot reproduce stays visible instead of predicting a wrong name.
+    #[test]
+    fn bake_page_index_leaves_every_other_token_alone() {
+        let template = "%(uploader)s/%(title)s [%(id)s].%(ext)s";
+        assert_eq!(bake_page_index(template, 3), template);
+        let once = bake_page_index("%(title)s [P%(playlist_index)02d].%(ext)s", 3);
+        assert_eq!(bake_page_index(&once, 3), once);
+        assert_eq!(once, "%(title)s [P03].%(ext)s");
+        assert_eq!(
+            bake_page_index("%(playlist_index)>03s_%(title)s.%(ext)s", 2),
+            "%(playlist_index)>03s_%(title)s.%(ext)s"
+        );
+    }
+
+    /// The preview of the job template and the preview of the baked template
+    /// (what yt-dlp receives) name the same file: the job template that
+    /// `ensure_playlist_index_template` appends bakes to its own prediction.
+    #[test]
+    fn preview_agrees_with_the_baked_page_index() {
+        let template = "%(title)s [P%(playlist_index)02d].%(ext)s";
+        let baked = bake_page_index(template, 2);
+        assert_eq!(baked, "%(title)s [P02].%(ext)s");
+        assert_eq!(
+            preview_filename(template, "T", "BV1", "up", "mp4", 2),
+            "T [P02].mp4"
+        );
+        // No page token is left, so the preview's page argument is moot.
+        assert_eq!(
+            preview_filename(&baked, "T", "BV1", "up", "mp4", 9),
+            "T [P02].mp4"
+        );
+    }
+
+    /// Skip-existing and save-as-copy numbering predict through the same
+    /// preview: a file yt-dlp named with a default/width token must be seen.
+    #[test]
+    fn next_available_sees_a_file_named_through_a_default_width_token() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("002 demo [BV1].mp4"), b"x").unwrap();
+        let template = "%(playlist_index|0)03d %(title)s [%(id)s].%(ext)s";
+
+        let taken =
+            next_available_output_template(dir.path(), template, "demo", "BV1", "", 2, None);
+
+        assert_eq!(taken, with_copy_suffix(template, 1));
     }
 
     #[test]
