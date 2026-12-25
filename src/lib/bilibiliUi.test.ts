@@ -859,7 +859,7 @@ test("selection-cap notice sits in the sticky batch bar without scrolling the li
   );
   assert.match(
     collections,
-    /useEffect\(\(\) => \{\s*enqueueErrorRef\.current\?\.scrollIntoView\(\{ block: "nearest" \}\);\s*\}, \[enqueueError\]\);/,
+    /useEffect\(\(\) => \{\s*const el = enqueueErrorRef\.current;\s*if \(!el\) return;\s*el\.scrollIntoView\(\{ block: "nearest" \}\);[\s\S]{0,200}?revealAboveBatchBar\(el\);\s*\}, \[enqueueError\]\);/,
     "only the enqueue error scrolls; hitting the cap must not jump a long list",
   );
   assert.doesNotMatch(collections, /selectionNotice[^;]{0,120}scrollIntoView/);
@@ -924,7 +924,13 @@ test("load-more failures render at the load-more slot in the Bilibili lists", ()
   }
   assert.match(
     space,
-    /function retryFailedRequest\(\) \{\s*const failed = failedReqRef\.current;\s*void loadPage\(failed\.pn, failed\.append, keyword, order\);\s*\}/,
+    /function retryFailedRequest\(\) \{\s*titleRef\.current\?\.focus\(\{ preventScroll: true \}\);\s*const failed = failedReqRef\.current;\s*void loadPage\(failed\.pn, failed\.append, keyword, order\);\s*\}/,
+    "both list retries move focus to the heading before their alert unmounts",
+  );
+  assert.match(
+    space,
+    /<h2 className="page-title" tabIndex=\{-1\} ref=\{titleRef\}>/,
+    "the space list heading must accept the focus",
   );
   // The append-error slot lives inside the scroll column of the workbench
   // (after the list), matching the YouTube panels.

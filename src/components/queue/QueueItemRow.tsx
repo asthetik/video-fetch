@@ -1,4 +1,4 @@
-import { motion } from "motion/react";
+import { motion, usePresence } from "motion/react";
 import {
   Check,
   FolderOpen,
@@ -56,6 +56,7 @@ export function QueueItemRow({
   const pct = roundPct(job.progress);
   const isDone = job.status === "done";
   const isFailed = job.status === "failed";
+  const [isPresent] = usePresence();
   return (
     <motion.div
       layout
@@ -65,6 +66,13 @@ export function QueueItemRow({
       transition={{ duration: 0.15 }}
       className={`q-row${variant === "child" ? " q-child" : ""}`}
       data-status={job.status}
+      data-row-key={job.id}
+      data-exiting={isPresent ? undefined : "true"}
+      // The exit copy is about to unmount: inert keeps its controls from
+      // taking a click or focus that would drop to the page body, and
+      // pointer-events covers WebKit before Safari 15.5, which ignores inert.
+      inert={isPresent ? undefined : true}
+      style={isPresent ? undefined : { pointerEvents: "none" }}
     >
       {isFailed && (
         <span className="h-status failed" aria-hidden="true">

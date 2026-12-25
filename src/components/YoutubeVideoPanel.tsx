@@ -1,6 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { ChevronLeft } from "lucide-react";
 import { toErrorMessage } from "../lib/asyncAction";
+import { isFocusInBatchBar } from "../lib/bilibiliScroll";
+import { endsPendingFocus, settledRequestTakesFocus } from "../lib/pageFocus";
 import { formatDuration } from "../lib/spaceFormat";
 import { api } from "../lib/tauri";
 import {
@@ -82,6 +90,15 @@ export function YoutubeVideoPanel({
   const selectAllRef = useRef<HTMLInputElement>(null);
   const summaryRef = useRef<HTMLParagraphElement>(null);
   const enqueueErrorRef = useRef<HTMLParagraphElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  // A retry unmounts its button with the alert. The heading takes focus
+  // where it is rendered; a first-page failure hides it, so the settled
+  // request's alert or heading takes focus instead, unless focus moved on.
+  const pendingRetryFocusRef = useRef(false);
+  // Set when clearing the selection unmounts a batch bar that holds focus;
+  // the summary takes focus once it commits.
+  const pendingSummaryFocusRef = useRef(false);
   const onUploaderRef = useRef(onUploader);
   onUploaderRef.current = onUploader;
 
@@ -220,6 +237,11 @@ export function YoutubeVideoPanel({
         `已入队 ${result.enqueued} 个，跳过已存在 ${result.skipped_existing} 个，队列重复 ${result.skipped_active} 个${failedNote}`,
       );
       setFailedItems(result.failed);
+      // The dialog restored focus to the enqueue button inside the bar the clear is
+      // about to unmount; hand it to the summary instead of the page body.
+      if (isFocusInBatchBar(document.activeElement)) {
+        pendingSummaryFocusRef.current = true;
+      }
       updateSelected(new Map(), false);
       onEnqueued(result.enqueued);
     } catch (err) {
@@ -231,9 +253,11 @@ export function YoutubeVideoPanel({
     items.length > 0 && items.every((item) => selected.has(item.video_id));
 
   useEffect(() => {
-    if (summary) {
-      summaryRef.current?.scrollIntoView({ block: "nearest" });
-    }
+    const pendingFocus = pendingSummaryFocusRef.current;
+    pendingSummaryFocusRef.current = false;
+    if (!summary) return;
+    summaryRef.current?.scrollIntoView({ block: "nearest" });
+    if (pendingFocus) summaryRef.current?.focus({ preventScroll: true });
   }, [summary]);
 
   useEffect(() => {
@@ -250,7 +274,7 @@ export function YoutubeVideoPanel({
   const countLabel =
     total !== null ? `共 ${total} 个视频` : `已加载 ${items.length} 个视频`;
   const headerTitle = [uploader, title].filter(Boolean).join(" · ");
-  // Channel headers wait for a first successful page: while the first request
+  // Every header waits for a first successful page: while the first request
   // is in flight or has failed, "已加载 0 个视频" would misread as an empty list.
   const showCount =
     items.length > 0 || total !== null || (!loading && !error);
@@ -262,8 +286,60 @@ export function YoutubeVideoPanel({
     .join(" · ");
 
   function retryFailedRequest() {
+    if (titleRef.current === null) {
+      pendingRetryFocusRef.current = true;
+    } else {
+      titleRef.current.focus({ preventScroll: true });
+    }
     const failed = failedReqRef.current;
     void loadPage(failed.page, failed.append);
+  }
+
+  useLayoutEffect(() => {
+    if (loading) return;
+    const takeFocus = settledRequestTakesFocus(
+      pendingRetryFocusRef.current,
+      document.hasFocus(),
+      document.activeElement,
+      document.body,
+      document.documentElement,
+    );
+    pendingRetryFocusRef.current = false;
+    if (takeFocus) {
+      (error ? errorRef.current : titleRef.current)?.focus({
+        preventScroll: true,
+      });
+    }
+  }, [loading, error]);
+
+  // The hand-off waits for a request that may take long: a pointer or key
+  // press anywhere, or the document losing focus, is the user moving on and
+  // ends it, so the settled request never pulls focus back. The listeners
+  // live only while the armed request is in flight.
+  useEffect(() => {
+    if (!pendingRetryFocusRef.current || !loading) return;
+    const onInteract = (event: Event) => {
+      if (endsPendingFocus(event.type)) {
+        pendingRetryFocusRef.current = false;
+      }
+    };
+    document.addEventListener("pointerdown", onInteract, true);
+    document.addEventListener("keydown", onInteract, true);
+    window.addEventListener("blur", onInteract);
+    return () => {
+      document.removeEventListener("pointerdown", onInteract, true);
+      document.removeEventListener("keydown", onInteract, true);
+      window.removeEventListener("blur", onInteract);
+    };
+  }, [loading, error]);
+
+  /** Clearing the selection unmounts the bar it sits in: the list head's
+  * select-all takes its focus before the clear removes the focused button. */
+  function clearSelectionFromBar() {
+    if (isFocusInBatchBar(document.activeElement)) {
+      selectAllRef.current?.focus({ preventScroll: true });
+    }
+    updateSelected(new Map(), false);
   }
 
   return (
@@ -271,7 +347,7 @@ export function YoutubeVideoPanel({
       {header === "channel-tab" ? (
         showCount ? (
           <div className="space-header">
-            <h2 className="page-title" tabIndex={-1}>{countLabel}</h2>
+            <h2 className="page-title" tabIndex={-1} ref={titleRef}>{countLabel}</h2>
           </div>
         ) : null
       ) : header === "channel-playlist" ? (
@@ -285,16 +361,17 @@ export function YoutubeVideoPanel({
             <ChevronLeft size={15} strokeWidth={1.8} aria-hidden="true" />
             返回播放列表
           </button>
-          <h2 className="page-title" tabIndex={-1}>{playlistHeading}</h2>
+          <h2 className="page-title" tabIndex={-1} ref={titleRef}>{playlistHeading}</h2>
         </div>
-      ) : (
+      ) : headerTitle || showCount ? (
         <div className="space-header">
-          <h2 className="page-title" tabIndex={-1}>
-            {headerTitle ? `${headerTitle} · ` : ""}
-            {countLabel}
+          <h2 className="page-title" tabIndex={-1} ref={titleRef}>
+            {[headerTitle, showCount ? countLabel : ""]
+              .filter(Boolean)
+              .join(" · ")}
           </h2>
         </div>
-      )}
+      ) : null}
 
       {loading && (
         <p className="loading-text" role="status">
@@ -302,7 +379,7 @@ export function YoutubeVideoPanel({
         </p>
       )}
       {error && (
-        <p className="url-hint error" role="alert">
+        <p className="url-hint error" role="alert" tabIndex={-1} ref={errorRef}>
           {error}
           <button
             type="button"
@@ -411,7 +488,7 @@ export function YoutubeVideoPanel({
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => updateSelected(new Map(), false)}
+                onClick={clearSelectionFromBar}
               >
                 清空选择
               </button>
@@ -434,7 +511,7 @@ export function YoutubeVideoPanel({
         </p>
       )}
       {summary && (
-        <p className="url-hint" role="status" ref={summaryRef}>
+        <p className="url-hint" role="status" tabIndex={-1} ref={summaryRef}>
           {summary}
         </p>
       )}

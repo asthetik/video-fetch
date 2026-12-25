@@ -5,9 +5,11 @@ import { toErrorMessage } from "../lib/asyncAction";
 import {
   computeWorkbenchGeometry,
   isEscapeBlockedTarget,
+  isFocusInBatchBar,
   isImeComposing,
   isWorkbenchHeadStuck,
   pageShellTransformOffset,
+  revealAboveBatchBar,
   shouldCloseWorkbenchOnEscape,
   workbenchOffsetTop,
 } from "../lib/bilibiliScroll";
@@ -107,6 +109,9 @@ export function BilibiliCollectionsView({
   const lastFolderRef = useRef<number | null>(null);
   const summaryRef = useRef<HTMLParagraphElement>(null);
   const enqueueErrorRef = useRef<HTMLParagraphElement>(null);
+  // Set when clearing the submitted rows unmounts a batch bar that holds
+  // focus; the summary takes focus once it commits.
+  const pendingSummaryFocusRef = useRef(false);
   const rootRef = useRef<HTMLElement>(null);
   const headRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -495,13 +500,21 @@ export function BilibiliCollectionsView({
   }, [active]);
 
   useEffect(() => {
-    if (summary) {
-      summaryRef.current?.scrollIntoView({ block: "nearest" });
-    }
+    const pendingFocus = pendingSummaryFocusRef.current;
+    pendingSummaryFocusRef.current = false;
+    if (!summary) return;
+    summaryRef.current?.scrollIntoView({ block: "nearest" });
+    if (summaryRef.current) revealAboveBatchBar(summaryRef.current);
+    if (pendingFocus) summaryRef.current?.focus({ preventScroll: true });
   }, [summary]);
 
   useEffect(() => {
-    enqueueErrorRef.current?.scrollIntoView({ block: "nearest" });
+    const el = enqueueErrorRef.current;
+    if (!el) return;
+    el.scrollIntoView({ block: "nearest" });
+    // The kept selection leaves the sticky batch bar mounted over the
+    // scrollport bottom edge the error was just aligned to.
+    revealAboveBatchBar(el);
   }, [enqueueError]);
 
   useEffect(() => {
@@ -704,7 +717,19 @@ export function BilibiliCollectionsView({
     }
   }
 
+  /** Retry rows unmount with their alert on activation; the heading takes
+   * focus so keyboard users do not drop to the page body. */
+  function focusTitleForRetry() {
+    titleRef.current?.focus({ preventScroll: true });
+  }
+
+  function retryFolders() {
+    focusTitleForRetry();
+    void loadFolders();
+  }
+
   function retryLoad() {
+    focusTitleForRetry();
     const restoreTop = failedRestoreTopRef.current;
     if (isWatch) {
       const previousRequestId = requestIdRef.current;
@@ -763,6 +788,20 @@ export function BilibiliCollectionsView({
     const next = new Map(current);
     for (const bvid of bvids) next.delete(bvid);
     updateSelected(next, false);
+    // The dialog restored focus to the enqueue button inside the bar this clear
+    // is about to unmount; hand it to the summary instead of the page body.
+    if (next.size === 0 && isFocusInBatchBar(document.activeElement)) {
+      pendingSummaryFocusRef.current = true;
+    }
+  }
+
+  /** Clearing the selection unmounts the bar it sits in: the list head's
+  * select-all takes its focus before the clear removes the focused button. */
+  function clearSelectionFromBar() {
+    if (isFocusInBatchBar(document.activeElement)) {
+      selectAllRef.current?.focus({ preventScroll: true });
+    }
+    clearSelection();
   }
 
   async function handleBatchSubmit(
@@ -847,6 +886,7 @@ export function BilibiliCollectionsView({
         <button
           type="button"
           className={`bili-rail-item ${isWatch ? "active" : ""}`}
+          aria-current={isWatch ? "true" : undefined}
           data-action="collections-watchlater"
           onClick={selectWatchLater}
         >
@@ -880,7 +920,7 @@ export function BilibiliCollectionsView({
               type="button"
               className="btn btn-sm"
               style={{ marginLeft: "0.5rem" }}
-              onClick={() => void loadFolders()}
+              onClick={retryFolders}
             >
               重试
             </button>
@@ -896,6 +936,7 @@ export function BilibiliCollectionsView({
             className={`bili-rail-item ${
               activeTarget === folder.id ? "active" : ""
             }`}
+            aria-current={activeTarget === folder.id ? "true" : undefined}
             data-action="collections-folder"
             data-folder={folder.id}
             onClick={() => selectFolder(folder)}
@@ -1183,7 +1224,7 @@ export function BilibiliCollectionsView({
             </p>
           )}
           {summary && (
-            <p className="url-hint" role="status" ref={summaryRef}>
+            <p className="url-hint" role="status" tabIndex={-1} ref={summaryRef}>
               {summary}
             </p>
           )}
@@ -1217,7 +1258,7 @@ export function BilibiliCollectionsView({
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={clearSelection}
+                  onClick={clearSelectionFromBar}
                 >
                   清空选择
                 </button>

@@ -391,3 +391,51 @@ export function partitionQueueTasks(tasks: QueueTask[]): QueuePartition {
       latestDone !== null && latestFailed !== null && latestDone > latestFailed,
   };
 }
+
+/**
+ * Keyboard focus captured while its control is still attached: the element,
+ * its row key, the control's `data-action` (null when it has none) and every
+ * row key in DOM order at that moment. A row that later swaps or moves its
+ * buttons detaches the element, which can no longer tell which row it belonged
+ * to, so the row is resolved here instead.
+ */
+export interface RowFocusRecord {
+  el: Element;
+  rowKey: string;
+  action: string | null;
+  rowKeys: readonly string[];
+}
+
+/** One `[data-row-key]` node as a commit leaves it. */
+export interface RowPresence {
+  key: string;
+  /** AnimatePresence is animating the node out; it is no longer a destination. */
+  exiting: boolean;
+}
+
+/**
+ * Destination rows, nearest first, for focus the recorded row can no longer
+ * hold (it moved to another section, swapped its buttons, or left). The live
+ * row with the same key comes first when it exists. Otherwise the rows that
+ * followed the recorded one in DOM order, then those above it, keep only the
+ * live ones: like a listbox deleting its focused item, focus goes to the next
+ * item and to the previous one when it was last. Exiting nodes are skipped:
+ * within the exit window the old node still carries the key. Empty when no
+ * live row remains.
+ */
+export function focusRestoreRows(
+  record: Pick<RowFocusRecord, "rowKey" | "rowKeys">,
+  rows: readonly RowPresence[],
+): string[] {
+  const live = new Set(
+    rows.filter((row) => !row.exiting).map((row) => row.key),
+  );
+  if (live.has(record.rowKey)) return [record.rowKey];
+  const at = record.rowKeys.indexOf(record.rowKey);
+  const remaining = (keys: readonly string[]) =>
+    keys.filter((key) => live.has(key));
+  return [
+    ...remaining(record.rowKeys.slice(at + 1)),
+    ...remaining(record.rowKeys.slice(0, at).reverse()),
+  ];
+}

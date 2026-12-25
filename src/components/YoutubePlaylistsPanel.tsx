@@ -1,6 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { ChevronRight } from "lucide-react";
 import { toErrorMessage } from "../lib/asyncAction";
+import { endsPendingFocus, settledRequestTakesFocus } from "../lib/pageFocus";
 import { api } from "../lib/tauri";
 import { channelTabUrl } from "../lib/youtubeChannel";
 import type { YoutubePlaylistItem } from "../types";
@@ -44,6 +51,12 @@ export function YoutubePlaylistsPanel({
   });
   const onUploaderRef = useRef(onUploader);
   onUploaderRef.current = onUploader;
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  // A retry unmounts its button with the alert. The heading takes focus
+  // where it is rendered; a first-page failure hides it, so the settled
+  // request's alert or heading takes focus instead, unless focus moved on.
+  const pendingRetryFocusRef = useRef(false);
 
   const loadPage = useCallback(
     async (page: number, append: boolean) => {
@@ -124,15 +137,58 @@ export function YoutubePlaylistsPanel({
     items.length > 0 || total !== null || (!loading && !error);
 
   function retryFailedRequest() {
+    if (titleRef.current === null) {
+      pendingRetryFocusRef.current = true;
+    } else {
+      titleRef.current.focus({ preventScroll: true });
+    }
     const failed = failedReqRef.current;
     void loadPage(failed.page, failed.append);
   }
+
+  useLayoutEffect(() => {
+    if (loading) return;
+    const takeFocus = settledRequestTakesFocus(
+      pendingRetryFocusRef.current,
+      document.hasFocus(),
+      document.activeElement,
+      document.body,
+      document.documentElement,
+    );
+    pendingRetryFocusRef.current = false;
+    if (takeFocus) {
+      (error ? errorRef.current : titleRef.current)?.focus({
+        preventScroll: true,
+      });
+    }
+  }, [loading, error]);
+
+  // The hand-off waits for a request that may take long: a pointer or key
+  // press anywhere, or the document losing focus, is the user moving on and
+  // ends it, so the settled request never pulls focus back. The listeners
+  // live only while the armed request is in flight.
+  useEffect(() => {
+    if (!pendingRetryFocusRef.current || !loading) return;
+    const onInteract = (event: Event) => {
+      if (endsPendingFocus(event.type)) {
+        pendingRetryFocusRef.current = false;
+      }
+    };
+    document.addEventListener("pointerdown", onInteract, true);
+    document.addEventListener("keydown", onInteract, true);
+    window.addEventListener("blur", onInteract);
+    return () => {
+      document.removeEventListener("pointerdown", onInteract, true);
+      document.removeEventListener("keydown", onInteract, true);
+      window.removeEventListener("blur", onInteract);
+    };
+  }, [loading, error]);
 
   return (
     <>
       {showCount && (
         <div className="space-header">
-          <h2 className="page-title" tabIndex={-1}>
+          <h2 className="page-title" tabIndex={-1} ref={titleRef}>
             {total !== null
               ? `共 ${total} 个播放列表`
               : `已加载 ${items.length} 个播放列表`}
@@ -146,7 +202,7 @@ export function YoutubePlaylistsPanel({
         </p>
       )}
       {error && (
-        <p className="url-hint error" role="alert">
+        <p className="url-hint error" role="alert" tabIndex={-1} ref={errorRef}>
           {error}
           <button
             type="button"

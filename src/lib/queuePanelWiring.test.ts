@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import type { DownloadJob, JobStatus } from "../types";
+import { groupChipText } from "../components/queue/queueFormat.ts";
+import { focusRestoreRows, groupQueueTasks, type RowPresence } from "./queueGroups.ts";
 
 // Node tests cannot mount React, so the queue panel's behavior that lives in
 // JSX/event handlers is pinned in source: group actions are sequential
@@ -383,22 +386,22 @@ test("idle done preview swaps order with failures by recency and hides when expa
   );
   assert.match(
     panel,
-    /onFocusCapture=\{\(event\) => \{\s*lastFocusedRef\.current =\s*event\.target instanceof Element \? event\.target : null;\s*\}\}/,
+    /onFocusCapture=\{\(event\) => \{\s*if \(event\.target instanceof Element\) recordRowFocus\(event\.target\);\s*\}\}/,
     "focus inside the list is tracked from focus events, not during render",
   );
   assert.match(
     panel,
-    /onBlurCapture=\{\(event\) => \{[\s\S]{0,200}?!listRef\.current\?\.contains\(event\.relatedTarget\)[\s\S]{0,80}?lastFocusedRef\.current = null;/,
+    /onBlurCapture=\{\(event\) => \{[\s\S]{0,200}?!listRef\.current\?\.contains\(event\.relatedTarget\)[\s\S]{0,80}?forgetRowFocus\(\);/,
     "focus moving out of the list clears the restore record",
   );
   assert.match(
     panel,
-    /const clearOnPress = \(\) => \{\s*lastFocusedRef\.current = null;\s*\};/,
+    /const clearOnPress = \(\) => \{\s*forgetRowFocus\(\);\s*\};/,
     "any pointer press clears the record so a deliberate blur is never undone",
   );
   assert.match(
     panel,
-    /const recordOnRelease = \(\) => \{\s*const focused = document\.activeElement;\s*if \(focused !== null && listRef\.current\?\.contains\(focused\)\) \{\s*lastFocusedRef\.current = focused;\s*\}\s*\};\s*document\.addEventListener\("pointerdown", clearOnPress\);\s*document\.addEventListener\("pointerup", recordOnRelease\);/,
+    /const recordOnRelease = \(\) => \{\s*const focused = document\.activeElement;\s*if \(focused !== null && listRef\.current\?\.contains\(focused\)\) \{\s*recordRowFocus\(focused\);\s*\}\s*\};\s*document\.addEventListener\("pointerdown", clearOnPress\);\s*document\.addEventListener\("pointerup", recordOnRelease\);/,
     "focus still inside the list is re-recorded on pointerup, after the press's default focus action",
   );
   assert.doesNotMatch(
@@ -427,5 +430,206 @@ test("idle done preview swaps order with failures by recency and hides when expa
     styles,
     /\.done-recent \.queue-section-heading \+ \.q-row \{\n  border-top: 0\.5px solid var\(--border-l2\);\n\}/,
     "the heading keeps the hairline separator the failed section rows get",
+  );
+});
+
+function queueJob(id: string, status: JobStatus): DownloadJob {
+  return {
+    id,
+    url: "https://www.bilibili.com/video/BV1",
+    video_id: "BV1",
+    page_index: 1,
+    format_id: "80",
+    title: `title-${id}`,
+    uploader: "",
+    output_template: "%(title)s.%(ext)s",
+    status,
+    progress: status === "done" ? 1 : 0,
+    error: status === "failed" ? "网络错误" : null,
+    output_path: null,
+    batch_id: "batch-chip",
+    platform: "bilibili",
+  };
+}
+
+test("group chip shows one completion fraction for every status", () => {
+  const groupOf = (statuses: JobStatus[]) => {
+    const [task] = groupQueueTasks(
+      statuses.map((status, index) => queueJob(`j${index}`, status)),
+    );
+    if (task.kind !== "group") throw new Error("expected a group");
+    return task;
+  };
+  // [paused, paused, done] completes 1 of 3 (two children paused): the chip
+  // must not read "已暂停 1 / 3" as if one of three children were the paused
+  // share.
+  assert.equal(
+    groupChipText(groupOf(["paused", "paused", "done"])),
+    "已暂停 · 已完成 1 / 3",
+  );
+  assert.equal(
+    groupChipText(groupOf(["running", "done", "done"])),
+    "下载中 · 已完成 2 / 3",
+  );
+  assert.equal(
+    groupChipText(groupOf(["pending", "pending", "pending"])),
+    "等待中 · 已完成 0 / 3",
+  );
+  // A settled group keeps the same fraction; the failed count is not N / M.
+  assert.equal(
+    groupChipText(groupOf(["failed", "failed", "done"])),
+    "失败 · 已完成 1 / 3",
+  );
+  assert.equal(groupChipText(groupOf(["done", "done"])), "完成 2 / 2");
+  // The failed count reads in its own label, for a failed group too.
+  assert.match(
+    group,
+    /\{group\.failedCount > 0 && \(\s*<span className="q-err">失败 \{group\.failedCount\} 项<\/span>\s*\)\}/,
+  );
+  assert.doesNotMatch(group, /group\.status !== "failed"/);
+  assert.match(group, /import \{ formatSpeed, groupChipText, roundPct \} from "\.\/queueFormat";/);
+});
+
+test("focus restore picks the live twin, never the exiting copy, then the neighbours", () => {
+  const rows = (...pairs: Array<[string, boolean]>): RowPresence[] =>
+    pairs.map(([key, exiting]) => ({ key, exiting }));
+  // Pause swaps the buttons in place: the row stays live and is restored.
+  assert.deepEqual(
+    focusRestoreRows({ rowKey: "b", rowKeys: ["a", "b", "c"] }, rows(["a", false], ["b", false], ["c", false])),
+    ["b"],
+  );
+  // Retry moves the row to another section: within the exit window both
+  // copies carry the key and only the live one may take focus.
+  assert.deepEqual(
+    focusRestoreRows({ rowKey: "b", rowKeys: ["b", "a"] }, rows(["b", true], ["a", false], ["b", false])),
+    ["b"],
+  );
+  // Only the exiting copy remains (a confirmed delete): the rows below it
+  // take focus in the order they had when focus landed, then the rows above.
+  assert.deepEqual(
+    focusRestoreRows({ rowKey: "b", rowKeys: ["a", "b", "c", "d"] }, rows(["a", false], ["b", true], ["c", false], ["d", false])),
+    ["c", "d", "a"],
+  );
+  // The last row hands focus to the nearest row above it.
+  assert.deepEqual(
+    focusRestoreRows({ rowKey: "d", rowKeys: ["a", "b", "d"] }, rows(["a", false], ["b", false], ["d", true])),
+    ["b", "a"],
+  );
+  // A sibling re-sorted the group after the record: the recorded order still
+  // decides which row is next, the exiting sibling is skipped, and the group
+  // head above is the last resort.
+  assert.deepEqual(
+    focusRestoreRows({ rowKey: "c2", rowKeys: ["g", "c1", "c2", "c3"] }, rows(["g", false], ["c3", false], ["c1", true])),
+    ["c3", "g"],
+  );
+  assert.deepEqual(
+    focusRestoreRows({ rowKey: "b", rowKeys: ["b", "c"] }, rows(["b", true], ["c", true])),
+    [],
+  );
+});
+
+test("a row acted on keeps focus when it re-mounts in another section", () => {
+  const exitGuard =
+    /inert=\{isPresent \? undefined : true\}\n      style=\{isPresent \? undefined : \{ pointerEvents: "none" \}\}/;
+  assert.match(
+    item,
+    /data-status=\{job\.status\}\n      data-row-key=\{job\.id\}\n      data-exiting=\{isPresent \? undefined : "true"\}\n(?:      \/\/[^\n]*\n)+      inert=\{isPresent \? undefined : true\}\n      style=\{isPresent \? undefined : \{ pointerEvents: "none" \}\}/,
+    "item rows carry a key that survives the move between sections, mark their exit and make the exit copy inert with a pointer-events fallback",
+  );
+  assert.match(
+    group,
+    /data-status=\{group\.status\}\n      data-row-key=\{group\.id\}\n      data-exiting=\{isPresent \? undefined : "true"\}\n(?:      \/\/[^\n]*\n)+      inert=\{isPresent \? undefined : true\}\n      style=\{isPresent \? undefined : \{ pointerEvents: "none" \}\}/,
+    "group rows carry the same key and exit mark, and the exit copy is inert with a pointer-events fallback: its expand button must not take focus and drop it to the body when the copy unmounts",
+  );
+  assert.ok(exitGuard.test(item) && exitGuard.test(group));
+  for (const [name, src] of [
+    ["item", item],
+    ["group", group],
+  ] as const) {
+    assert.match(src, /import \{ motion, usePresence \} from "motion\/react";/);
+    assert.match(src, /const \[isPresent\] = usePresence\(\);/, `${name}: the exit mark comes from AnimatePresence`);
+  }
+  // The row, its group, the action and the row order are resolved while the
+  // control is attached: a swapped button is detached by the time focus drops.
+  assert.match(
+    panel,
+    /type PanelRowFocusRecord = RowFocusRecord & \{ groupKey: string \| null \};/,
+    "the record carries the group root the row sits in",
+  );
+  assert.match(panel, /const rowFocusRef = useRef<PanelRowFocusRecord \| null>\(null\);/);
+  assert.match(
+    panel,
+    /function recordRowFocus\(target: Element\) \{\s*lastFocusedRef\.current = target;\s*const row = target\.closest<HTMLElement>\("\[data-row-key\]"\);\s*rowFocusRef\.current =\s*row === null\s*\? null\s*:\s*\{\s*el: target,\s*rowKey: row\.getAttribute\("data-row-key"\) \?\? "",\s*groupKey:\s*row\.closest<HTMLElement>\("\.q-group"\)\?\.getAttribute\("data-row-key"\) \?\?\s*null,\s*action:\s*target\s*\.closest<HTMLElement>\("\[data-action\]"\)\s*\?\.getAttribute\("data-action"\) \?\? null,\s*rowKeys: Array\.from\(\s*listRef\.current\?\.querySelectorAll\("\[data-row-key\]"\) \?\? \[\],\s*\(node\) => node\.getAttribute\("data-row-key"\) \?\? "",\s*\),\s*\};\s*\}/,
+    "the record is taken from the live row at focus time, not from the detached node",
+  );
+  assert.doesNotMatch(
+    panel,
+    /const from = el\.closest/,
+    "the row key is no longer derived from the node that lost focus",
+  );
+  // Restores only when focus fell to the body (a removed or moved node; the
+  // document must still hold focus) or the row is exiting (the exit end
+  // fires no commit); exits are skipped; one run per row-changing commit.
+  assert.match(
+    panel,
+    /if \(!document\.hasFocus\(\)\) return;\s*const active = document\.activeElement;\s*const focusLost =\s*active === null \|\|\s*active === document\.body \|\|\s*active === document\.documentElement;[\s\S]{0,160}?const inExitingRow = record\.el\.closest\("\[data-exiting\]"\) !== null;\s*if \(!focusLost && !inExitingRow\) return;/,
+  );
+  assert.match(
+    panel,
+    /exiting: node\.hasAttribute\("data-exiting"\)/,
+    "the twin lookup reads the exit mark",
+  );
+  // A child without a live twin (collapsed, removed, exiting) lands on its
+  // group's expand button before the helper's neighbours: a failed group's
+  // first action button is delete.
+  assert.match(
+    panel,
+    /import \{ groupExpandFallback \} from "\.\.\/\.\.\/lib\/pageFocus";/,
+    "the fallback decision comes from the pure helper",
+  );
+  assert.match(
+    panel,
+    /const groupKey = groupExpandFallback\(record, live\);\s*if \(groupKey !== null\) \{\s*const expand = live\.get\(groupKey\)\?\.querySelector<HTMLElement>\("\.q-expand"\);\s*if \(expand != null\) \{\s*expand\.focus\(\{ preventScroll: true \}\);\s*if \(document\.activeElement === expand\) return;\s*\}\s*\}\s*for \(const key of focusRestoreRows\(record, nodes\)\) \{/,
+    "the group's expand button is tried first and stops the restore when it takes focus",
+  );
+  assert.match(
+    panel,
+    /for \(const key of focusRestoreRows\(record, nodes\)\) \{[\s\S]{0,900}?record\.el\.isConnected && row\.contains\(record\.el\)[\s\S]{0,300}?`\[data-action="\$\{record\.action\}"\]:not\(\[disabled\]\)`[\s\S]{0,300}?\.q-actions button:not\(\[disabled\]\)"\),[\s\S]{0,300}?if \(document\.activeElement === target\) return;\s*\}\s*\}\s*\}, \[\s*active,\s*failed,\s*doneJobs,\s*recentDone,\s*recentDoneFirst,\s*doneExpanded,\s*collapsedGroups,\s*busy,\s*\]\);/,
+    "destinations come from the helper: the moved node itself, the same action, then the first enabled action; the effect depends on every row-bearing input",
+  );
+});
+
+test("collapsing a group hands a child row's focus to the expand button", () => {
+  // A pointer press on the expand button does not move focus in WebKit, so a
+  // focused child row would keep focus while its rows hide under `hidden`.
+  assert.match(group, /const expandRef = useRef<HTMLButtonElement>\(null\);/);
+  assert.match(group, /<motion\.div\s+layout/);
+  assert.doesNotMatch(
+    group,
+    /rootRef/,
+    "the live root's own children are no longer the only copy checked",
+  );
+  assert.match(group, /import \{ focusInGroupChildren \} from "\.\.\/\.\.\/lib\/pageFocus";/);
+  assert.match(
+    group,
+    /<button\s+ref=\{expandRef\}\s+type="button"\s+className="icon-btn q-expand"\s+data-action="expand-group"/,
+    "the expand button is an action: a record taken on it finds the live copy's button through the same-action lookup",
+  );
+  assert.match(
+    group,
+    /onClick=\{\(\) => \{\s*(?:\/\/[^\n]*\n\s*)*if \(expanded && focusInGroupChildren\(document\.activeElement, group\.id\)\) \{\s*expandRef\.current\?\.focus\(\{ preventScroll: true \}\);\s*\}\s*onToggle\(group\.id\);\s*\}\}/,
+    "focus leaves the child rows of either copy before the toggle hides them",
+  );
+  assert.equal(
+    group.match(/onToggle\(group\.id\)/g)?.length,
+    1,
+    "the toggle has no path around the hand-off",
+  );
+  // Collapsed child rows stay mounted: they must be neither a twin nor a
+  // neighbour for the restore, or focus would land on an invisible control.
+  assert.match(
+    panel,
+    /\.filter\(\(row\) => row\.node\.closest\("\[hidden\]"\) === null\);\s*const live = new Map\(/,
+    "rows under a collapsed group are excluded before the twin lookup",
   );
 });

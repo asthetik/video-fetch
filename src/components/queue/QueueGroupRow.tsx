@@ -1,11 +1,13 @@
-import { motion } from "motion/react";
+import { useRef } from "react";
+import { motion, usePresence } from "motion/react";
 import { ChevronDown, Pause, Play, Trash2, X } from "lucide-react";
 import { formatBytes } from "../../lib/format";
+import { focusInGroupChildren } from "../../lib/pageFocus";
 import { isActiveStatus } from "../../lib/queueJobs";
 import type { QueueGroupTask } from "../../lib/queueGroups";
 import { IconButton } from "../IconButton";
 import { QueueItemRow, type QueueRowActions } from "./QueueItemRow";
-import { formatSpeed, roundPct } from "./queueFormat";
+import { formatSpeed, groupChipText, roundPct } from "./queueFormat";
 
 export interface QueueGroupActions {
   onPause: (group: QueueGroupTask) => void;
@@ -21,22 +23,6 @@ interface QueueGroupRowProps {
   groupActions: QueueGroupActions;
   actions: QueueRowActions;
   busy: boolean;
-}
-
-/** Parent-row status copy; counts children so a batch reads as one task. */
-function groupChipText(group: QueueGroupTask): string {
-  switch (group.status) {
-    case "running":
-      return `下载中 ${group.doneCount} / ${group.total}`;
-    case "pending":
-      return `等待中 ${group.doneCount} / ${group.total}`;
-    case "paused":
-      return `已暂停 ${group.doneCount} / ${group.total}`;
-    case "failed":
-      return `失败 ${group.failedCount} / ${group.total}`;
-    case "done":
-      return `完成 ${group.doneCount} / ${group.total}`;
-  }
 }
 
 /**
@@ -65,6 +51,8 @@ export function QueueGroupRow({
     group.status === "pending" ||
     group.status === "paused";
   const hasBytes = group.totalBytes != null && group.downloadedBytes != null;
+  const [isPresent] = usePresence();
+  const expandRef = useRef<HTMLButtonElement>(null);
   return (
     <motion.div
       layout
@@ -74,16 +62,37 @@ export function QueueGroupRow({
       transition={{ duration: 0.15 }}
       className="q-group"
       data-status={group.status}
+      data-row-key={group.id}
+      data-exiting={isPresent ? undefined : "true"}
+      // The copy AnimatePresence keeps on screen while the row exits is
+      // about to unmount: inert keeps its buttons from taking a click or
+      // focus that would drop to the page body when the node goes, and
+      // pointer-events covers WebKit before Safari 15.5, which ignores inert.
+      inert={isPresent ? undefined : true}
+      style={isPresent ? undefined : { pointerEvents: "none" }}
     >
       <div className="q-group-head">
         <button
+          ref={expandRef}
           type="button"
           className="icon-btn q-expand"
+          data-action="expand-group"
           aria-expanded={expanded}
           aria-controls={children.length > 0 ? childrenId : undefined}
           aria-label={`${expanded ? "收起分组" : "展开分组"}：${group.title}`}
           title={expanded ? "收起分组" : "展开分组"}
-          onClick={() => onToggle(group.id)}
+          onClick={() => {
+            // Collapsing hides the child rows under `hidden`; a child that
+            // still holds focus (a pointer press on this button does not move
+            // focus in WebKit) would drop to the page body, so it moves here
+            // before the rows disappear. The child may sit in the exit copy a
+            // section move leaves behind, whose rows go with it: that focus
+            // moves here too.
+            if (expanded && focusInGroupChildren(document.activeElement, group.id)) {
+              expandRef.current?.focus({ preventScroll: true });
+            }
+            onToggle(group.id);
+          }}
         >
           <ChevronDown size={14} strokeWidth={2} />
         </button>
@@ -103,7 +112,7 @@ export function QueueGroupRow({
             <span className={`q-chip ${group.status}`}>
               {groupChipText(group)}
             </span>
-            {group.failedCount > 0 && group.status !== "failed" && (
+            {group.failedCount > 0 && (
               <span className="q-err">失败 {group.failedCount} 项</span>
             )}
           </div>
