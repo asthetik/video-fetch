@@ -9698,8 +9698,8 @@ mod tests {
     }
 
     /// Capture tracing output emitted on this thread while `f` runs, so a test
-    /// can pin the level of a swallowed write failure without a global
-    /// subscriber (which would race the parallel test suite).
+    /// can pin the level of a swallowed write failure without sharing the
+    /// process-wide capture buffer that parallel tests write into.
     fn capture_logs(f: impl FnOnce()) -> String {
         let capture = crate::test_tracing::ThreadLogCapture::new();
         f();
