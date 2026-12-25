@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { mergeSettingsPatch } from "./settingsDraft.ts";
+import { mergeSettingsPatch, snapshotAfterRefusedWrite } from "./settingsDraft.ts";
 import type { AppSettings } from "../types.ts";
 
 // The settings modal edits one shared draft across five sections. Node tests
@@ -32,6 +32,59 @@ test("a second patch sees the first patch's edit instead of overwriting it", () 
   assert.equal(second.skip_existing, true);
   assert.equal(second.filename_template, "%(title)s.%(ext)s");
   assert.equal(second.concurrency, 3);
+});
+
+// A UNC share picked in the folder dialog is refused by save_settings
+// (validate_save_dir). The draft used to keep the refused path, so every later
+// patch merged onto it and was refused again, one toast per change, while the
+// field showed a directory that was not in effect.
+test("a refused write rolls a draft still showing it back to the saved snapshot", () => {
+  const refused = mergeSettingsPatch(BASE, { save_dir: "\\\\NAS\\video" });
+  assert.deepEqual(
+    snapshotAfterRefusedWrite(refused, refused, BASE),
+    BASE,
+    "the fields must show what is persisted",
+  );
+  assert.equal(snapshotAfterRefusedWrite(BASE, BASE, BASE), null, "a write that changed nothing refuses nothing");
+});
+
+test("a refused write leaves a draft that moved on to its own write", () => {
+  const refused = mergeSettingsPatch(BASE, { save_dir: "\\\\NAS\\video" });
+  const repicked = mergeSettingsPatch(refused, { save_dir: "/Volumes/Media" });
+  assert.equal(
+    snapshotAfterRefusedWrite(repicked, refused, BASE),
+    null,
+    "the newer edit may have replaced the refused value; rolling back would yank it",
+  );
+});
+
+// Two edits, then two refusals. Edit A (a refused share) is written at once and
+// still pending when edit B lands, so the draft and the write queued behind A
+// both carry A's value. Refusal of A used to skip the rollback (the draft had
+// moved on), which left A in the queued write; when that write was refused
+// the whole draft rolled back and B's newer input went with it.
+test("an edit made while a refused write is pending survives and the refused value is never re-sent", () => {
+  const refused = mergeSettingsPatch(BASE, { save_dir: "\\\\NAS\\video" });
+  const queued = mergeSettingsPatch(refused, { skip_existing: true });
+  const kept = mergeSettingsPatch(BASE, { skip_existing: true });
+  // A refused: only save_dir shows the saved value again; B stays.
+  const draft = snapshotAfterRefusedWrite(queued, refused, BASE);
+  assert.deepEqual(draft, kept);
+  assert.equal(draft?.save_dir, BASE.save_dir);
+  // The write queued behind A still carries A; it must go out without it.
+  const sent = snapshotAfterRefusedWrite(queued, refused, BASE) ?? queued;
+  assert.deepEqual(sent, kept);
+  // If that write is refused on its own merits, B alone rolls back.
+  assert.deepEqual(snapshotAfterRefusedWrite(kept, sent, BASE), BASE);
+  // Had the queued write gone out unamended, its refusal would be read as a
+  // refusal of B too: B's newer input would be lost with A.
+  assert.deepEqual(snapshotAfterRefusedWrite(kept, queued, BASE), BASE);
+  // A field the draft changed since is never touched, whichever write is refused.
+  const edited = mergeSettingsPatch(queued, { concurrency: 5 });
+  assert.deepEqual(snapshotAfterRefusedWrite(edited, refused, BASE), {
+    ...kept,
+    concurrency: 5,
+  });
 });
 
 const HOOK = join(
@@ -146,12 +199,12 @@ test("closing the modal flushes a pending debounced save with an error toast", (
   assert.ok(unmount.includes("return () => {"), "the final effect must be the unmount cleanup");
   assert.match(
     unmount,
-    /return \(\) => \{[\s\S]*?const pending = pendingSettingsRef\.current;\s*if \(pending\) \{[\s\S]*?settingsWriteTail\.then\(\(\) => api\.saveSettings\(pending\)\)/,
-    "unmount must flush the pending settings write behind queued persists (inside the unmount cleanup, not an earlier effect)",
+    /return \(\) => \{[\s\S]*?const pending = pendingSettingsRef\.current;\s*if \(pending\) \{[\s\S]*?const queued = \{ snapshot: pending \};\s*queuedWritesRef\.current\.push\(queued\);\s*const flush = settingsWriteTail\.then\(\(\) =>\s*api\.saveSettings\(queued\.snapshot\),?\s*\);/,
+    "unmount must flush the pending settings write behind queued persists through a held snapshot (inside the unmount cleanup, not an earlier effect)",
   );
   assert.match(
     unmount,
-    /const flush = settingsWriteTail\.then\(\(\) => api\.saveSettings\(pending\)\);\s*settingsWriteTail = flush\.catch\(\(err\) => \{[\s\S]*?toast\.error\(/,
+    /settingsWriteTail = flush\s*\.catch\(\(err\) => \{[\s\S]*?toast\.error\(/,
     "the flush must queue behind the tail (never race an earlier persist) and surface its failure in a toast",
   );
 });
@@ -164,12 +217,12 @@ test("settings writes are chained and a stale load cannot overwrite a newer draf
   );
   assert.match(
     hook,
-    /const write = settingsWriteTail\.then\(\(\) => api\.saveSettings\(next\)\);/,
+    /const write = settingsWriteTail\.then\(\(\) =>\s*api\.saveSettings\(queued\.snapshot\),?\s*\);/,
     "persist must queue behind the previous write instead of racing it",
   );
   assert.match(
     hook,
-    /settingsWriteTail = flush\.catch\(\(err\) => \{/,
+    /settingsWriteTail = flush\s*\.catch\(\(err\) => \{/,
     "the unmount flush must join the same tail the next load awaits",
   );
   assert.match(
@@ -189,8 +242,46 @@ test("settings writes are chained and a stale load cannot overwrite a newer draf
   );
   assert.match(
     hook,
-    /\} else \{\s*draftRef\.current = null;\s*\}/,
-    "a failed load must clear the draft ref",
+    /\} else \{\s*savedRef\.current = null;\s*draftRef\.current = null;\s*\}/,
+    "a failed load must clear the draft ref and the saved snapshot",
+  );
+});
+
+test("a refused write restores the draft field by field, keeps the pending edit and strips the queued writes", () => {
+  assert.match(
+    hook,
+    /const savedRef = useRef<AppSettings \| null>\(null\);/,
+    "the draft must remember the last snapshot known to be persisted",
+  );
+  assert.match(
+    hook,
+    /if \(next\.status === "ready"\) \{\s*draftRef\.current = next\.data;\s*savedRef\.current = next\.data;/,
+    "a load seeds the saved snapshot",
+  );
+  assert.match(
+    hook,
+    /\.then\(\(\) => \{\s*savedRef\.current = queued\.snapshot;\s*\}\)/,
+    "the snapshot actually sent becomes the saved snapshot",
+  );
+  assert.match(
+    hook,
+    /\.catch\(\(err\) => \{\s*toast\.error\(`无法保存设置：\$\{toErrorMessage\(err\)\}`\);\s*const saved = savedRef\.current;\s*const draft = draftRef\.current;\s*if \(saved === null \|\| draft === null\) \{\s*return;\s*\}[\s\S]*?const written = queued\.snapshot;\s*for \(const other of queuedWritesRef\.current\) \{\s*if \(other !== queued\) \{\s*other\.snapshot =\s*snapshotAfterRefusedWrite\(other\.snapshot, written, saved\) \?\?\s*other\.snapshot;/,
+    "persist's catch must strip the refused fields from every write not sent yet, judged against the draft current when the write is refused",
+  );
+  assert.match(
+    hook,
+    /const rollback = snapshotAfterRefusedWrite\(draft, written, saved\);\s*if \(rollback === null\) \{\s*return;\s*\}\s*draftRef\.current = rollback;(?:\s*\/\/[^\n]*)*\s*if \(pendingSettingsRef\.current !== null\) \{\s*pendingSettingsRef\.current = rollback;\s*\}\s*if \(mountedRef\.current\) \{\s*setSettingsState\(\{ status: "ready", data: rollback \}\);/,
+    "the rollback must reach the draft ref, follow a pending debounced edit onto the restored draft and re-render the fields",
+  );
+  assert.match(
+    hook,
+    /const queued = \{ snapshot: next \};\s*queuedWritesRef\.current\.push\(queued\);\s*const write = settingsWriteTail\.then\(\(\) =>\s*api\.saveSettings\(queued\.snapshot\),?\s*\);/,
+    "persist must send the held snapshot at call time so a later refusal can still rewrite it",
+  );
+  assert.match(
+    hook,
+    /\.finally\(\(\) => \{\s*queuedWritesRef\.current = queuedWritesRef\.current\.filter\(\s*\(entry\) => entry !== queued,?\s*\);\s*\}\);/,
+    "settled writes must leave the queue",
   );
 });
 

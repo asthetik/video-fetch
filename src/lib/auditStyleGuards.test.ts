@@ -16,6 +16,57 @@ test("WebKit scrollbar-gutter fallback keeps the 5px gutter", () => {
     shellCss,
     /@supports\s+not\s+\(scrollbar-gutter:\s*stable\)\s*\{\s*\.main\s*\{\s*overflow-y:\s*scroll;\s*\}/,
   );
+  // The queue list and the update notes reserve the gutter the same way, so
+  // their fallback must exist too; it sits after their rules in pages.css
+  // because shell.css loads first and would lose the cascade.
+  const fallback = /@supports\s+not\s+\(scrollbar-gutter:\s*stable\)\s*\{\s*\.q-list,\s*\.update-notes-scroll\s*\{\s*overflow-y:\s*scroll;\s*\}/.exec(
+    pagesCss,
+  );
+  assert.ok(fallback, "the queue list and notes box need the same fallback");
+  assert.ok(
+    fallback.index > pagesCss.indexOf(".update-notes-scroll {") &&
+      fallback.index > pagesCss.indexOf(".q-list {"),
+    "the fallback must follow the rules it overrides",
+  );
+  assert.match(pagesCss, /\.q-list\s*\{[^}]*scrollbar-gutter:\s*stable;/);
+});
+
+test("micro-transitions stop under reduced motion, including history and the switch knob", () => {
+  assert.match(
+    pagesCss,
+    /\.q-expand svg,\s*\.done-toggle svg \{\s*transition: none;\s*\}/,
+    "the queue chevron exemption must stay",
+  );
+  // The history rules share the exemption's specificity, so it only takes
+  // effect after them.
+  const historyBlock =
+    /@media \(prefers-reduced-motion: reduce\) \{\s*\.h-expand svg,\s*\.h-card \.h-check,\s*\.h-actions \.icon-btn \{\s*transition: none;\s*\}/.exec(
+      pagesCss,
+    );
+  assert.ok(
+    historyBlock,
+    "the history chevron, checkbox and hover actions must switch instantly like the queue chevron",
+  );
+  for (const rule of [
+    ".h-card .h-check {",
+    ".h-actions .icon-btn {",
+    ".h-expand svg {",
+  ]) {
+    assert.ok(
+      pagesCss.indexOf(rule) < historyBlock.index,
+      `${rule} must precede the exemption it would otherwise override`,
+    );
+  }
+  assert.match(
+    componentsCss,
+    /@media \(prefers-reduced-motion: reduce\) \{\s*\.btn,\s*\.icon-btn,\s*\.switch,\s*\.switch-knob,\s*\.segment-item,\s*\.format-select \{\s*transition: none;\s*\}/,
+    "the knob animates on its own, so exempting only the .switch track leaves it sliding",
+  );
+  assert.ok(
+    componentsCss.indexOf(".switch-knob {") <
+      componentsCss.indexOf(".switch-knob,\n  .segment-item"),
+    "the knob exemption must follow the knob's own transition",
+  );
 });
 
 test("Safari without :focus-visible still shows the field focus ring", () => {

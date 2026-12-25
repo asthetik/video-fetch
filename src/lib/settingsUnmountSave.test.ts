@@ -37,7 +37,7 @@ assert.doesNotMatch(
 test("the unmount flush reports a failed save instead of swallowing it", () => {
   assert.match(
     unmount,
-    /settingsWriteTail\.then\(\(\) => api\.saveSettings\(pending\)\);\s*settingsWriteTail = flush\.catch\(\(err\) => \{[\s\S]*?toast\.error\(/,
+    /const flush = settingsWriteTail\.then\(\(\) =>\s*api\.saveSettings\(queued\.snapshot\),?\s*\);\s*settingsWriteTail = flush\s*\.catch\(\(err\) => \{[\s\S]*?toast\.error\(/,
     "the unmount flush must queue behind the write tail and toast a failure (it cannot setState)",
   );
 });
@@ -45,8 +45,8 @@ test("the unmount flush reports a failed save instead of swallowing it", () => {
 test("unmount still reads and flushes the pending write, with no early return before it", () => {
   assert.match(
     unmount,
-    /return \(\) => \{\s*if \(debounceTimerRef\.current !== null\) \{\s*clearTimeout\(debounceTimerRef\.current\);\s*debounceTimerRef\.current = null;\s*\}\s*const pending = pendingSettingsRef\.current;\s*if \(pending\) \{\s*pendingSettingsRef\.current = null;[\s\S]*?api\.saveSettings\(pending\)/,
-    "unmount must clear the debounce timer, then read and flush the pending settings write",
+    /return \(\) => \{\s*if \(debounceTimerRef\.current !== null\) \{\s*clearTimeout\(debounceTimerRef\.current\);\s*debounceTimerRef\.current = null;\s*\}\s*const pending = pendingSettingsRef\.current;\s*if \(pending\) \{\s*pendingSettingsRef\.current = null;[\s\S]*?const queued = \{ snapshot: pending \};\s*queuedWritesRef\.current\.push\(queued\);/,
+    "unmount must clear the debounce timer, then read and flush the pending settings write through a held snapshot a later refusal can rewrite",
   );
   assert.doesNotMatch(
     unmount,

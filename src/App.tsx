@@ -20,6 +20,7 @@ import {
   writeDismissedVersion,
 } from "./lib/updateUi";
 import { api } from "./lib/tauri";
+import { toastCornerReserve } from "./lib/toastReserve";
 import {
   SOURCE_IDS,
   bumpSourceSignal,
@@ -113,6 +114,15 @@ function App() {
     }
   }, [installUpdate]);
   const [page, setPage] = useState<AppPage>("bilibili");
+  // In-page links (the queue footer's history link, the history empty state's
+  // home link) swap the page while their trigger unmounts or turns inert, which
+  // drops focus to body; the request makes PageTransition focus the page
+  // that comes in. Sidebar navigation leaves focus on its own button.
+  const [focusRequest, setFocusRequest] = useState(0);
+  const openPageWithFocus = useCallback((next: AppPage) => {
+    setFocusRequest((n) => n + 1);
+    setPage(next);
+  }, []);
   const [settingsModal, setSettingsModal] = useState<SettingsModalState>({
     open: false,
     section: "look",
@@ -304,6 +314,45 @@ function App() {
     };
   }, []);
 
+  // Toasts share the bottom-right corner with the sticky batch bars and the
+  // lifted back-to-top button. A limit notice that wraps makes a bar taller
+  // than its 57px CSS spacer, so the reserve is measured from the bars on
+  // screen and published as a property the Toaster's offset reads. Bars mount
+  // with a selection (child list changes) and grow by wrapping (box changes);
+  // a bar in a hidden source panel has no box and does not count.
+  useEffect(() => {
+    const scope = document.querySelector<HTMLElement>(".main");
+    if (scope === null) {
+      return;
+    }
+    const root = document.documentElement;
+    const bars = () =>
+      Array.from(scope.querySelectorAll<HTMLElement>(".bili-batch-bar, .space-batch-bar"));
+    const publish = () => {
+      root.style.setProperty(
+        "--toast-corner-reserve",
+        `${toastCornerReserve(bars().map((bar) => bar.getBoundingClientRect().height))}px`,
+      );
+    };
+    const resize =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(publish) : null;
+    const track = () => {
+      resize?.disconnect();
+      for (const bar of bars()) {
+        resize?.observe(bar);
+      }
+      publish();
+    };
+    const mutation = new MutationObserver(track);
+    mutation.observe(scope, { childList: true, subtree: true });
+    track();
+    return () => {
+      mutation.disconnect();
+      resize?.disconnect();
+      root.style.removeProperty("--toast-corner-reserve");
+    };
+  }, []);
+
   return (
     <MotionConfig reducedMotion="user">
       <div
@@ -329,6 +378,7 @@ function App() {
         <main className="main">
           <PageTransition
             page={page}
+            focusRequest={focusRequest}
             sources={Object.fromEntries(
               SOURCE_IDS.map((id) => [
                 id,
@@ -348,7 +398,7 @@ function App() {
             sourceFooter={(activeSource) => (
               <DownloadQueue
                 refreshToken={queueRefresh}
-                onOpenHistory={() => setPage("history")}
+                onOpenHistory={() => openPageWithFocus("history")}
                 active={activeSource !== null}
                 sourceKey={activeSource ?? "global"}
                 platform={activeSource ?? undefined}
@@ -360,7 +410,7 @@ function App() {
                 {p === "history" ? (
                   <HistoryPage
                     onJobsChanged={bumpQueueRefresh}
-                    onGoHome={() => setPage(lastSourceRef.current)}
+                    onGoHome={() => openPageWithFocus(lastSourceRef.current)}
                   />
                 ) : (
                   <LogsPage />
@@ -381,7 +431,19 @@ function App() {
           position="bottom-right"
           theme={resolved}
           toastOptions={{ className: "app-toast" }}
-          offset={promptShown ? { bottom: 152 } : undefined}
+          // Follows the same measured lift as the sticky bars and back-to-top:
+          // the prompt offset, then the corner reserve measured from the batch
+          // bars on screen (the bar's real height, the 12px gap where
+          // BackToTopButton parks above it, the 30px lifted button and a 12px
+          // gap) — so a toast never covers the bars' right-end actions or the
+          // back-to-top button, which shares this corner whenever the list is
+          // scrolled past its threshold. Without a bar on screen the fallback
+          // keeps the 57px spacer's zone clear. Without a prompt the first
+          // variable is unset and its 0px fallback applies.
+          offset={{
+            bottom:
+              "calc(var(--update-prompt-offset, 0px) + var(--toast-corner-reserve, 111px))",
+          }}
           // Sonner's default stacking sits above every app layer; while the
           // installing overlay is up, keep toasts behind it.
           style={installing ? { zIndex: 1000 } : undefined}

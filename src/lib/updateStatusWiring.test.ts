@@ -2,6 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  BACK_TOP_BUTTON_HEIGHT_PX,
+  BATCH_BAR_GAP_PX,
+} from "./backTop.ts";
 
 // Source-level guards for the update wiring: the repo has no component test
 // harness, so the IPC argument shape, event subscription, install-gate flow
@@ -266,8 +270,35 @@ test("App gates install on the backend outcome and confirms blocked restarts", (
     /const installFailed =\s*updateStatus\?\.phase === "error" && updateStatus\.errorKind === "install"/,
   );
   assert.match(app, /if \(installFailed\) \{\s*toast\.error\("安装更新失败"/);
-  // Toasts lift above the prompt card while it is visible.
-  assert.match(app, /offset=\{promptShown \? \{ bottom: 152 \} : undefined\}/);
+  // Toasts follow the same stacked lift as the bottom-right controls: the
+  // prompt offset, then the corner reserve — the batch bar's height, the gap
+  // where back-to-top parks above the bar, the lifted button and a gap of its
+  // own — measured from the bars on screen (a wrapped notice makes a bar
+  // taller than its spacer; see toastReserve.test.ts). The fallback is the
+  // spacer-based value, derived from the same numbers so a taller button or
+  // bar moves the toast with them.
+  const batchBarHeight = Number(
+    /\.bili-batch-spacer\s*\{[^}]*height:\s*calc\((\d+)px \+/.exec(read("styles/pages.css"))?.[1],
+  );
+  assert.equal(batchBarHeight, 57);
+  const toastReserve =
+    batchBarHeight + BATCH_BAR_GAP_PX + BACK_TOP_BUTTON_HEIGHT_PX + BATCH_BAR_GAP_PX;
+  assert.match(
+    app,
+    new RegExp(
+      `offset=\\{\\{\\s*bottom:\\s*"calc\\(var\\(--update-prompt-offset, 0px\\) \\+ var\\(--toast-corner-reserve, ${toastReserve}px\\)\\)",?\\s*\\}\\}`,
+    ),
+  );
+  assert.match(
+    app,
+    /import \{ toastCornerReserve \} from "\.\/lib\/toastReserve";/,
+    "App must derive the reserve from the helper whose default is pinned in toastReserve.test.ts",
+  );
+  assert.doesNotMatch(
+    app,
+    /promptShown \? \{ bottom:/,
+    "a fixed lift only while the prompt shows leaves the bars covered otherwise",
+  );
   // Toasts drop below the installing overlay while it is up, leave the tab
   // order and accessibility tree (so sonner's Alt+T cannot focus them), and
   // the prompt card leaves the accessibility tree while the settings modal is open.
@@ -346,6 +377,15 @@ test("prompt card and installing overlay render their pinned copy and actions", 
   // On failure the overlay unmounts and hands focus to a focusable opener or 关于.
   assert.match(overlay, /restorableFocusTarget\(previous, document,/);
   assert.match(overlay, /querySelector<HTMLElement>\('\[data-nav="about"\]'\)/);
+  // The fallback resolves only while the Sidebar keeps emitting that
+  // attribute on the about row: pin the producer too, so a renamed or dropped
+  // data-nav fails here instead of leaving a failed install's focus on body.
+  assert.match(sidebar, /\{ id: "about", section: "about", label: "关于"/);
+  assert.match(
+    sidebar,
+    /function renderFootItem[\s\S]*?data-nav=\{entry\.id\}/,
+    "the foot rows (including 关于) must carry data-nav={entry.id}",
+  );
   // No tabbable controls exist in the overlay: a document-level Tab trap
   // keeps focus on the dialog even after a click off the card.
   assert.match(overlay, /document\.addEventListener\("keydown", keepFocus, true\)/);

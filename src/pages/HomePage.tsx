@@ -82,6 +82,9 @@ export function HomePage({
   );
   const [bilibiliViewRevision, setBilibiliViewRevision] = useState(0);
   const [pendingResolveCancelSignal, setPendingResolveCancelSignal] = useState(0);
+  // Retires UrlBar's pending attempt when the source-switch discard below
+  // runs: Enter and a re-paste work at once when the hidden page returns.
+  const [discardSignal, setDiscardSignal] = useState(0);
   const [bilibiliViewRequest, setBilibiliViewRequest] = useState(0);
   const [loading, setLoading] = useState(false);
   const [resolveStatus, setResolveStatus] =
@@ -412,8 +415,12 @@ export function HomePage({
     prevOtherSourceActiveRef.current = otherSourceActive;
     if (otherSourceActive && !prev) {
       // Switching to another source retires this source's in-flight resolve
-      // silently (no error shown when the hidden page returns).
+      // silently (no error shown when the hidden page returns). UrlBar must
+      // retire its pending attempt too: the input still holds the URL, and
+      // its gate would otherwise treat Enter and a re-paste as that URL still
+      // resolving until the superseded backend resolve settles.
       discardResolve();
+      setDiscardSignal((n) => n + 1);
     }
   }, [otherSourceActive, discardResolve]);
 
@@ -672,6 +679,7 @@ export function HomePage({
           cancelPendingSignal={pendingResolveCancelSignal}
           collectionsOpen={collectionsOpen}
           resetSignal={newDownloadSignal}
+          discardSignal={discardSignal}
           focusToken={focusToken}
           placeholder={sourceConfig.placeholder}
           icon={

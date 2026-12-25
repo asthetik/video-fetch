@@ -558,6 +558,13 @@ html.is-macos.is-fullscreen .app > .main {
   height: 100%;
 }
 
+/* Programmatic focus target after an in-page swap (PageTransition): the page
+   container is a landmark, not a control, so it draws no ring; the next Tab
+   lands on the page's first control with its own ring. */
+.page-shell:focus-visible {
+  outline: none;
+}
+
 .page {
   display: none;
   flex-direction: column;

@@ -104,6 +104,14 @@ test("nested dialogs share a modal stack: only the top entry traps Tab and resto
     /const isTop = \(\) => modalStack\[modalStack\.length - 1\] === entry;/,
     "the top check must compare the current entry with the stack head",
   );
+  // The stack closure is the only top-of-stack check: the panel map and the
+  // exported predicate it fed had no production reader once Escape moved
+  // onto this listener.
+  assert.doesNotMatch(
+    src,
+    /isTopModal|modalPanels/,
+    "no per-panel bookkeeping may return alongside the stack",
+  );
   assert.match(
     src,
     /if \(!isTop\(\)\) \{\s*return;\s*\}[\s\S]{0,900}?if \(e\.key === "Escape"\) \{[\s\S]{0,200}?e\.stopPropagation\(\);[\s\S]{0,80}?handler\(\);[\s\S]{0,200}?if \(e\.key !== "Tab"\)/,
@@ -154,22 +162,7 @@ test("StrictMode's immediate effect remount keeps the original opener", () => {
   );
 });
 
-test("explicit opener capture survives the inert commit and feeds isTopModal", () => {
-  assert.match(
-    src,
-    /export function isTopModal\(panel: HTMLElement \| null\): boolean \{/,
-    "Escape handlers need a shared top-of-stack predicate",
-  );
-  assert.match(
-    src,
-    /const top = modalStack\[modalStack\.length - 1\];\s*return top !== undefined && modalPanels\.get\(top\) === panel;/,
-    "isTopModal must compare the panel ref against the stack head's panel",
-  );
-  assert.match(
-    src,
-    /modalPanels\.set\(entry, panelRef\.current\);/,
-    "each open modal must record its panel for isTopModal",
-  );
+test("explicit opener capture survives the inert commit", () => {
   assert.match(
     src,
     /if \(opener && opener\.isConnected\) \{\s*previousRef\.current = opener;\s*\} else if \(active && !panelRef\.current\?\.contains\(active\)\) \{\s*previousRef\.current = active;/,
@@ -191,11 +184,6 @@ test("the focusable selector includes summary controls", () => {
 });
 
 test("Escape handlers only fire on the top modal, regardless of where focus sits", () => {
-  assert.match(
-    src,
-    /export function isTopModal\(panel: HTMLElement \| null\): boolean \{/,
-    "dialogs need the shared top-of-stack predicate",
-  );
   assert.match(
     src,
     /if \(e\.key === "Escape"\) \{\s*const handler = onEscapeRef\.current;\s*if \(handler\) \{\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);\s*handler\(\);/,

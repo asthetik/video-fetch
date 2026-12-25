@@ -12,6 +12,11 @@ import {
 } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import {
+  interactionOutsideShell,
+  nextPendingFocus,
+  swappedPageFocusTarget,
+} from "../lib/pageFocus";
+import {
   SOURCE_IDS,
   isSourcePage,
   type EnabledSourceId,
@@ -42,6 +47,13 @@ export function usePageContentReady(): () => void {
 interface PageTransitionProps {
   page: AppPage;
   /**
+   * Increments when the navigation came from an in-page link whose trigger
+   * unmounts or turns inert with the swap (which drops focus to body): the
+   * swapped-in page then takes focus before its first paint. Left unchanged
+   * by sidebar navigation, where focus stays on the nav button.
+   */
+  focusRequest?: number;
+  /**
    * Source subtrees keyed by source id. Every rendered source stays mounted
    * across page switches; the active flag tells it whether it is on screen
    * and it is responsible for its own hidden/inert state.
@@ -70,6 +82,7 @@ interface PageTransitionProps {
  */
 export function PageTransition({
   page,
+  focusRequest = 0,
   sources,
   sourceFooter,
   children,
@@ -84,6 +97,10 @@ export function PageTransition({
   // the browser clamped scrollTop. The target stays pending until the page
   // reports its content ready instead of being lost.
   const pendingScrollRef = useRef<{ page: AppPage; top: number } | null>(null);
+  // The page a focus request navigates to; the swap may follow after the
+  // exit fade, so the request waits here until that page is displayed.
+  const pendingFocusRef = useRef<AppPage | null>(null);
+  const seenFocusRequestRef = useRef(focusRequest);
   const sourceDisplayed = isSourcePage(displayed);
   const activeSource: SourceId | null = sourceDisplayed ? displayed : null;
 
@@ -125,6 +142,60 @@ export function PageTransition({
     }
   }, [displayed, sourceDisplayed]);
 
+  // Only the commit that carries a new request arms it; a target that moves
+  // on before the swap (a sidebar click during the exit fade) drops it, so
+  // it never fires on a later entry into the page it named. See
+  // nextPendingFocus.
+  useLayoutEffect(() => {
+    const newRequest = seenFocusRequestRef.current !== focusRequest;
+    seenFocusRequestRef.current = focusRequest;
+    pendingFocusRef.current = nextPendingFocus(
+      pendingFocusRef.current,
+      page,
+      displayed,
+      newRequest,
+    );
+  }, [focusRequest, page, displayed]);
+  // Runs in the swap's own commit, so the swapped-in page is focused before
+  // its first paint and after the scroll restore above (preventScroll keeps
+  // that offset). The request is consumed once any page is displayed, and
+  // only moves focus the swap itself dropped: focus the user moved out of
+  // the shell during the exit fade stays put.
+  useLayoutEffect(() => {
+    const target = swappedPageFocusTarget(
+      pendingFocusRef.current,
+      displayed,
+      shellRef.current,
+      document.activeElement,
+      document.body,
+    );
+    pendingFocusRef.current = null;
+    target?.focus({ preventScroll: true });
+  }, [displayed]);
+
+  // WebKit does not focus a button on pointer click, so activeElement cannot
+  // tell a sidebar press during the exit fade from the drop the swap owns.
+  // While a request is pending, a pointer or key press outside the shell is
+  // the user taking over and drops it. This effect re-runs on every commit
+  // that arms or consumes the request (same deps as the two above), so the
+  // listeners never outlive it.
+  useEffect(() => {
+    if (pendingFocusRef.current === null) {
+      return;
+    }
+    const onInteract = (event: Event) => {
+      if (interactionOutsideShell(event.target, shellRef.current)) {
+        pendingFocusRef.current = null;
+      }
+    };
+    document.addEventListener("pointerdown", onInteract, true);
+    document.addEventListener("keydown", onInteract, true);
+    return () => {
+      document.removeEventListener("pointerdown", onInteract, true);
+      document.removeEventListener("keydown", onInteract, true);
+    };
+  }, [page, displayed, focusRequest]);
+
   const contentReady = useCallback(() => {
     const pending = pendingScrollRef.current;
     if (!pending || pending.page !== displayed) {
@@ -155,6 +226,7 @@ export function PageTransition({
     <motion.div
       ref={shellRef}
       className="page-shell"
+      tabIndex={-1}
       initial={false}
       animate={{ opacity: visible ? 1 : 0 }}
       transition={{

@@ -78,7 +78,9 @@ export const SOURCE_NAV: SourceNavEntry[] = SOURCE_IDS.map((id) => ({
   icon: SOURCE_CONFIGS[id].icon,
 }));
 
-// Keep these host allowlists in sync with src-tauri/src/platform/{bilibili,youtube}.rs.
+// These host allowlists mirror the Rust classifiers (is_bilibili_url,
+// parse_space_mid, YOUTUBE_HOSTS in src-tauri/src/platform/);
+// sources.test.ts pins the sets against that source.
 const BILIBILI_HOSTS = new Set([
   "bilibili.com",
   "www.bilibili.com",
