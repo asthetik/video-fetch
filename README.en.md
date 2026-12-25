@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/home.png" alt="Video Fetch main window: paste a video link, pick a quality and episodes, and add them to the download queue" width="820" />
+  <img src="docs/images/demo.gif" alt="Video Fetch tour: main window, YouTube channel, and download history" width="820" />
 </p>
 
 <p align="center"><sub>App preview · sample data</sub></p>
@@ -72,25 +72,6 @@
 - **File naming**: custom filename templates with a live preview.
 - **Auto-update**: enable it under Settings → About (设置 → 关于) — off by default.
 - **Works out of the box**: yt-dlp, ffmpeg, and Deno are bundled; nothing extra to install.
-
-## Screenshots
-
-<p align="center">
-  <img src="docs/images/demo.gif" alt="Video Fetch tour: main window, YouTube channel, and download history" width="720" />
-</p>
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/youtube.png" alt="Video Fetch YouTube channel view: Videos / Shorts / Live / Playlists tabs and cross-page selection" width="100%" />
-      <br /><sub>YouTube channel · four tabs and cross-page selection</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/images/history.png" alt="Video Fetch download history: search, status filters, and bulk management" width="100%" />
-      <br /><sub>Download history · search, filters, and bulk management</sub>
-    </td>
-  </tr>
-</table>
 
 ## Install
 
