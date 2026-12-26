@@ -1261,7 +1261,7 @@ mod tests {
     }
 
     /// F2: a contended write lock must wait, not fail the first statement
-    /// (a startup failure shape the B14 review flagged). rusqlite 0.43 arms
+    /// (a startup failure shape the B14 review flagged). rusqlite 0.44 arms
     /// a 5-second busy handler inside Connection::open itself — the F2 note
     /// predated that upgrade — so this pins the inherited default, not a
     /// setting of this module's. What it actually guards is the open path
