@@ -308,6 +308,14 @@ jobs:
             --tauri-conf src-tauri/tauri.conf.json \
             --out artifacts/latest.json
 
+      - name: Drop updater signature sidecars
+        # Every signature the updater verifies is embedded in latest.json;
+        # the bundler's .sig files only feed that manifest and must not ship
+        # as release assets through `files: artifacts/*`.
+        run: |
+          set -euo pipefail
+          rm -f artifacts/*.sig
+
       - name: Generate SHA256SUMS
         run: |
           set -euo pipefail
@@ -319,9 +327,38 @@ jobs:
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
 
+      - name: Assert no signature sidecars ship
+        run: |
+          set -euo pipefail
+          if compgen -G 'artifacts/*.sig' >/dev/null; then
+            echo "updater .sig sidecars must not ship as release assets:" >&2
+            ls -l artifacts/*.sig >&2
+            exit 1
+          fi
+          if grep -q '\.sig$' artifacts/SHA256SUMS; then
+            echo "SHA256SUMS must not list .sig sidecars:" >&2
+            grep '\.sig$' artifacts/SHA256SUMS >&2
+            exit 1
+          fi
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           draft: true
           generate_release_notes: true
           files: artifacts/*
+
+      - name: Collapse What's Changed in the draft notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --json databaseId,isDraft,tagName,body > draft-release.json
+          python scripts/collapse_whats_changed.py draft-release.json > draft-release-patch.json
+          RELEASE_ID=$(python -c 'import json; print(json.load(open("draft-release.json"))["databaseId"])')
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            -H "Content-Type: application/json" \
+            --input draft-release-patch.json > patched-draft-release.json
+          python scripts/collapse_whats_changed.py draft-release.json \
+            --verify patched-draft-release.json
