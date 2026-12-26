@@ -446,6 +446,7 @@ mod startup_silence_guard {
             "\nfn path_from_which",
             "\nfn system_candidate",
             "\nfn probe(path:",
+            "\nfn probe_outcome",
             "\nfn probe_command",
             "\nfn resolve_candidates",
             "\npub fn resolve_yt_dlp_path",

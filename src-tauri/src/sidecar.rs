@@ -352,11 +352,11 @@ fn system_candidate(name: &str) -> Option<PathBuf> {
     }
 }
 
-/// Spawn a candidate with its version flag. A binary that cannot execute fails
-/// here with the OS error, which is how the 0.4.0 macOS build shipped an ffmpeg
-/// that could never merge: Intel-only, so `exec format error` on Apple silicon.
-fn probe(path: &std::path::Path, version_flag: &str) -> Result<(), String> {
-    match probe_command(path, version_flag).status() {
+/// Map a probe spawn's outcome to its verdict: a zero exit passes; any other
+/// exit, signal or spawn error names the failure. Kept separate from `probe`
+/// so the mapping is unit-testable without spawning a process.
+fn probe_outcome(result: std::io::Result<std::process::ExitStatus>) -> Result<(), String> {
+    match result {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(match status.code() {
             Some(code) => format!("退出码 {code}"),
@@ -364,6 +364,13 @@ fn probe(path: &std::path::Path, version_flag: &str) -> Result<(), String> {
         }),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Spawn a candidate with its version flag. A binary that cannot execute fails
+/// here with the OS error, which is how the 0.4.0 macOS build shipped an ffmpeg
+/// that could never merge: Intel-only, so `exec format error` on Apple silicon.
+fn probe(path: &std::path::Path, version_flag: &str) -> Result<(), String> {
+    probe_outcome(probe_command(path, version_flag).status())
 }
 
 /// Build the argv for a version probe.
@@ -766,15 +773,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    fn write_exec(dir: &std::path::Path, name: &str, script: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let path = dir.join(name);
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
-
     #[test]
     fn probe_rejects_a_missing_path() {
         let err = probe(
@@ -785,12 +783,51 @@ mod tests {
         assert!(!err.is_empty());
     }
 
+    #[test]
+    fn probe_outcome_reports_a_spawn_error() {
+        let err = probe_outcome(Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        )))
+        .unwrap_err();
+        assert_eq!(err, "denied");
+    }
+
+    /// The mapping runs on synthetic statuses, not a spawned script: a child
+    /// forked by a sibling test thread can still hold a just-written script's
+    /// write descriptor, and Linux then refuses the exec with ETXTBSY.
     #[cfg(unix)]
     #[test]
     fn probe_reports_the_exit_code() {
-        let dir = tempfile::tempdir().unwrap();
-        let broken = write_exec(dir.path(), "ffmpeg-broken", "#!/bin/sh\nexit 3\n");
-        assert_eq!(probe(&broken, FFMPEG_VERSION_FLAG).unwrap_err(), "退出码 3");
+        use std::os::unix::process::ExitStatusExt;
+        // Exit code 3 in the wait(2) encoding: status byte 3, no signal.
+        let status = std::process::ExitStatus::from_raw(3 << 8);
+        assert_eq!(probe_outcome(Ok(status)).unwrap_err(), "退出码 3");
+    }
+
+    /// End-to-end over a real spawn without a freshly written file: `true`
+    /// and `false` ignore the flag and exit 0 and 1.
+    #[cfg(unix)]
+    #[test]
+    fn probe_runs_existing_binaries_to_ok_and_exit_code() {
+        let yes = path_from_which("true").expect("`true` is on PATH");
+        assert_eq!(probe(&yes, FFMPEG_VERSION_FLAG), Ok(()));
+        let no = path_from_which("false").expect("`false` is on PATH");
+        assert_eq!(probe(&no, FFMPEG_VERSION_FLAG).unwrap_err(), "退出码 1");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_outcome_accepts_success_and_names_a_signal() {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(
+            probe_outcome(Ok(std::process::ExitStatus::from_raw(0))),
+            Ok(())
+        );
+        assert_eq!(
+            probe_outcome(Ok(std::process::ExitStatus::from_raw(9))).unwrap_err(),
+            "被信号终止"
+        );
     }
 
     /// The flag is per tool, and sharing one is a real trap rather than a
