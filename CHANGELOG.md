@@ -64,7 +64,7 @@
 - 加固直接写入的日志行：panic 钩子、日志滚动失败回退直写统一走整行清洗与截断脱敏（与 fmt 层同规则）。
 - 修复取消或暂停下载等终止子进程的路径极小概率留下孤儿子进程的问题：终止进程组前先冻结整组（SIGSTOP）、等待几十毫秒让进行中的 fork 结束，再整组 SIGKILL（必要时重复一轮），显著降低取消、暂停、解析 / 探测超时与新请求取代时正在派生的子进程（如 ffmpeg）仍然逃过的风险；退出清扫会在结束进程前最多等待 2 秒，让在途终止发出 SIGKILL（超时不再等待）。
 - 修复在任务已是失败终态时再次取消会覆盖原错误并刷新 `updated_at` 的问题：取消对 Failed 行改为无操作，保留已持久化的错误与时间。
-- 依赖例行更新：前端 vite 升至 8.4.6、lucide-react 升至 1.96.0、@vitejs/plugin-react 升至 6.4.0、motion 升至 15.0.3；后端 tokio 升至 1.55.0、thiserror 升至 2.0.24、tauri-plugin-dialog 升至 2.9.0、tracing 与 tracing-subscriber 小版本升级，cargo 锁内依赖同步刷新。
+- 依赖例行更新：前端 vite 升至 8.4.6、lucide-react 升至 1.96.0、@vitejs/plugin-react 升至 6.4.0、motion 升至 15.0.3、@fontsource/jetbrains-mono 升至 6.0.0、TypeScript 升至 7.1.2；后端 tokio 升至 1.55.0、thiserror 升至 2.0.24、tauri-plugin-dialog 升至 2.9.0、rusqlite 升至 0.44.0（内置 SQLite 3.55.0）、tracing 与 tracing-subscriber 小版本升级，cargo 锁内依赖同步刷新（proc-macro2 升至 1.0.109）。
 
 ### 已知行为
 
