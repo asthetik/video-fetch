@@ -11,6 +11,132 @@ pub const PLAYURL_URL: &str = "https://api.bilibili.com/x/player/wbi/playurl";
 // AV1 variants when fnval=16 is used.
 const FNV_ALL_DASH: &str = "4048";
 
+const BASE64_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// xorshift64* stream for the fingerprint fields, seeded from the clock, the
+/// pid and a per-process counter so concurrent requests get distinct values.
+/// The output only has to mimic the web client's jitter, not be unpredictable.
+struct Rng(u64);
+
+impl Rng {
+    fn from_clock() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let seed = nanos
+            ^ ((u64::from(std::process::id())) << 32)
+            ^ SEQ
+                .fetch_add(1, Ordering::Relaxed)
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        Self(if seed == 0 {
+            0x9E37_79B9_7F4A_7C15
+        } else {
+            seed
+        })
+    }
+
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// Uniform-enough value in `0..upper`.
+    fn below(&mut self, upper: u64) -> u64 {
+        self.next() % upper
+    }
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(chunk.get(1).copied().unwrap_or(0)) << 8)
+            | u32::from(chunk.get(2).copied().unwrap_or(0));
+        out.push(char::from(BASE64_ALPHABET[((n >> 18) & 0x3f) as usize]));
+        out.push(char::from(BASE64_ALPHABET[((n >> 12) & 0x3f) as usize]));
+        out.push(if chunk.len() > 1 {
+            char::from(BASE64_ALPHABET[((n >> 6) & 0x3f) as usize])
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            char::from(BASE64_ALPHABET[(n & 0x3f) as usize])
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn random_printable(rng: &mut Rng, len: u64) -> String {
+    (0..len)
+        .map(|_| char::from(0x20 + rng.below(0x7f - 0x20) as u8))
+        .collect()
+}
+
+/// Browser-fingerprint query params the Bilibili web client sends with playurl.
+/// A guest response carries 1080p streams only when all four `dm_*` fields and
+/// `try_look=1` are present; missing any one of them caps the response at
+/// 480p. Values mirror yt-dlp's `_dm_params` and are randomized per request.
+fn dm_fingerprint_params() -> Vec<(String, String)> {
+    let mut rng = Rng::from_clock();
+    // Screen sizes and weights copied from the web fingerprint script.
+    const DIMENSIONS: [(u64, u64, u64); 7] = [
+        (1920, 1080, 18),
+        (1366, 768, 18),
+        (1536, 864, 17),
+        (1280, 720, 8),
+        (2560, 1440, 7),
+        (1440, 900, 5),
+        (1600, 900, 5),
+    ];
+    let total_weight: u64 = DIMENSIONS.iter().map(|(_, _, weight)| weight).sum();
+    let mut pick = rng.below(total_weight);
+    let mut screen = (1920, 1080);
+    for (width, height, weight) in DIMENSIONS {
+        if pick < weight {
+            screen = (width, height);
+            break;
+        }
+        pick -= weight;
+    }
+    let wh_rnd = rng.below(114);
+    let scroll_top = rng.below(101);
+    let of_rnd = rng.below(514);
+    let img_len = 16 + rng.below(49);
+    let img = base64_encode(random_printable(&mut rng, img_len).as_bytes());
+    let cover_len = 32 + rng.below(97);
+    let cover = base64_encode(random_printable(&mut rng, cover_len).as_bytes());
+    vec![
+        ("dm_img_list".into(), "[]".into()),
+        ("dm_img_str".into(), img[..img.len() - 2].to_string()),
+        (
+            "dm_cover_img_str".into(),
+            cover[..cover.len() - 2].to_string(),
+        ),
+        (
+            "dm_img_inter".into(),
+            format!(
+                r#"{{"ds":[],"wh":[{},{},{}],"of":[{},{},{}]}}"#,
+                2 * screen.0 + 2 * screen.1 + 3 * wh_rnd,
+                4 * screen.0 - screen.1 + wh_rnd,
+                wh_rnd,
+                3 * scroll_top + of_rnd,
+                4 * scroll_top + 2 * of_rnd,
+                of_rnd
+            ),
+        ),
+    ]
+}
+
 #[derive(Debug, Clone)]
 struct DashVariant {
     height: u32,
@@ -341,7 +467,30 @@ pub async fn fetch_formats(
     cookie_header: Option<&str>,
     multi_page: bool,
 ) -> AppResult<(Vec<FormatOption>, Vec<FormatOption>)> {
-    let params: Vec<(String, String)> = vec![
+    fetch_formats_at(
+        PLAYURL_URL,
+        client,
+        keys,
+        bvid,
+        cid,
+        cookie_header,
+        multi_page,
+    )
+    .await
+}
+
+/// Endpoint-parameterized form of `fetch_formats` so tests can target a local
+/// server; the signed query bytes go out verbatim, exactly as hashed.
+async fn fetch_formats_at(
+    endpoint: &str,
+    client: &reqwest::Client,
+    keys: &WbiKeys,
+    bvid: &str,
+    cid: &str,
+    cookie_header: Option<&str>,
+    multi_page: bool,
+) -> AppResult<(Vec<FormatOption>, Vec<FormatOption>)> {
+    let mut params: Vec<(String, String)> = vec![
         ("bvid".into(), bvid.to_string()),
         ("cid".into(), cid.to_string()),
         ("qn".into(), "127".into()),
@@ -349,19 +498,16 @@ pub async fn fetch_formats(
         ("fnver".into(), "0".into()),
         ("fourk".into(), "1".into()),
     ];
-    let (wts, w_rid) = wbi::sign(keys, &params);
+    params.extend(dm_fingerprint_params());
+    // Guests need the fingerprint set plus `try_look=1` to get above 480p;
+    // logged-in sessions get full quality without it (yt-dlp drops it for
+    // logged-in sessions the same way).
+    if cookie_header.is_none() {
+        params.push(("try_look".into(), "1".into()));
+    }
+    let url = format!("{endpoint}?{}", wbi::signed_query(keys, &params));
     let mut req = client
-        .get(PLAYURL_URL)
-        .query(&[
-            ("bvid", bvid),
-            ("cid", cid),
-            ("qn", "127"),
-            ("fnval", FNV_ALL_DASH),
-            ("fnver", "0"),
-            ("fourk", "1"),
-            ("wts", &wts),
-            ("w_rid", &w_rid),
-        ])
+        .get(url)
         .header("User-Agent", crate::bilibili_view::USER_AGENT)
         .header("Referer", "https://www.bilibili.com/");
     if let Some(c) = cookie_header {
@@ -386,6 +532,7 @@ pub async fn fetch_formats(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bilibili_favorites::test_support::TestServer;
 
     #[test]
     fn maps_dash_variants_with_codec_bands() {
@@ -669,5 +816,169 @@ mod tests {
         assert!(from_hires[0].hires);
         assert_eq!(from_hires[0].label, "Hi-Res 无损");
         assert_eq!(from_hires[0].tbr, Some(1011.0));
+    }
+
+    fn test_keys() -> WbiKeys {
+        WbiKeys {
+            img_key: "7cd084941338484aae1ad9425b84077c".into(),
+            sub_key: "4932caff0ff746eab6f01bf08b70ac45".into(),
+        }
+    }
+
+    fn playurl_dash_body() -> String {
+        serde_json::json!({
+            "code": 0,
+            "data": {
+                "support_formats": [
+                    {"quality": 80, "format": "hdflv2", "new_description": "1080P 高清"},
+                    {"quality": 64, "format": "hdflv2", "new_description": "720P 准高清"},
+                    {"quality": 32, "format": "hdflv2", "new_description": "480P 标清"}
+                ],
+                "dash": {
+                    "video": [
+                        {"id": 80, "height": 1080, "frameRate": "30.000", "codecs": "avc1.640033", "bandwidth": 2521000},
+                        {"id": 64, "height": 720, "frameRate": "30.000", "codecs": "avc1.640033", "bandwidth": 836000},
+                        {"id": 32, "height": 480, "frameRate": "30.000", "codecs": "avc1.640033", "bandwidth": 394000}
+                    ],
+                    "audio": [{"id": 30280, "bandwidth": 192000, "codecs": "mp4a.40.2"}]
+                }
+            }
+        })
+        .to_string()
+    }
+
+    /// Decoded `name=value` pairs of a recorded request's query string.
+    fn query_pairs(url: &str) -> Vec<(String, String)> {
+        url.split_once('?')
+            .expect("request carries a query")
+            .1
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(name, value)| {
+                (
+                    name.to_string(),
+                    percent_encoding::percent_decode_str(value)
+                        .decode_utf8()
+                        .expect("query value is utf-8")
+                        .to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn param<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        pairs
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[tokio::test]
+    async fn guest_playurl_request_carries_fingerprint_and_try_look() {
+        let server = TestServer::start(vec![(200, playurl_dash_body())]);
+        let client = crate::test_http_client();
+        let endpoint = format!("{}/x/player/wbi/playurl", server.base_url());
+        let (video, audio) = fetch_formats_at(
+            &endpoint,
+            &client,
+            &test_keys(),
+            "BV1X7vCBYE9G",
+            "35036332797",
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(video[0].height, Some(1080));
+        assert_eq!(audio.len(), 1);
+
+        let request = server.next();
+        let pairs = query_pairs(&request.url);
+        assert_eq!(param(&pairs, "try_look"), Some("1"));
+        assert_eq!(param(&pairs, "dm_img_list"), Some("[]"));
+        for name in ["dm_img_str", "dm_cover_img_str"] {
+            let value = param(&pairs, name).expect(name);
+            assert!(!value.is_empty());
+            assert!(
+                value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/')),
+                "{name} must look base64-encoded: {value}"
+            );
+        }
+        let inter: Value =
+            serde_json::from_str(param(&pairs, "dm_img_inter").expect("dm_img_inter")).unwrap();
+        assert_eq!(inter["ds"], serde_json::json!([]));
+        assert_eq!(inter["wh"].as_array().unwrap().len(), 3);
+        assert_eq!(inter["of"].as_array().unwrap().len(), 3);
+
+        // The server hashes exactly the bytes it receives: recomputing the
+        // signature from the recorded pairs must reproduce w_rid and the query.
+        let raw_query = request.url.split_once('?').unwrap().1;
+        let (signed_query, sent_rid) = raw_query.rsplit_once("&w_rid=").unwrap();
+        let wts = param(&pairs, "wts").expect("wts present");
+        let params: Vec<(String, String)> = pairs
+            .iter()
+            .filter(|(name, _)| name != "wts" && name != "w_rid")
+            .cloned()
+            .collect();
+        let (expected_rid, expected_query) =
+            crate::wbi::signed_query_with_wts(&test_keys(), &params, wts);
+        assert_eq!(signed_query, expected_query);
+        assert_eq!(sent_rid, expected_rid);
+        assert!(!raw_query.contains('+'), "spaces must stay %20, never +");
+        assert_eq!(request.cookie, None);
+        assert_eq!(
+            request.user_agent.as_deref(),
+            Some(crate::bilibili_view::USER_AGENT)
+        );
+    }
+
+    #[tokio::test]
+    async fn logged_in_playurl_request_omits_try_look() {
+        let server = TestServer::start(vec![(200, playurl_dash_body())]);
+        let client = crate::test_http_client();
+        let endpoint = format!("{}/x/player/wbi/playurl", server.base_url());
+        let (video, _) = fetch_formats_at(
+            &endpoint,
+            &client,
+            &test_keys(),
+            "BV1X7vCBYE9G",
+            "35036332797",
+            Some("SESSDATA=secret"),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(video[0].height, Some(1080));
+
+        let request = server.next();
+        let pairs = query_pairs(&request.url);
+        assert_eq!(request.cookie.as_deref(), Some("SESSDATA=secret"));
+        assert_eq!(param(&pairs, "try_look"), None);
+        assert!(param(&pairs, "dm_img_inter").is_some());
+    }
+
+    #[test]
+    fn fingerprint_params_are_complete_and_random_per_request() {
+        let first = dm_fingerprint_params();
+        let second = dm_fingerprint_params();
+        for name in [
+            "dm_img_list",
+            "dm_img_str",
+            "dm_cover_img_str",
+            "dm_img_inter",
+        ] {
+            assert!(param(&first, name).is_some(), "missing {name}");
+            assert!(param(&second, name).is_some(), "missing {name}");
+        }
+        assert_ne!(first, second);
+        // dm_img_inter stays compact JSON without spaces, like the web client.
+        let inter = param(&first, "dm_img_inter").unwrap();
+        assert!(!inter.contains(' '));
+        let parsed: Value = serde_json::from_str(inter).unwrap();
+        assert_eq!(parsed["ds"], serde_json::json!([]));
+        assert!(parsed["wh"][0].as_u64().is_some());
+        assert!(parsed["of"][0].as_u64().is_some());
     }
 }

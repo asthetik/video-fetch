@@ -7891,7 +7891,7 @@ mod resolve_orchestrator_tests {
         );
         assert!(
             h.downloads
-                .get_resolve_cache("youtube:dQw4w9WgXcQ:guest_g3")
+                .get_resolve_cache("youtube:dQw4w9WgXcQ:guest_g4")
                 .unwrap()
                 .is_some(),
             "YouTube cache must use its platform-prefixed key with guest scope"

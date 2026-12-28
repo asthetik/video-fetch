@@ -545,10 +545,10 @@ mod tests {
             "https://youtu.be/DqW4w9WgXcQ?t=42&list=PL1",
             resolve_cache::SCOPE_GUEST,
         );
-        assert_eq!(keys[0], "youtube:DqW4w9WgXcQ:guest_g3");
+        assert_eq!(keys[0], "youtube:DqW4w9WgXcQ:guest_g4");
         assert_eq!(
             keys[1],
-            "url:https://www.youtube.com/watch?v=DqW4w9WgXcQ:guest_g3"
+            "url:https://www.youtube.com/watch?v=DqW4w9WgXcQ:guest_g4"
         );
         let stored = platform.cache_store_keys(
             "https://www.youtube.com/shorts/DqW4w9WgXcQ",

@@ -1239,6 +1239,8 @@ mod tests {
             .unwrap();
         db.upsert_resolve_cache("bilibili:bv1xx:guest_g3", &meta, now)
             .unwrap();
+        db.upsert_resolve_cache("bilibili:bv1xx:guest_g4", &meta, now)
+            .unwrap();
         drop(db);
 
         let db2 = Db::open_with_outcome(&path).unwrap().0;
@@ -1255,6 +1257,11 @@ mod tests {
         );
         assert!(
             db2.get_resolve_cache("bilibili:bv1xx:guest_g3")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db2.get_resolve_cache("bilibili:bv1xx:guest_g4")
                 .unwrap()
                 .is_some()
         );
@@ -1298,20 +1305,20 @@ mod tests {
             .unwrap()
             .0;
         let meta = sample_video_meta();
-        db.upsert_resolve_cache("bilibili:bv1xx:guest_g3", &meta, 100)
+        db.upsert_resolve_cache("bilibili:bv1xx:guest_g4", &meta, 100)
             .unwrap();
         let (got, at) = db
-            .get_resolve_cache("bilibili:bv1xx:guest_g3")
+            .get_resolve_cache("bilibili:bv1xx:guest_g4")
             .unwrap()
             .unwrap();
         assert_eq!(got.id, "BV1xx");
         assert_eq!(at, 100);
         let mut meta2 = meta.clone();
         meta2.title = "t2".into();
-        db.upsert_resolve_cache("bilibili:bv1xx:guest_g3", &meta2, 200)
+        db.upsert_resolve_cache("bilibili:bv1xx:guest_g4", &meta2, 200)
             .unwrap();
         let (got2, at2) = db
-            .get_resolve_cache("bilibili:bv1xx:guest_g3")
+            .get_resolve_cache("bilibili:bv1xx:guest_g4")
             .unwrap()
             .unwrap();
         assert_eq!(got2.title, "t2");
@@ -1327,11 +1334,11 @@ mod tests {
         db.conn
             .execute(
                 "INSERT INTO resolve_cache (cache_key, meta_json, fetched_at) VALUES (?1, ?2, ?3)",
-                params!["bilibili:bv1xx:guest_g3", "{not json", 100_i64],
+                params!["bilibili:bv1xx:guest_g4", "{not json", 100_i64],
             )
             .unwrap();
         assert!(
-            db.get_resolve_cache("bilibili:bv1xx:guest_g3")
+            db.get_resolve_cache("bilibili:bv1xx:guest_g4")
                 .unwrap()
                 .is_none()
         );
@@ -1368,23 +1375,23 @@ mod tests {
         {
             let db = Db::open_with_outcome(&path).unwrap().0;
             db.upsert_resolve_cache(
-                "bilibili:old:guest_g3",
+                "bilibili:old:guest_g4",
                 &meta,
                 now - resolve_cache::RESOLVE_CACHE_TTL_SECS as i64 - 60,
             )
             .unwrap();
-            db.upsert_resolve_cache("bilibili:fresh:guest_g3", &meta, now)
+            db.upsert_resolve_cache("bilibili:fresh:guest_g4", &meta, now)
                 .unwrap();
         }
         let db = Db::open_with_outcome(&path).unwrap().0;
         assert!(
-            db.get_resolve_cache("bilibili:old:guest_g3")
+            db.get_resolve_cache("bilibili:old:guest_g4")
                 .unwrap()
                 .is_none(),
             "an expired row must be swept at open"
         );
         assert!(
-            db.get_resolve_cache("bilibili:fresh:guest_g3")
+            db.get_resolve_cache("bilibili:fresh:guest_g4")
                 .unwrap()
                 .is_some(),
             "a fresh row must survive the sweep"
@@ -1413,29 +1420,29 @@ mod tests {
         let now = 1_800_000_000_i64;
         let ttl = resolve_cache::RESOLVE_CACHE_TTL_SECS as i64;
         let meta = sample_video_meta();
-        db.upsert_resolve_cache("bilibili:edge:guest_g3", &meta, now - ttl)
+        db.upsert_resolve_cache("bilibili:edge:guest_g4", &meta, now - ttl)
             .unwrap();
-        db.upsert_resolve_cache("bilibili:old:guest_g3", &meta, now - ttl - 1)
+        db.upsert_resolve_cache("bilibili:old:guest_g4", &meta, now - ttl - 1)
             .unwrap();
-        db.upsert_resolve_cache("bilibili:fresh:guest_g3", &meta, now)
+        db.upsert_resolve_cache("bilibili:fresh:guest_g4", &meta, now)
             .unwrap();
 
         Db::sweep_resolve_cache(&db.conn, now).unwrap();
 
         assert!(
-            db.get_resolve_cache("bilibili:edge:guest_g3")
+            db.get_resolve_cache("bilibili:edge:guest_g4")
                 .unwrap()
                 .is_some(),
             "a row exactly at the cutoff must survive the strict < sweep"
         );
         assert!(
-            db.get_resolve_cache("bilibili:old:guest_g3")
+            db.get_resolve_cache("bilibili:old:guest_g4")
                 .unwrap()
                 .is_none(),
             "a row one second past the cutoff must be swept"
         );
         assert!(
-            db.get_resolve_cache("bilibili:fresh:guest_g3")
+            db.get_resolve_cache("bilibili:fresh:guest_g4")
                 .unwrap()
                 .is_some(),
             "a fresh row must survive the sweep"
@@ -1517,7 +1524,7 @@ mod tests {
             let db = Db::open_with_outcome(&path).unwrap().0;
             for i in 0..cap + 5 {
                 db.upsert_resolve_cache(
-                    &format!("bilibili:v{i}:guest_g3"),
+                    &format!("bilibili:v{i}:guest_g4"),
                     &meta,
                     now - 60 - (cap + 5) + i,
                 )
@@ -1531,13 +1538,13 @@ mod tests {
             .unwrap();
         assert_eq!(count, cap, "the cap must hold after the startup trim");
         assert!(
-            db.get_resolve_cache("bilibili:v0:guest_g3")
+            db.get_resolve_cache("bilibili:v0:guest_g4")
                 .unwrap()
                 .is_none(),
             "the oldest rows must go first"
         );
         assert!(
-            db.get_resolve_cache(&format!("bilibili:v{}:guest_g3", cap + 4))
+            db.get_resolve_cache(&format!("bilibili:v{}:guest_g4", cap + 4))
                 .unwrap()
                 .is_some(),
             "the newest rows must survive the trim"
@@ -1550,7 +1557,7 @@ mod tests {
             let db = Db::open_with_outcome(&path2).unwrap().0;
             for i in 0..cap {
                 db.upsert_resolve_cache(
-                    &format!("bilibili:e{i}:guest_g3"),
+                    &format!("bilibili:e{i}:guest_g4"),
                     &meta,
                     now - 60 - (cap + 5) + i,
                 )
@@ -1564,7 +1571,7 @@ mod tests {
             .unwrap();
         assert_eq!(count, cap, "exactly-cap tables must not be trimmed");
         assert!(
-            db.get_resolve_cache("bilibili:e0:guest_g3")
+            db.get_resolve_cache("bilibili:e0:guest_g4")
                 .unwrap()
                 .is_some(),
             "no row may go at exactly the cap"
