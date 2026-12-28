@@ -87,7 +87,12 @@ fn random_printable(rng: &mut Rng, len: u64) -> String {
 /// `try_look=1` are present; missing any one of them caps the response at
 /// 480p. Values mirror yt-dlp's `_dm_params` and are randomized per request.
 fn dm_fingerprint_params() -> Vec<(String, String)> {
-    let mut rng = Rng::from_clock();
+    dm_fingerprint_params_with(&mut Rng::from_clock())
+}
+
+/// Deterministic core of `dm_fingerprint_params`; tests pin it with a fixed
+/// seed.
+fn dm_fingerprint_params_with(rng: &mut Rng) -> Vec<(String, String)> {
     // Screen sizes and weights copied from the web fingerprint script.
     const DIMENSIONS: [(u64, u64, u64); 7] = [
         (1920, 1080, 18),
@@ -112,9 +117,9 @@ fn dm_fingerprint_params() -> Vec<(String, String)> {
     let scroll_top = rng.below(101);
     let of_rnd = rng.below(514);
     let img_len = 16 + rng.below(49);
-    let img = base64_encode(random_printable(&mut rng, img_len).as_bytes());
+    let img = base64_encode(random_printable(rng, img_len).as_bytes());
     let cover_len = 32 + rng.below(97);
-    let cover = base64_encode(random_printable(&mut rng, cover_len).as_bytes());
+    let cover = base64_encode(random_printable(rng, cover_len).as_bytes());
     vec![
         ("dm_img_list".into(), "[]".into()),
         ("dm_img_str".into(), img[..img.len() - 2].to_string()),
@@ -896,6 +901,9 @@ mod tests {
         let pairs = query_pairs(&request.url);
         assert_eq!(param(&pairs, "try_look"), Some("1"));
         assert_eq!(param(&pairs, "dm_img_list"), Some("[]"));
+        // JSON punctuation must arrive percent-encoded in the signed bytes.
+        assert!(request.url.contains("dm_img_list=%5B%5D"));
+        assert!(request.url.contains("dm_img_inter=%7B%22ds%22%3A%5B%5D"));
         for name in ["dm_img_str", "dm_cover_img_str"] {
             let value = param(&pairs, name).expect(name);
             assert!(!value.is_empty());
@@ -926,7 +934,10 @@ mod tests {
             crate::wbi::signed_query_with_wts(&test_keys(), &params, wts);
         assert_eq!(signed_query, expected_query);
         assert_eq!(sent_rid, expected_rid);
-        assert!(!raw_query.contains('+'), "spaces must stay %20, never +");
+        assert!(
+            !raw_query.contains('+'),
+            "base64 + must be percent-encoded, never sent raw: {raw_query}"
+        );
         assert_eq!(request.cookie, None);
         assert_eq!(
             request.user_agent.as_deref(),
@@ -956,7 +967,38 @@ mod tests {
         let pairs = query_pairs(&request.url);
         assert_eq!(request.cookie.as_deref(), Some("SESSDATA=secret"));
         assert_eq!(param(&pairs, "try_look"), None);
-        assert!(param(&pairs, "dm_img_inter").is_some());
+        for name in [
+            "dm_img_list",
+            "dm_img_str",
+            "dm_cover_img_str",
+            "dm_img_inter",
+        ] {
+            assert!(param(&pairs, name).is_some(), "missing {name}");
+        }
+    }
+
+    #[test]
+    fn fingerprint_params_match_golden_vector_for_a_fixed_seed() {
+        // Expected values come from an independent port of yt-dlp's `_dm_params`
+        // fed by the same xorshift64* stream: they pin the screen weights, the
+        // wh/of formulas, the 16..=64 / 32..=128 source lengths and the
+        // two-character base64 trim.
+        let params = dm_fingerprint_params_with(&mut Rng(0x1234_5678_9ABC_DEF0));
+        assert_eq!(param(&params, "dm_img_list"), Some("[]"));
+        assert_eq!(
+            param(&params, "dm_img_str"),
+            Some("OnpTcHd1fVVTUlZsaDc6TEgqPHVHJSojZCNDOkgtKiwvZytBQ3")
+        );
+        assert_eq!(
+            param(&params, "dm_cover_img_str"),
+            Some(
+                "JF5TXlEmcjwicTg2IHBOfiFpIVBwd3N6b2lceTd5clxiNXhLfWQ8d2IveiM1VjRgOm5IKmpIQz9cSmVnNVFcLlt9LHh0dWB7V3gyd2UmRyZVPjo4fFZ7JHhtdnQoaHt3I2FbRSZPMn5OZSpsUCAlMj"
+            )
+        );
+        assert_eq!(
+            param(&params, "dm_img_inter"),
+            Some(r#"{"ds":[],"wh":[5064,5368,88],"of":[560,1076,494]}"#)
+        );
     }
 
     #[test]

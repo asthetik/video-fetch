@@ -7403,7 +7403,7 @@ mod resolve_orchestrator_tests {
         }
 
         fn cache_scope(&self, _has_cookies: bool) -> &'static str {
-            "guest_g3"
+            crate::resolve_cache::SCOPE_GUEST
         }
 
         fn cache_lookup_keys(&self, url: &str, scope: &str) -> Vec<String> {
@@ -7548,7 +7548,7 @@ mod resolve_orchestrator_tests {
     async fn stale_supplied_request_id_is_cancelled_before_fast_path_or_sweep() {
         let h = harness();
         h.downloads
-            .upsert_resolve_cache("fake:FAKE1:guest_g3", &fake_meta(), 1_800_000_000)
+            .upsert_resolve_cache("fake:FAKE1:guest_g4", &fake_meta(), 1_800_000_000)
             .unwrap();
         let platform = FakePlatform::new(true);
         h.seq.store(5, Ordering::SeqCst);
@@ -7695,7 +7695,7 @@ mod resolve_orchestrator_tests {
         let h = harness();
         let cached = fake_meta();
         h.downloads
-            .upsert_resolve_cache("fake:FAKE1:guest_g3", &cached, 1_800_000_000)
+            .upsert_resolve_cache("fake:FAKE1:guest_g4", &cached, 1_800_000_000)
             .unwrap();
         let platform = FakePlatform::new(true);
 
@@ -7735,7 +7735,7 @@ mod resolve_orchestrator_tests {
         assert_eq!(*complete_id, 1, "the orchestrator allocated id 1");
         assert!(
             h.downloads
-                .get_resolve_cache("fake:FAKE1:guest_g3")
+                .get_resolve_cache("fake:FAKE1:guest_g4")
                 .unwrap()
                 .is_some(),
             "the resolve must write its cache entry"

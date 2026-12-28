@@ -6,7 +6,7 @@
 
 ### Fixed
 
-- 修复未登录解析 B 站视频时最高清晰度只有 480P 的问题：playurl 请求补齐网页端指纹参数（`dm_img_list` / `dm_img_str` / `dm_cover_img_str` / `dm_img_inter`）与 `try_look=1`（仅未登录时携带，与 yt-dlp 一致），未登录也能解析出最高 1080P 的清晰度列表；解析缓存代际升级为 `*_g4`，修复前缓存的旧清晰度列表自动失效。
+- 修复未登录解析 B 站视频时最高清晰度只有 480P 的问题：playurl 请求补齐网页端指纹参数（`dm_img_list` / `dm_img_str` / `dm_cover_img_str` / `dm_img_inter`），未登录时再附带 `try_look=1`（与 yt-dlp 一致），未登录也能解析出最高 1080P 的清晰度列表；解析缓存代际升级为 `*_g4`，修复前缓存的旧清晰度列表自动失效。
 
 ## [0.5.0] - 2026-12-26
 

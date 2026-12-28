@@ -1241,6 +1241,10 @@ mod tests {
             .unwrap();
         db.upsert_resolve_cache("bilibili:bv1xx:guest_g4", &meta, now)
             .unwrap();
+        db.upsert_resolve_cache("bilibili:bv1xx:authed_g3", &meta, now)
+            .unwrap();
+        db.upsert_resolve_cache("bilibili:bv1xx:authed_g4", &meta, now)
+            .unwrap();
         drop(db);
 
         let db2 = Db::open_with_outcome(&path).unwrap().0;
@@ -1261,7 +1265,17 @@ mod tests {
                 .is_none()
         );
         assert!(
+            db2.get_resolve_cache("bilibili:bv1xx:authed_g3")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
             db2.get_resolve_cache("bilibili:bv1xx:guest_g4")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            db2.get_resolve_cache("bilibili:bv1xx:authed_g4")
                 .unwrap()
                 .is_some()
         );

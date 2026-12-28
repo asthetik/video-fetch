@@ -7,8 +7,9 @@ pub const RESOLVE_CACHE_TTL_SECS: u64 = 7 * 24 * 3600;
 pub const RESOLVE_CACHE_MAX_ROWS: u64 = 256;
 
 /// Cache key generation (`*_g4`). Bump when cached `VideoMeta.formats` shape
-/// or content changes: `g4` invalidates guest rows resolved before the playurl
-/// request carried the web client's fingerprint (those were capped at 480p).
+/// or content changes: `g4` discards rows cached before the playurl request
+/// carried the web client's fingerprint (guest lists were capped at 480p);
+/// both scopes bump together so logged-in rows are re-resolved too.
 pub const SCOPE_AUTHED: &str = "authed_g4";
 pub const SCOPE_GUEST: &str = "guest_g4";
 
@@ -162,6 +163,7 @@ mod tests {
         assert!(is_legacy_cache_key("bilibili:bv1xx411c7md:authed"));
         assert!(is_legacy_cache_key("bilibili:bv1xx411c7md:guest_g2"));
         assert!(is_legacy_cache_key("bilibili:bv1xx411c7md:guest_g3"));
+        assert!(is_legacy_cache_key("bilibili:bv1xx411c7md:authed_g3"));
         assert!(!is_legacy_cache_key("bilibili:bv1xx411c7md:guest_g4"));
         assert!(!is_legacy_cache_key("bilibili:bv1xx411c7md:authed_g4"));
     }
