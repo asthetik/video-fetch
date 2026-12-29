@@ -114,22 +114,12 @@ pub fn signed_query_with_wts(
     (w_rid, query)
 }
 
-pub fn sign_with_wts(keys: &WbiKeys, params: &[(String, String)], wts: &str) -> String {
-    signed_query_with_wts(keys, params, wts).0
-}
-
 /// Complete query string signed with the current unix timestamp: the signed
 /// encoded params plus `&w_rid=...`, ready to append verbatim after `?`.
 pub fn signed_query(keys: &WbiKeys, params: &[(String, String)]) -> String {
     let wts = unix_wts();
     let (w_rid, query) = signed_query_with_wts(keys, params, &wts);
     format!("{query}&w_rid={w_rid}")
-}
-
-pub fn sign(keys: &WbiKeys, params: &[(String, String)]) -> (String, String) {
-    let wts = unix_wts();
-    let w_rid = sign_with_wts(keys, params, &wts);
-    (wts, w_rid)
 }
 
 pub fn parse_nav_keys(v: &Value) -> AppResult<WbiKeys> {
@@ -264,7 +254,7 @@ mod tests {
             ("cid".to_string(), "123456".to_string()),
         ];
         assert_eq!(
-            sign_with_wts(&keys(), &params, "1700000000"),
+            signed_query_with_wts(&keys(), &params, "1700000000").0,
             "7efd24a7599a55b8a36489705227eae5"
         );
     }
@@ -336,7 +326,7 @@ mod tests {
             query,
             "keyword=%E7%8C%AB%20%26%20%E7%8B%97%2B1%20100%25%20~%F0%9F%98%80&media_id=123&wts=1700000000"
         );
-        assert_eq!(w_rid, sign_with_wts(&keys(), &params, "1700000000"));
+        assert_eq!(w_rid, "6928cae047bb2478432ea8beed7693bb");
         for removed in ['!', '\'', '(', ')', '*'] {
             assert!(
                 !query.contains(removed),
@@ -357,5 +347,25 @@ mod tests {
         assert_eq!(sent_query, expected_query);
         assert_eq!(sent_rid, expected_rid);
         assert!(!sent_query.contains('+'), "spaces must stay %20, never +");
+    }
+
+    #[test]
+    fn signed_query_matches_golden_vector_with_json_and_base64_chars() {
+        // Independent literal: pins the percent-encoding of JSON punctuation
+        // and base64 `+` / `/` plus the digest, unlike the roundtrip above
+        // which reuses the same encoder.
+        let params = vec![
+            ("dm_img_str".to_string(), "ab+cd/ef".to_string()),
+            (
+                "dm_img_inter".to_string(),
+                r#"{"ds":[],"wh":[19999,9997,17],"of":[1234,2345,514]}"#.to_string(),
+            ),
+        ];
+        let (w_rid, query) = signed_query_with_wts(&keys(), &params, "1700000000");
+        assert_eq!(
+            query,
+            "dm_img_inter=%7B%22ds%22%3A%5B%5D%2C%22wh%22%3A%5B19999%2C9997%2C17%5D%2C%22of%22%3A%5B1234%2C2345%2C514%5D%7D&dm_img_str=ab%2Bcd%2Fef&wts=1700000000"
+        );
+        assert_eq!(w_rid, "bde9ce72e8414602f3ae38c189d88a8c");
     }
 }
