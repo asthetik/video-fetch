@@ -10,12 +10,14 @@ mod bilibili_view;
 mod build_pins;
 mod commands;
 mod cookies;
+mod danmaku;
 mod db;
 mod download;
 mod error;
 mod fsutil;
 mod models;
 mod naming;
+mod offline_package;
 mod platform;
 mod playurl;
 mod resolve_cache;
@@ -30,16 +32,16 @@ mod youtube_list;
 mod ytdlp;
 
 use commands::{
-    bilibili_enqueue_batch, bilibili_favorite_videos, bilibili_favorites_folders,
-    bilibili_watchlater, build_app_state, cancel_all_jobs, cancel_job, check_download_conflict,
-    check_update, clear_auth, clear_finished_jobs, clear_logs, delete_job, detect_url,
-    discard_update, enqueue_download, get_auth_status, get_cookie_notice, get_db_notice,
-    get_engine_versions, get_save_dir_notice, get_settings, get_update_status, import_cookies_path,
-    install_update, list_jobs, list_log_files, log_ui_events, next_resolve_id, open_path,
-    pause_all_jobs, pause_job, pick_cookies_file, pick_save_dir, preview_name, read_log_tail,
-    resolve_url, restore_deleted_job, resume_all_jobs, resume_job, retry_job, save_settings,
-    set_window_theme, space_info, space_list_videos, start_bilibili_login, start_update_download,
-    youtube_enqueue_batch, youtube_list_playlists, youtube_list_videos,
+    backfill_offline_package, bilibili_enqueue_batch, bilibili_favorite_videos,
+    bilibili_favorites_folders, bilibili_watchlater, build_app_state, cancel_all_jobs, cancel_job,
+    check_download_conflict, check_update, clear_auth, clear_finished_jobs, clear_logs, delete_job,
+    detect_url, discard_update, enqueue_download, get_auth_status, get_cookie_notice,
+    get_db_notice, get_engine_versions, get_save_dir_notice, get_settings, get_update_status,
+    import_cookies_path, install_update, list_jobs, list_log_files, log_ui_events, next_resolve_id,
+    open_path, pause_all_jobs, pause_job, pick_cookies_file, pick_save_dir, preview_name,
+    read_log_tail, resolve_url, restore_deleted_job, resume_all_jobs, resume_job, retry_job,
+    save_settings, set_window_theme, space_info, space_list_videos, start_bilibili_login,
+    start_update_download, youtube_enqueue_batch, youtube_list_playlists, youtube_list_videos,
 };
 use tauri::Manager;
 
@@ -157,6 +159,7 @@ pub fn run() {
             pause_all_jobs,
             resume_all_jobs,
             delete_job,
+            backfill_offline_package,
             restore_deleted_job,
             list_log_files,
             read_log_tail,

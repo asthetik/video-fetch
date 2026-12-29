@@ -90,6 +90,7 @@ impl Harness {
             platform: "bilibili".into(),
             created_at: None,
             updated_at: None,
+            package: None,
         }
     }
 

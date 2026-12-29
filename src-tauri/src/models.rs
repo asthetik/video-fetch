@@ -252,6 +252,52 @@ pub struct DownloadJob {
     /// Source platform derived by the backend at enqueue time.
     #[serde(default = "default_platform")]
     pub platform: String,
+    /// Offline package outcome of a Bilibili video job (None until generated;
+    /// YouTube jobs, audio-only jobs and legacy rows carry None).
+    #[serde(default)]
+    pub package: Option<OfflinePackage>,
+}
+
+/// One artifact kind of the Bilibili offline package.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageArtifactKind {
+    Subtitle,
+    Danmaku,
+    Cover,
+    Nfo,
+}
+
+/// Outcome for one offline-package artifact: `skipped` = nothing to do or a
+/// prerequisite is missing (e.g. not logged in), `failed` = tried and did
+/// not land.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageArtifactStatus {
+    Done,
+    Skipped,
+    Failed,
+}
+
+/// One artifact's outcome in the offline package manifest. `files` are bare
+/// file names (no directory) beside the video; `message` carries the
+/// user-facing reason for a skip or failure.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PackageArtifact {
+    pub kind: PackageArtifactKind,
+    pub status: PackageArtifactStatus,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+/// The offline package manifest persisted with a Bilibili video job.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OfflinePackage {
+    pub artifacts: Vec<PackageArtifact>,
+    #[serde(default)]
+    pub generated_at: Option<String>,
 }
 
 /// Missing platform in persisted/legacy JSON means a Bilibili job: the only
@@ -270,6 +316,11 @@ pub struct AppSettings {
     /// Missing in settings.json written before this field existed = disabled.
     #[serde(default)]
     pub auto_update_enabled: bool,
+    /// Opt-in Bilibili offline package (设置 → 下载「离线包」): subtitles,
+    /// danmaku ASS, cover and NFO written beside each downloaded video.
+    /// Missing in settings.json written before this field existed = disabled.
+    #[serde(default)]
+    pub offline_package_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -280,6 +331,7 @@ impl Default for AppSettings {
             filename_template: "%(title)s.%(ext)s".into(),
             skip_existing: true,
             auto_update_enabled: false,
+            offline_package_enabled: false,
         }
     }
 }
@@ -480,8 +532,32 @@ mod wire_contract_tests {
             updated_at: Some("2026-01-01 00:00:00".into()),
             batch_id: None,
             platform: "bilibili".into(),
+            package: Some(OfflinePackage {
+                artifacts: vec![PackageArtifact {
+                    kind: PackageArtifactKind::Subtitle,
+                    status: PackageArtifactStatus::Done,
+                    files: vec!["示例视频标题 [BV1xx411c7mD].zh-Hans.srt".into()],
+                    message: None,
+                }],
+                generated_at: Some("2026-12-30 00:00:00".into()),
+            }),
         };
         assert_matches_fixture("DownloadJob", &job);
+
+        let package_artifact = PackageArtifact {
+            kind: PackageArtifactKind::Subtitle,
+            status: PackageArtifactStatus::Skipped,
+            files: Vec::new(),
+            message: Some("未登录，未下载字幕".into()),
+        };
+        assert_matches_fixture("PackageArtifact", &package_artifact);
+        assert_matches_fixture(
+            "OfflinePackage",
+            &OfflinePackage {
+                artifacts: vec![package_artifact],
+                generated_at: Some("2026-12-30 00:00:00".into()),
+            },
+        );
 
         assert_matches_fixture(
             "AppSettings",
@@ -491,6 +567,7 @@ mod wire_contract_tests {
                 filename_template: "%(title)s [%(id)s].%(ext)s".into(),
                 skip_existing: true,
                 auto_update_enabled: false,
+                offline_package_enabled: false,
             },
         );
         assert_matches_fixture(
@@ -786,6 +863,39 @@ mod wire_contract_tests {
                 .cloned()
                 .unwrap_or_default(),
             "AuthStatus value set drifted from the fixture"
+        );
+        let kind_values: Vec<serde_json::Value> = [
+            PackageArtifactKind::Subtitle,
+            PackageArtifactKind::Danmaku,
+            PackageArtifactKind::Cover,
+            PackageArtifactKind::Nfo,
+        ]
+        .iter()
+        .map(|v| serde_json::to_value(v).unwrap())
+        .collect();
+        assert_eq!(
+            kind_values,
+            contract()["PackageArtifactKind"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+            "PackageArtifactKind value set drifted from the fixture"
+        );
+        let package_status_values: Vec<serde_json::Value> = [
+            PackageArtifactStatus::Done,
+            PackageArtifactStatus::Skipped,
+            PackageArtifactStatus::Failed,
+        ]
+        .iter()
+        .map(|v| serde_json::to_value(v).unwrap())
+        .collect();
+        assert_eq!(
+            package_status_values,
+            contract()["PackageArtifactStatus"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+            "PackageArtifactStatus value set drifted from the fixture"
         );
     }
     #[test]

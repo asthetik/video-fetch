@@ -145,6 +145,27 @@ export function DownloadSection({ active, draft }: DownloadSectionProps) {
                 <span className="switch-knob" />
               </button>
             </div>
+
+            <div className="set-row">
+              <div className="set-label">
+                <div className="set-name">B 站离线包</div>
+                <div className="set-desc">
+                  下载 B 站视频完成后，在视频旁保存字幕、弹幕（ASS）、封面与 NFO 元数据；字幕需要登录 B 站，未登录时自动跳过。
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.offline_package_enabled}
+                aria-label="B 站离线包"
+                className={`switch${settings.offline_package_enabled ? " on" : ""}`}
+                onClick={() =>
+                  patch({ offline_package_enabled: !settings.offline_package_enabled })
+                }
+              >
+                <span className="switch-knob" />
+              </button>
+            </div>
           </div>
         )}
       </SettingsGate>

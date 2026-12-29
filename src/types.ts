@@ -1,5 +1,23 @@
 export type JobStatus = "pending" | "running" | "done" | "failed" | "paused";
 export type AuthStatus = "logged_out" | "logged_in" | "possibly_expired";
+export type PackageArtifactKind = "subtitle" | "danmaku" | "cover" | "nfo";
+export type PackageArtifactStatus = "done" | "skipped" | "failed";
+
+/** One artifact's outcome in the Bilibili offline package manifest. */
+export interface PackageArtifact {
+  kind: PackageArtifactKind;
+  status: PackageArtifactStatus;
+  /** Bare file names beside the video (no directory). */
+  files: string[];
+  /** User-facing reason for a skip or failure; null when done. */
+  message?: string | null;
+}
+
+/** Offline package manifest persisted with a Bilibili video job. */
+export interface OfflinePackage {
+  artifacts: PackageArtifact[];
+  generated_at?: string | null;
+}
 
 /**
  * The structured error envelope the backend sends for errors the frontend
@@ -93,6 +111,8 @@ export interface DownloadJob {
   batch_id: string | null;
   /** Source platform derived by the backend at enqueue time. */
   platform: string;
+  /** Offline package outcome (Bilibili video jobs; null otherwise). */
+  package?: OfflinePackage | null;
   /** Bytes/sec; live from progress events only. */
   speed?: number | null;
   /** Seconds remaining; live from progress events only. */
@@ -114,6 +134,8 @@ export interface AppSettings {
   skip_existing: boolean;
   /** Opt-in background download of new releases (设置 → 关于「自动更新」). */
   auto_update_enabled: boolean;
+  /** Opt-in Bilibili offline package (设置 → 下载「离线包」). */
+  offline_package_enabled: boolean;
 }
 
 export type UpdatePhase = "idle" | "checking" | "up_to_date" | "available" | "downloading" | "ready" | "error" | "installing";

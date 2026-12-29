@@ -59,15 +59,46 @@
     "created_at": "2026-01-01 00:00:00",
     "updated_at": "2026-01-01 00:00:00",
     "batch_id": null,
-    "platform": "bilibili"
+    "platform": "bilibili",
+    "package": {
+      "artifacts": [
+        {
+          "kind": "subtitle",
+          "status": "done",
+          "files": ["示例视频标题 [BV1xx411c7mD].zh-Hans.srt"],
+          "message": null
+        }
+      ],
+      "generated_at": "2026-12-30 00:00:00"
+    }
   },
   "AppSettings": {
     "save_dir": "/downloads",
     "concurrency": 2,
     "filename_template": "%(title)s [%(id)s].%(ext)s",
     "skip_existing": true,
-    "auto_update_enabled": false
+    "auto_update_enabled": false,
+    "offline_package_enabled": false
   },
+  "PackageArtifact": {
+    "kind": "subtitle",
+    "status": "skipped",
+    "files": [],
+    "message": "未登录，未下载字幕"
+  },
+  "OfflinePackage": {
+    "artifacts": [
+      {
+        "kind": "subtitle",
+        "status": "skipped",
+        "files": [],
+        "message": "未登录，未下载字幕"
+      }
+    ],
+    "generated_at": "2026-12-30 00:00:00"
+  },
+  "PackageArtifactKind": ["subtitle", "danmaku", "cover", "nfo"],
+  "PackageArtifactStatus": ["done", "skipped", "failed"],
   "UpdateStatus": {
     "revision": 7,
     "phase": "available",

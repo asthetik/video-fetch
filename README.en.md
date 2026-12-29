@@ -52,6 +52,7 @@
 - **Creator pages**: paste a creator page link to list all uploads, with search, sorting, and cross-page selection.
 - **Favorites and Watch Later**: after signing in to Bilibili, browse your favorite folders (including the default and private folders) and Watch Later; sorting, keyword search, and cross-page batch downloads, up to 500 items per batch.
 - **Bilibili Premium qualities (大会员)**: sign in to download Bilibili Premium (大会员) qualities, or import a `cookies.txt` file manually.
+- **Offline package**: when enabled under Settings → Download, a finished Bilibili video gets subtitles (sign-in required), danmaku as ASS, a cover image, and a Jellyfin-readable NFO written beside it; the history page shows the package state and can backfill older downloads.
 
 ### YouTube
 

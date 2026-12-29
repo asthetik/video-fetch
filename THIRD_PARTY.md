@@ -70,6 +70,41 @@ BtbN 构建文件名含 `gpl`，表示包含 GPL 许可组件；若需严格 LGP
 
 ---
 
+## 内嵌源码：danmu2ass（B 站弹幕转 ASS）
+
+| 项目 | 说明 |
+|------|------|
+| **用途** | 将 B 站弹幕 XML 转换为 ASS 字幕（B 站离线包） |
+| **上游仓库** | https://github.com/gwy15/danmu2ass |
+| **许可证** | [MIT](https://github.com/gwy15/danmu2ass/blob/master/LICENSE) |
+| **本仓库使用方式** | 将 0.2.1 的弹幕布局算法、ASS 样式与事件模板移植到 `src-tauri/src/danmaku.rs`（仅调整 XML 解析与错误处理，行为与默认参数保持一致）；许可原文如下。 |
+
+```
+MIT License
+
+Copyright (c) 2022 gwy15
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
 ## 说明
 
 - Video Fetch**不**修改上述上游源码；仅随应用分发其官方或社区提供的二进制。

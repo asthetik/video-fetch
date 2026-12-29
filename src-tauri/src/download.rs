@@ -13,12 +13,14 @@ use serde::Serialize;
 use tauri::async_runtime::{self, JoinHandle};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
+use crate::auth::AuthManager;
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
 use crate::fsutil;
 use crate::models::{
     AppSettings, CancelAllResult, ClearFinishedResult, DownloadConflict, DownloadJob, JobConflict,
-    JobStatus, PauseAllResult, ResumeAllResult, VideoMeta,
+    JobStatus, OfflinePackage, PackageArtifactKind, PackageArtifactStatus, PauseAllResult,
+    ResumeAllResult, VideoMeta,
 };
 use crate::naming;
 use crate::ytdlp::{
@@ -471,6 +473,18 @@ pub struct DownloadManager {
     /// this flag and retire instead of starting a download the exit path
     /// has no teardown left to stop.
     abandoned: Arc<AtomicBool>,
+    /// HTTP client + login store for the Bilibili offline package; `None`
+    /// (tests, and until `enable_offline_package` runs) turns generation off.
+    offline_package: Option<OfflinePackageDeps>,
+}
+
+/// Everything the offline package needs from the app: the shared Bilibili
+/// HTTP client and the login store (only the subtitle artifact needs a
+/// session).
+#[derive(Clone)]
+pub struct OfflinePackageDeps {
+    pub client: reqwest::Client,
+    pub auth: Arc<AuthManager>,
 }
 
 /// Structured outcome of one enqueue attempt. The single-video command maps
@@ -535,7 +549,13 @@ impl DownloadManager {
             next_token: Arc::new(AtomicU64::new(0)),
             startup_maintenance: Arc::new(std::sync::Mutex::new(())),
             abandoned: Arc::new(AtomicBool::new(false)),
+            offline_package: None,
         })
+    }
+
+    /// Turn on the Bilibili offline package for the download runner.
+    pub fn enable_offline_package(&mut self, deps: OfflinePackageDeps) {
+        self.offline_package = Some(deps);
     }
 
     pub fn with_ytdlp(
@@ -1265,7 +1285,7 @@ impl DownloadManager {
     }
 
     pub async fn delete(&self, id: &str, delete_file: bool) -> AppResult<()> {
-        let job = lock_db(&self.db).get_job(id)?;
+        let mut job = lock_db(&self.db).get_job(id)?;
         if matches!(
             job.status,
             JobStatus::Running | JobStatus::Pending | JobStatus::Paused
@@ -1274,6 +1294,12 @@ impl DownloadManager {
             // not leave its partial files behind (the startup cleanup keeps
             // paused ids, so nothing else would ever collect them).
             self.try_cancel(id).await;
+            // A completion may have won the race with the cancel (or moved
+            // the row): re-read so the file and package cleanup below follows
+            // the row as it stands now instead of the pre-cancel snapshot.
+            if let Ok(Some(fresh)) = lock_db(&self.db).find_job(id) {
+                job = fresh;
+            }
         }
         if delete_file && let Some(path) = job.output_path.as_deref() {
             // Resolve by THIS row's id: the display string is melted for
@@ -1291,6 +1317,16 @@ impl DownloadManager {
                     AppError::Message(format!("删除文件失败: {e}（文件可能被占用，请关闭后重试）"))
                 })?;
             }
+            // The offline package rides with the video: its manifest files
+            // are owned by this row and go with it. Rows without a manifest
+            // (legacy downloads) leave whatever lies beside the video alone.
+            if let Some(package) = job.package.as_ref() {
+                for artifact in &package.artifacts {
+                    for file in &artifact.files {
+                        remove_package_file(&p, file)?;
+                    }
+                }
+            }
         }
         lock_db(&self.db).delete_job(id)?;
         if let Ok(mut flags) = self.stop_flags.lock() {
@@ -1298,6 +1334,18 @@ impl DownloadManager {
         }
         self.retire_runner_token(id);
         Ok(())
+    }
+
+    /// Persist a backfilled offline package onto an existing row without
+    /// moving its completion time (a backfill is not a status change).
+    pub fn set_offline_package(
+        &self,
+        id: &str,
+        package: &Option<OfflinePackage>,
+    ) -> AppResult<DownloadJob> {
+        let db = lock_db(&self.db);
+        db.set_job_package(id, package)?;
+        db.get_job(id)
     }
 
     /// B22: the shared settings storage, handed to AppState so IPC reads
@@ -1701,14 +1749,28 @@ impl DownloadManager {
         // mode, or a user config that keeps streams separate) are skipped so
         // the retry downloads again instead of delivering a video-only or
         // audio-only file as a success.
-        let recoverable = fsutil::find_work_product(&work)
+        // With the offline package on, only a media file may be the leftover
+        // product: a sidecar from an interrupted relocation must not be
+        // delivered as the video.
+        let candidate = if self.offline_package_enabled_for(&running) {
+            fsutil::find_work_media_product(&work)
+        } else {
+            fsutil::find_work_product(&work)
+        };
+        let recoverable = candidate
             .filter(|path| !crate::ytdlp::looks_unmerged(path, fsutil::count_media_files(&work)))
             // Fragments coexisting with a candidate product mean the pipeline
             // is mid-flight (a killed merge leaves `…temp.mp4` next to the
             // fragments); never relocate from such a dir — re-run instead.
             .filter(|_| !fsutil::has_fragment_leftovers(&work));
         if let Some(work_path) = recoverable {
-            match self.complete_relocation(&job_id, token, &running, &work_path, &save_dir) {
+            let package = self.build_offline_package(&running, &work_path).await;
+            if let Some(d) = self.stop_disposition_for(&job_id, token) {
+                self.apply_stop_disposition(&job_id, d).await;
+                return;
+            }
+            match self.complete_relocation(&job_id, token, &running, &work_path, &save_dir, package)
+            {
                 Ok(()) => {
                     self.unregister_task(&job_id, token);
                     return;
@@ -1805,9 +1867,14 @@ impl DownloadManager {
                 let work_path = resolve_work_product(&work, &reported_path);
                 match work_path {
                     Some(path) => {
-                        if let Err(e) =
-                            self.complete_relocation(&job_id, token, &running, &path, &save_dir)
-                        {
+                        let package = self.build_offline_package(&running, &path).await;
+                        if let Some(d) = self.stop_disposition_for(&job_id, token) {
+                            self.apply_stop_disposition(&job_id, d).await;
+                            return;
+                        }
+                        if let Err(e) = self.complete_relocation(
+                            &job_id, token, &running, &path, &save_dir, package,
+                        ) {
                             self.try_fail_job(&job_id, token, &e);
                         }
                     }
@@ -1945,6 +2012,7 @@ impl DownloadManager {
         running: &DownloadJob,
         work_path: &Path,
         save_dir: &Path,
+        package: Option<OfflinePackage>,
     ) -> Result<(), String> {
         // Registered before the stop check below, so a pause + resume landing
         // right after it spawns a successor that still sees the move in flight.
@@ -2007,7 +2075,118 @@ impl DownloadManager {
                 work_path.display()
             )
         })?;
-        self.land_done_row(job_id, token, running, &dest)
+        let package =
+            package.map(|package| self.relocate_package(&package, work_path, &dest, save_dir));
+        self.land_done_row(job_id, token, running, &dest, package)
+    }
+
+    /// Move the work-dir artifacts next to the relocated product. The
+    /// product may have landed under a copy suffix (`" (n)"`), so each
+    /// artifact name is re-derived from the final stem; an artifact that
+    /// cannot land is recorded as failed without blocking the video.
+    fn relocate_package(
+        &self,
+        package: &OfflinePackage,
+        work_path: &Path,
+        dest: &Path,
+        save_dir: &Path,
+    ) -> OfflinePackage {
+        let work_dir = work_path.parent().unwrap_or_else(|| Path::new("."));
+        let old_stem = work_path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let new_stem = dest
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .unwrap_or_default();
+        // The product may sit in a subdirectory of the save dir (nested
+        // filename templates): the artifacts land beside it, not at the root.
+        let target_dir = dest.parent().unwrap_or(save_dir);
+        let mut out = package.clone();
+        let mut renames: Vec<(String, String)> = Vec::new();
+        for artifact in &mut out.artifacts {
+            if artifact.status != PackageArtifactStatus::Done || artifact.files.is_empty() {
+                continue;
+            }
+            let mut moved = Vec::new();
+            let mut failed = 0usize;
+            for file in &artifact.files {
+                let new_name = rename_with_stem(file, &old_stem, &new_stem);
+                if new_name != *file {
+                    renames.push((file.clone(), new_name.clone()));
+                }
+                match fsutil::relocate_file(&work_dir.join(file), &target_dir.join(&new_name)) {
+                    Ok(()) => moved.push(new_name),
+                    Err(e) => {
+                        failed += 1;
+                        tracing::warn!(
+                            target: "core",
+                            "download: 离线包文件搬迁失败 {file}: {e}"
+                        );
+                    }
+                }
+            }
+            artifact.files = moved;
+            if failed > 0 && artifact.files.is_empty() {
+                artifact.status = PackageArtifactStatus::Failed;
+                artifact.message = Some(format!("离线包文件搬迁失败（{failed} 个）"));
+            } else if failed > 0 {
+                let note = format!("部分离线包文件搬迁失败（{failed} 个）");
+                artifact.message = Some(match artifact.message.take() {
+                    Some(prev) => format!("{prev}；{note}"),
+                    None => note,
+                });
+            }
+        }
+        if !renames.is_empty() {
+            rewrite_renamed_sidecars(&out, target_dir, &old_stem, &new_stem, &renames);
+        }
+        out
+    }
+
+    /// Whether this job runs the Bilibili offline package (deps wired, the
+    /// setting on, a Bilibili video job): only then can sidecars live in its
+    /// work dir.
+    fn offline_package_enabled_for(&self, running: &DownloadJob) -> bool {
+        self.offline_package.is_some()
+            && running.platform == "bilibili"
+            && running.audio_format.is_none()
+            && self
+                .settings
+                .lock()
+                .map(|settings| settings.offline_package_enabled)
+                .unwrap_or(false)
+    }
+
+    /// Build the Bilibili offline package into the work dir beside a
+    /// finished product. `None` when the feature is off, the job is not a
+    /// Bilibili video, or the manager has no package deps (tests).
+    async fn build_offline_package(
+        &self,
+        running: &DownloadJob,
+        work_path: &Path,
+    ) -> Option<OfflinePackage> {
+        let deps = self.offline_package.as_ref()?;
+        if !self.offline_package_enabled_for(running) {
+            return None;
+        }
+        let dir = work_path.parent()?;
+        let stem = work_path.file_stem()?.to_string_lossy().to_string();
+        let request = crate::offline_package::PackageRequest {
+            api_base: crate::offline_package::PackageRequest::API_BASE.to_string(),
+            dir: dir.to_path_buf(),
+            stem,
+            bvid: running.video_id.clone(),
+            page_index: running.page_index,
+            title: running.title.clone(),
+            uploader: running.uploader.clone(),
+            duration_secs: running.duration_secs,
+            webpage_url: running.url.clone(),
+            thumbnail_url: running.thumbnail_url.clone(),
+            cookie_header: usable_cookie_header(&deps.auth),
+        };
+        Some(crate::offline_package::generate(&deps.client, &request).await)
     }
 
     /// The Done write, cut out of `complete_relocation` so its guard is
@@ -2030,6 +2209,7 @@ impl DownloadManager {
         token: u64,
         running: &DownloadJob,
         dest: &Path,
+        package: Option<OfflinePackage>,
     ) -> Result<(), String> {
         let exact = exact_output_path_record(dest);
         // Stat before taking the db lock: a slow filesystem (network save
@@ -2055,6 +2235,10 @@ impl DownloadManager {
                             Ok(mut row) => {
                                 row.error =
                                     Some(format!("已取消；成品已交付至 {}", dest.display()));
+                                // The relocated sidecars exist on disk: keep
+                                // their manifest on the row so the delete path
+                                // can still find and remove them.
+                                row.package = package;
                                 if let Err(e) = db.update_job(&row) {
                                     tracing::warn!(
                                         target: "core",
@@ -2126,6 +2310,7 @@ impl DownloadManager {
             done.output_path = Some(dest.to_string_lossy().into());
             done.file_size = file_size;
             done.error = None;
+            done.package = package;
             // Test seam: drops the row so the write misses (see terminal_write_hook).
             #[cfg(test)]
             terminal_write_hook::fire(&db, job_id);
@@ -2615,6 +2800,109 @@ fn copy_numbered_rel(rel: &Path, n: u32) -> PathBuf {
     }
 }
 
+/// Rename a work-dir offline-package file onto the product's final stem (the
+/// relocation's `" (n)"` copy suffix lands there).
+fn rename_with_stem(file: &str, old_stem: &str, new_stem: &str) -> String {
+    if old_stem.is_empty() || old_stem == new_stem {
+        return file.to_string();
+    }
+    match file.strip_prefix(old_stem) {
+        Some(rest) => format!("{new_stem}{rest}"),
+        None => file.to_string(),
+    }
+}
+
+/// Rewrite references inside renamed sidecars: the NFO's `<thumb>` names the
+/// cover file and the ASS header names the video stem — both were written
+/// before the copy suffix was known. Best effort: a failed rewrite is logged
+/// and leaves the artifact as moved.
+fn rewrite_renamed_sidecars(
+    package: &OfflinePackage,
+    target_dir: &Path,
+    old_stem: &str,
+    new_stem: &str,
+    renames: &[(String, String)],
+) {
+    for artifact in &package.artifacts {
+        if artifact.status != PackageArtifactStatus::Done {
+            continue;
+        }
+        for file in &artifact.files {
+            let path = target_dir.join(file);
+            match artifact.kind {
+                PackageArtifactKind::Nfo => {
+                    let Ok(text) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    let mut rewritten = text.clone();
+                    for (old, new) in renames {
+                        rewritten = rewritten.replace(old.as_str(), new.as_str());
+                    }
+                    if rewritten != text
+                        && let Err(e) = std::fs::write(&path, rewritten)
+                    {
+                        tracing::warn!(target: "core", "download: NFO 改名重写失败 {file}: {e}");
+                    }
+                }
+                PackageArtifactKind::Danmaku => {
+                    let Ok(text) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    let from = format!("Title: {old_stem}");
+                    if text.contains(&from) {
+                        let rewritten = text.replace(&from, &format!("Title: {new_stem}"));
+                        if let Err(e) = std::fs::write(&path, rewritten) {
+                            tracing::warn!(
+                                target: "core",
+                                "download: 弹幕 ASS 标题重写失败 {file}: {e}"
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The Bilibili cookie header for the offline package's API calls; `None`
+/// when no usable session exists (subtitles are then skipped).
+fn usable_cookie_header(auth: &AuthManager) -> Option<String> {
+    let cookies = auth.usable_cookies().ok().flatten()?;
+    let header = crate::cookies::cookie_header_for_bilibili(&cookies);
+    (!header.is_empty()).then_some(header)
+}
+
+/// Delete one offline-package file beside the video a row delivered: only a
+/// bare file name is accepted (the manifest never carries directories) and a
+/// missing file is fine. A real removal failure aborts the delete — the row
+/// stays so a retry can finish the cleanup.
+fn remove_package_file(video: &Path, file: &str) -> AppResult<()> {
+    if !is_bare_file_name(file) {
+        tracing::warn!(target: "core", "download: 忽略离线包清单中的非法文件名 {file}");
+        return Ok(());
+    }
+    let Some(parent) = video.parent() else {
+        return Ok(());
+    };
+    let path = parent.join(file);
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(AppError::Message(format!(
+            "删除离线包文件失败: {e}（{}，文件可能被占用，请关闭后重试）",
+            path.display()
+        ))),
+    }
+}
+
+/// Whether `file` is a single normal path component (no separators, no `..`).
+pub(crate) fn is_bare_file_name(file: &str) -> bool {
+    let mut components = Path::new(file).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none()
+}
+
 pub fn cleanup_orphan_work_dirs(work_root: &Path, keep_job_ids: &[String]) -> usize {
     let Ok(entries) = std::fs::read_dir(work_root) else {
         return 0;
@@ -3034,6 +3322,7 @@ mod tests {
             batch_id: None,
             platform: "bilibili".into(),
             updated_at: None,
+            package: None,
         }
     }
 
@@ -4789,7 +5078,7 @@ mod tests {
         std::fs::write(&product, b"video B").unwrap();
 
         manager
-            .complete_relocation("job-title-reloc", token, &job, &product, &save_dir)
+            .complete_relocation("job-title-reloc", token, &job, &product, &save_dir, None)
             .unwrap();
         assert_eq!(
             std::fs::read(save_dir.join("demo.mp4")).unwrap(),
@@ -4828,6 +5117,7 @@ mod tests {
                 &second,
                 &second_product,
                 &save_dir,
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -4848,7 +5138,14 @@ mod tests {
         std::fs::write(&id_product, b"new id copy").unwrap();
         std::fs::write(save_dir.join("demo [BV1B].mp4"), b"existing id copy").unwrap();
         let err = manager
-            .complete_relocation("job-id-reloc", id_token, &id_job, &id_product, &save_dir)
+            .complete_relocation(
+                "job-id-reloc",
+                id_token,
+                &id_job,
+                &id_product,
+                &save_dir,
+                None,
+            )
             .unwrap_err();
         assert!(
             err.contains("destination exists"),
@@ -8170,7 +8467,7 @@ mod tests {
         let owner = manager.mint_runner_token("job-late");
 
         manager
-            .complete_relocation("job-late", stale, &job, &product, &save_dir)
+            .complete_relocation("job-late", stale, &job, &product, &save_dir, None)
             .unwrap();
 
         assert!(product.is_file(), "the product must stay in the work dir");
@@ -8230,7 +8527,7 @@ mod tests {
         std::fs::write(&dest, b"video").unwrap();
 
         manager
-            .land_done_row("job-mid", token, &job, &dest)
+            .land_done_row("job-mid", token, &job, &dest, None)
             .unwrap();
 
         let j = manager
@@ -8296,7 +8593,7 @@ mod tests {
         });
 
         manager
-            .complete_relocation(id, token, &job, &product, &save_dir)
+            .complete_relocation(id, token, &job, &product, &save_dir, None)
             .unwrap();
 
         let dest = save_dir.join(file_name);
@@ -8404,7 +8701,7 @@ mod tests {
 
         for ((id, _), token) in cases.iter().zip(tokens) {
             let job = manager.db.lock().unwrap().get_job(id).unwrap();
-            manager.land_done_row(id, token, &job, &dest).unwrap();
+            manager.land_done_row(id, token, &job, &dest, None).unwrap();
         }
 
         let status_of = |id: &str| {
@@ -8484,7 +8781,7 @@ mod tests {
         });
 
         manager
-            .complete_relocation(id, token, &job, &product, &save_dir)
+            .complete_relocation(id, token, &job, &product, &save_dir, None)
             .unwrap();
 
         // The rest of pause(): the kill finds nothing, and the row write
@@ -8624,7 +8921,7 @@ mod tests {
         });
 
         manager
-            .complete_relocation(id, token, &job, &product, &save_dir)
+            .complete_relocation(id, token, &job, &product, &save_dir, None)
             .unwrap();
 
         // The move delivered the file; the superseded runner landed Done on
@@ -8726,7 +9023,7 @@ mod tests {
         });
 
         manager
-            .complete_relocation(id, token, &job, &product, &save_dir)
+            .complete_relocation(id, token, &job, &product, &save_dir, None)
             .unwrap();
 
         let dest = save_dir.join("demo.mp4");
@@ -8810,7 +9107,7 @@ mod tests {
         });
 
         manager
-            .complete_relocation(id, token, &job, &product, &save_dir)
+            .complete_relocation(id, token, &job, &product, &save_dir, None)
             .unwrap();
 
         let dest = save_dir.join("demo.mp4");
@@ -9301,7 +9598,7 @@ mod tests {
 
         let token = manager.mint_runner_token("job-blocked");
         let err = manager
-            .complete_relocation("job-blocked", token, &job, &product, &save_dir)
+            .complete_relocation("job-blocked", token, &job, &product, &save_dir, None)
             .unwrap_err();
 
         assert!(
@@ -10036,7 +10333,7 @@ mod tests {
 
         poison_db(&manager);
         manager
-            .complete_relocation("job-poison-done", token, &job, &product, &save_dir)
+            .complete_relocation("job-poison-done", token, &job, &product, &save_dir, None)
             .unwrap();
 
         let row = manager
@@ -10183,5 +10480,273 @@ mod tests {
             );
         }
         assert!(!kept.contains(&"j-done".to_string()));
+    }
+
+    /// The offline package rides the product's relocation: artifacts move
+    /// beside the final file, follow the `" (n)"` copy suffix, and the
+    /// per-artifact manifest persists on the Done row.
+    #[tokio::test]
+    async fn complete_relocation_moves_the_offline_package_and_keeps_the_suffix() {
+        use crate::models::{PackageArtifact, PackageArtifactKind};
+        let dir = tempfile::tempdir().unwrap();
+        let save_dir = dir.path().join("save");
+        let work_root = dir.path().join("work");
+        std::fs::create_dir_all(&save_dir).unwrap();
+        std::fs::write(save_dir.join("demo.mp4"), b"existing").unwrap();
+        let (manager, _rx) = test_manager(
+            &save_dir,
+            &work_root,
+            Arc::new(MockDownloader::failure()) as Arc<dyn Downloader>,
+        );
+        let mut job = sample_job("job-pkg-reloc");
+        job.video_id = "BV1A".into();
+        job.output_template = "%(title)s.%(ext)s".into();
+        job.status = JobStatus::Running;
+        manager.db.lock().unwrap().insert_job(&job).unwrap();
+        let token = manager.mint_runner_token("job-pkg-reloc");
+        let work = fsutil::work_dir_for(&work_root, "job-pkg-reloc");
+        std::fs::create_dir_all(&work).unwrap();
+        let product = work.join("demo.mp4");
+        std::fs::write(&product, b"video B").unwrap();
+        std::fs::write(work.join("demo.zh-Hans.srt"), b"srt").unwrap();
+        std::fs::write(work.join("demo.danmaku.ass"), b"Title: demo\nDialogue: x").unwrap();
+        std::fs::write(work.join("demo-poster.jpg"), b"jpg").unwrap();
+        std::fs::write(work.join("demo.nfo"), b"<thumb>demo-poster.jpg</thumb>").unwrap();
+        let package = Some(OfflinePackage {
+            artifacts: vec![
+                PackageArtifact {
+                    kind: PackageArtifactKind::Subtitle,
+                    status: PackageArtifactStatus::Done,
+                    files: vec!["demo.zh-Hans.srt".into()],
+                    message: None,
+                },
+                PackageArtifact {
+                    kind: PackageArtifactKind::Danmaku,
+                    status: PackageArtifactStatus::Done,
+                    files: vec!["demo.danmaku.ass".into()],
+                    message: None,
+                },
+                PackageArtifact {
+                    kind: PackageArtifactKind::Cover,
+                    status: PackageArtifactStatus::Done,
+                    files: vec!["demo-poster.jpg".into()],
+                    message: None,
+                },
+                PackageArtifact {
+                    kind: PackageArtifactKind::Nfo,
+                    status: PackageArtifactStatus::Done,
+                    files: vec!["demo.nfo".into()],
+                    message: None,
+                },
+            ],
+            generated_at: Some("2026-12-30 00:00:00".into()),
+        });
+
+        manager
+            .complete_relocation("job-pkg-reloc", token, &job, &product, &save_dir, package)
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read(save_dir.join("demo (1).mp4")).unwrap(),
+            b"video B"
+        );
+        assert_eq!(
+            std::fs::read(save_dir.join("demo (1).zh-Hans.srt")).unwrap(),
+            b"srt"
+        );
+        assert_eq!(
+            std::fs::read_to_string(save_dir.join("demo (1).danmaku.ass")).unwrap(),
+            "Title: demo (1)\nDialogue: x"
+        );
+        assert_eq!(
+            std::fs::read_to_string(save_dir.join("demo (1).nfo")).unwrap(),
+            "<thumb>demo (1)-poster.jpg</thumb>",
+            "the NFO's thumb must follow the renamed cover"
+        );
+        assert_eq!(
+            std::fs::read(save_dir.join("demo (1)-poster.jpg")).unwrap(),
+            b"jpg"
+        );
+        assert!(!work.join("demo.zh-Hans.srt").exists());
+        let row = manager.db.lock().unwrap().get_job("job-pkg-reloc").unwrap();
+        assert_eq!(row.status, JobStatus::Done);
+        let stored = row.package.expect("manifest persisted on the done row");
+        assert_eq!(
+            stored.artifacts[0].files,
+            vec!["demo (1).zh-Hans.srt".to_string()]
+        );
+        assert_eq!(
+            stored.artifacts[1].files,
+            vec!["demo (1).danmaku.ass".to_string()]
+        );
+        assert_eq!(
+            stored.artifacts[2].files,
+            vec!["demo (1)-poster.jpg".to_string()]
+        );
+        assert_eq!(stored.artifacts[3].files, vec!["demo (1).nfo".to_string()]);
+        assert_eq!(stored.generated_at.as_deref(), Some("2026-12-30 00:00:00"));
+    }
+
+    /// Deleting a done job's file also removes the package files its
+    /// manifest lists — and never anything the manifest does not name, nor
+    /// a manifest name that is not a bare file name.
+    #[tokio::test]
+    async fn delete_with_file_removes_manifest_sidecars_only() {
+        use crate::models::{PackageArtifact, PackageArtifactKind};
+        let dir = tempfile::tempdir().unwrap();
+        let save_dir = dir.path().join("save");
+        std::fs::create_dir_all(&save_dir).unwrap();
+        let (manager, _rx) = test_manager(
+            &save_dir,
+            &dir.path().join("work"),
+            Arc::new(MockDownloader::failure()) as Arc<dyn Downloader>,
+        );
+        let video = save_dir.join("demo.mp4");
+        std::fs::write(&video, b"video").unwrap();
+        std::fs::write(save_dir.join("demo.zh-Hans.srt"), b"srt").unwrap();
+        std::fs::write(save_dir.join("demo.nfo"), b"nfo").unwrap();
+        std::fs::write(save_dir.join("keep.txt"), b"keep").unwrap();
+        // Something one directory up that a `../escape` manifest entry
+        // would hit if the bare-name guard were missing.
+        let outside = dir.path().join("escape.txt");
+        std::fs::write(&outside, b"keep").unwrap();
+        let mut job = sample_job("job-pkg-delete");
+        job.status = JobStatus::Done;
+        job.progress = 1.0;
+        job.output_path = Some(video.to_string_lossy().into());
+        job.package = Some(OfflinePackage {
+            artifacts: vec![
+                PackageArtifact {
+                    kind: PackageArtifactKind::Subtitle,
+                    status: PackageArtifactStatus::Done,
+                    files: vec!["demo.zh-Hans.srt".into()],
+                    message: None,
+                },
+                PackageArtifact {
+                    kind: PackageArtifactKind::Nfo,
+                    status: PackageArtifactStatus::Done,
+                    files: vec!["demo.nfo".into()],
+                    message: None,
+                },
+                PackageArtifact {
+                    kind: PackageArtifactKind::Cover,
+                    status: PackageArtifactStatus::Done,
+                    files: vec!["../escape.txt".into()],
+                    message: None,
+                },
+            ],
+            generated_at: None,
+        });
+        manager.db.lock().unwrap().insert_job(&job).unwrap();
+
+        manager.delete("job-pkg-delete", true).await.unwrap();
+
+        assert!(!video.exists());
+        assert!(!save_dir.join("demo.zh-Hans.srt").exists());
+        assert!(!save_dir.join("demo.nfo").exists());
+        assert!(save_dir.join("keep.txt").exists(), "unlisted files stay");
+        assert!(
+            outside.exists(),
+            "manifest names outside the video dir are ignored"
+        );
+    }
+
+    /// Generation is gated: no deps (tests' default), setting off, audio-only
+    /// and non-Bilibili jobs never reach the network.
+    #[tokio::test]
+    async fn offline_package_gates_on_deps_setting_and_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let save_dir = dir.path().join("save");
+        std::fs::create_dir_all(&save_dir).unwrap();
+        let (mut manager, _rx) = test_manager(
+            &save_dir,
+            &dir.path().join("work"),
+            Arc::new(MockDownloader::failure()) as Arc<dyn Downloader>,
+        );
+        let work = dir.path().join("work").join("gate");
+        std::fs::create_dir_all(&work).unwrap();
+        let path = work.join("demo.mp4");
+        std::fs::write(&path, b"v").unwrap();
+        let job = sample_job("gate");
+        assert!(
+            manager.build_offline_package(&job, &path).await.is_none(),
+            "no deps → generation off"
+        );
+
+        manager.enable_offline_package(OfflinePackageDeps {
+            client: crate::test_http_client(),
+            auth: Arc::new(AuthManager::new(dir.path().join("cache"))),
+        });
+        assert!(
+            manager.build_offline_package(&job, &path).await.is_none(),
+            "setting off → generation off"
+        );
+
+        let mut settings = test_settings(&save_dir);
+        settings.offline_package_enabled = true;
+        manager.update_settings(settings).unwrap();
+        let mut audio = sample_job("gate-audio");
+        audio.audio_format = Some("m4a".into());
+        assert!(manager.build_offline_package(&audio, &path).await.is_none());
+        let mut youtube = sample_job("gate-yt");
+        youtube.platform = "youtube".into();
+        assert!(
+            manager
+                .build_offline_package(&youtube, &path)
+                .await
+                .is_none()
+        );
+    }
+
+    /// Nested templates put the product under a subdirectory of the save
+    /// dir; the package artifacts must land beside it there, not at the root.
+    #[tokio::test]
+    async fn complete_relocation_keeps_the_package_beside_a_nested_product() {
+        use crate::models::{PackageArtifact, PackageArtifactKind};
+        let dir = tempfile::tempdir().unwrap();
+        let save_dir = dir.path().join("save");
+        let work_root = dir.path().join("work");
+        std::fs::create_dir_all(&save_dir).unwrap();
+        let (manager, _rx) = test_manager(
+            &save_dir,
+            &work_root,
+            Arc::new(MockDownloader::failure()) as Arc<dyn Downloader>,
+        );
+        let mut job = sample_job("job-pkg-nested");
+        job.video_id = "BV1N".into();
+        job.output_template = "%(uploader)s/%(title)s [%(id)s].%(ext)s".into();
+        job.status = JobStatus::Running;
+        manager.db.lock().unwrap().insert_job(&job).unwrap();
+        let token = manager.mint_runner_token("job-pkg-nested");
+        let work = fsutil::work_dir_for(&work_root, "job-pkg-nested");
+        let nested = work.join("UP");
+        std::fs::create_dir_all(&nested).unwrap();
+        let product = nested.join("demo [BV1N].mp4");
+        std::fs::write(&product, b"video").unwrap();
+        std::fs::write(nested.join("demo [BV1N].nfo"), b"nfo").unwrap();
+        let package = Some(OfflinePackage {
+            artifacts: vec![PackageArtifact {
+                kind: PackageArtifactKind::Nfo,
+                status: PackageArtifactStatus::Done,
+                files: vec!["demo [BV1N].nfo".into()],
+                message: None,
+            }],
+            generated_at: None,
+        });
+
+        manager
+            .complete_relocation("job-pkg-nested", token, &job, &product, &save_dir, package)
+            .unwrap();
+
+        let dest_dir = save_dir.join("UP");
+        assert!(dest_dir.join("demo [BV1N].mp4").is_file());
+        assert_eq!(
+            std::fs::read(dest_dir.join("demo [BV1N].nfo")).unwrap(),
+            b"nfo"
+        );
+        assert!(
+            !save_dir.join("demo [BV1N].nfo").exists(),
+            "the artifact must not land at the save-dir root"
+        );
     }
 }

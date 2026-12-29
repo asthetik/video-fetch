@@ -25,6 +25,7 @@ import {
   FilePlay,
   FolderOpen,
   History as HistoryIcon,
+  PackagePlus,
   Pause,
   RefreshCw,
   Search,
@@ -58,6 +59,7 @@ import {
   type HistoryStatusFilter,
 } from "../lib/historyFilter";
 import { historyFormatTag } from "../lib/historyFormat";
+import { offlinePackageSummary } from "../lib/offlinePackageUi";
 import {
   formatHistoryTime,
   groupHistoryByDate,
@@ -125,6 +127,8 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
   const [statusFilter, setStatusFilter] = useState<HistoryStatusFilter>("all");
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  // Ids whose offline-package backfill is in flight (the row button spins).
+  const [backfilling, setBackfilling] = useState<Set<string>>(() => new Set());
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   // The menu item that opens the clear confirmation unmounts with the menu;
@@ -775,6 +779,39 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     }
   }
 
+  async function handleBackfillPackage(job: DownloadJob) {
+    if (backfilling.has(job.id)) {
+      return;
+    }
+    setBackfilling((prev) => {
+      const next = new Set(prev);
+      next.add(job.id);
+      return next;
+    });
+    try {
+      const updated = await api.backfillOfflinePackage(job.id);
+      invalidateInFlightLoad();
+      setAllJobs((prev) =>
+        prev.map((j) => (j.id === updated.id ? updated : j)),
+      );
+      const summary = offlinePackageSummary(updated);
+      if (summary?.complete) {
+        toast.success("离线包已补全");
+      } else {
+        toast.info(summary?.label ?? "离线包已更新");
+      }
+      onJobsChanged?.();
+    } catch (err) {
+      toast.error(toErrorMessage(err));
+    } finally {
+      setBackfilling((prev) => {
+        const next = new Set(prev);
+        next.delete(job.id);
+        return next;
+      });
+    }
+  }
+
   function clearConfirmMessage(scope: ClearScope): string {
     if (scope === "failed") {
       return `将清除 ${failedCount} 条失败记录。只移除任务记录，本地文件不受影响。`;
@@ -1189,7 +1226,23 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
             <span className="h-size">{formatBytes(job.file_size)}</span>
           </>
         ) : null}
+        {renderOfflinePackage(job)}
       </p>
+    );
+  }
+
+  function renderOfflinePackage(job: DownloadJob) {
+    const summary = offlinePackageSummary(job);
+    if (!summary) {
+      return null;
+    }
+    return (
+      <>
+        <span className="sep" aria-hidden="true">·</span>
+        <span className="h-pkg" title={summary.detail}>
+          {summary.label}
+        </span>
+      </>
     );
   }
 
@@ -1204,6 +1257,7 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
     // children are distinct videos and never do.
     const showPage = historyJobShowsPage(job, multiPageIds);
     const label = jobLabel(job);
+    const pkgSummary = offlinePackageSummary(job);
     const actions = active ? (
       <>
         <IconButton
@@ -1255,6 +1309,16 @@ export function HistoryPage({ onJobsChanged, onGoHome }: HistoryPageProps) {
               onClick={() => void handleOpenFolder(job)}
             />
           </>
+        )}
+        {pkgSummary && !pkgSummary.complete && (
+          <IconButton
+            icon={PackagePlus}
+            label={backfilling.has(job.id) ? "正在补全离线包…" : "补全离线包"}
+            action="backfill-package"
+            busy={backfilling.has(job.id)}
+            disabled={backfilling.has(job.id)}
+            onClick={() => void handleBackfillPackage(job)}
+          />
         )}
         <IconButton
           icon={Trash2}

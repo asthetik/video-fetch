@@ -58,7 +58,7 @@ impl WindowTheme {
 
 pub struct AppState {
     pub app_dir: PathBuf,
-    pub auth: AuthManager,
+    pub auth: std::sync::Arc<AuthManager>,
     pub downloads: DownloadManager,
     /// B22: the same shared storage as `downloads.settings` — one copy for
     /// IPC reads and the download pipeline (see
@@ -1612,6 +1612,7 @@ async fn enqueue_download_impl(state: &AppState, args: EnqueueArgs) -> AppResult
             batch_id: batch_id.clone(),
             platform: platform_name.clone(),
             updated_at: None,
+            package: None,
         };
         last = Some(
             state
@@ -1790,6 +1791,7 @@ pub(crate) fn batch_item_to_job(
         batch_id: None,
         platform: platform_name,
         updated_at: None,
+        package: None,
     }
 }
 
@@ -1964,6 +1966,7 @@ pub(crate) fn youtube_batch_item_to_job(
         batch_id: None,
         platform: platform::Platform::YouTube.as_str().to_string(),
         updated_at: None,
+        package: None,
     }
 }
 
@@ -2410,6 +2413,123 @@ async fn delete_job_impl(state: &AppState, id: &str, delete_file: bool) -> AppRe
     Ok(())
 }
 
+/// Backfill the Bilibili offline package for an already-downloaded video:
+/// v0.5.0 rows carry no manifest, and a logged-out download skipped the
+/// subtitles — the button re-runs generation next to the existing file.
+#[tauri::command]
+pub async fn backfill_offline_package(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+) -> AppResult<DownloadJob> {
+    ensure_main_window_label(window.label())?;
+    backfill_offline_package_impl(&state, &id).await
+}
+
+/// [`backfill_offline_package`] body, split out so tests can drive it
+/// without a Tauri `State`.
+async fn backfill_offline_package_impl(state: &AppState, id: &str) -> AppResult<DownloadJob> {
+    backfill_offline_package_at(state, id, crate::offline_package::PackageRequest::API_BASE).await
+}
+
+/// The API origin is a parameter so tests can point generation at a local
+/// server.
+async fn backfill_offline_package_at(
+    state: &AppState,
+    id: &str,
+    api_base: &str,
+) -> AppResult<DownloadJob> {
+    let job = state
+        .downloads
+        .find(id)?
+        .ok_or_else(|| AppError::Message(crate::db::MISSING_JOB_MESSAGE.to_string()))?;
+    if job.platform != "bilibili" {
+        return Err(AppError::Message("只有 B 站视频支持离线包".into()));
+    }
+    if job.audio_format.is_some() {
+        return Err(AppError::Message("纯音频任务不生成离线包".into()));
+    }
+    if job.status != JobStatus::Done {
+        return Err(AppError::Message("只有已完成的下载可以补全离线包".into()));
+    }
+    let Some(output) = job.output_path.as_deref() else {
+        return Err(AppError::Message("该任务没有输出文件".into()));
+    };
+    // Resolve the row's exact-bytes record: the display string is melted for
+    // non-UTF-8 names on Unix and would fail the is_file probe below.
+    let output_path = state
+        .downloads
+        .recorded_exact_path(output)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| PathBuf::from(output));
+    if !output_path.is_file() {
+        return Err(AppError::Message(
+            "输出文件不存在，无法补全离线包（文件可能已被移动或删除）".into(),
+        ));
+    }
+    let dir = output_path
+        .parent()
+        .ok_or_else(|| AppError::Message("无法确定输出目录".into()))?
+        .to_path_buf();
+    let stem = output_path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .filter(|stem| !stem.is_empty())
+        .ok_or_else(|| AppError::Message("无法确定输出文件名".into()))?;
+    let cookie_header = state
+        .auth
+        .usable_cookies()
+        .ok()
+        .flatten()
+        .map(|cookies| cookies::cookie_header_for_bilibili(&cookies))
+        .filter(|header| !header.is_empty());
+    let request = crate::offline_package::PackageRequest {
+        api_base: api_base.to_string(),
+        dir: dir.clone(),
+        stem,
+        bvid: job.video_id.clone(),
+        page_index: job.page_index,
+        title: job.title.clone(),
+        uploader: job.uploader.clone(),
+        duration_secs: job.duration_secs,
+        webpage_url: job.url.clone(),
+        thumbnail_url: job.thumbnail_url.clone(),
+        cookie_header,
+    };
+    tracing::info!(target: "core", "下载: 补全离线包 {id}");
+    let package = crate::offline_package::generate(&state.http_client, &request).await;
+    // Generation awaited the network: the row or the video file may be gone
+    // by now. Refuse to persist a package for a row that changed, and best-
+    // effort remove the sidecars this backfill just wrote beside the video.
+    let still_done = state
+        .downloads
+        .find(id)?
+        .is_some_and(|row| row.status == JobStatus::Done);
+    if !still_done || !output_path.is_file() {
+        remove_backfilled_files(&dir, &package);
+        return Err(AppError::Message(
+            "任务或输出文件已变化，已放弃写入离线包".into(),
+        ));
+    }
+    state.downloads.set_offline_package(id, &Some(package))
+}
+
+/// Best-effort removal of the sidecars a refused backfill just wrote. Files
+/// that pre-existed carry the 「已存在，未覆盖」 message and stay.
+fn remove_backfilled_files(dir: &Path, package: &crate::models::OfflinePackage) {
+    for artifact in &package.artifacts {
+        if artifact.message.as_deref() == Some("已存在，未覆盖") {
+            continue;
+        }
+        for file in &artifact.files {
+            if crate::download::is_bare_file_name(file) {
+                let _ = std::fs::remove_file(dir.join(file));
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn restore_deleted_job(
     window: tauri::WebviewWindow,
@@ -2534,6 +2654,9 @@ fn save_settings_impl(state: &AppState, settings: AppSettings) -> AppResult<()> 
     }
     if old.auto_update_enabled != settings.auto_update_enabled {
         changed.push("auto_update_enabled");
+    }
+    if old.offline_package_enabled != settings.offline_package_enabled {
+        changed.push("offline_package_enabled");
     }
     let auto_update_enabled = settings.auto_update_enabled;
     let auto_update_changed = old.auto_update_enabled != auto_update_enabled;
@@ -3270,7 +3393,7 @@ pub fn build_app_state(app: &AppHandle) -> AppResult<AppState> {
     let (db, db_outcome) = crate::db::Db::open_with_outcome(&app_dir.join("jobs.db"))?;
     let db_notice = (db_outcome == crate::db::OpenOutcome::Recovered)
         .then(|| "数据库文件已损坏，历史记录已重置；原件保留为 jobs.bad。".to_string());
-    let auth = AuthManager::new(cache_dir);
+    let auth = std::sync::Arc::new(AuthManager::new(cache_dir));
     // A locked/ACL'd cookies.txt must not block launch, but the failure is not
     // swallowed either: the UI notice is recorded here (and the failure logged),
     // and every resume/retry re-materializes the file and refuses to restart
@@ -3286,7 +3409,7 @@ pub fn build_app_state(app: &AppHandle) -> AppResult<AppState> {
     // spawn. Non-bundled origins (dev-only overrides, PATH) pass exempt.
     sidecar::spawn_digest_verification(digest_targets);
     let progress: Arc<dyn ProgressEmitter> = Arc::new(TauriProgressEmitter::new(app.clone()));
-    let downloads = DownloadManager::with_ytdlp(
+    let mut downloads = DownloadManager::with_ytdlp(
         db,
         settings.clone(),
         ytdlp.clone(),
@@ -3326,6 +3449,10 @@ pub fn build_app_state(app: &AppHandle) -> AppResult<AppState> {
         .timeout(std::time::Duration::from_secs(8))
         .build()
         .map_err(|e| AppError::Message(format!("创建 HTTP 客户端失败: {e}")))?;
+    downloads.enable_offline_package(crate::download::OfflinePackageDeps {
+        client: http_client.clone(),
+        auth: std::sync::Arc::clone(&auth),
+    });
 
     // B22: one shared settings storage between AppState and the download
     // pipeline; see AppState::settings.
@@ -4065,8 +4192,8 @@ mod tests {
         let src = include_str!("commands.rs");
         assert_eq!(
             src.matches(&needle).count(),
-            20,
-            "exactly twenty commands must guard on the caller's window label"
+            21,
+            "exactly twenty-one commands must guard on the caller's window label"
         );
     }
 
@@ -4092,6 +4219,7 @@ mod tests {
             batch_id: None,
             platform: "bilibili".into(),
             updated_at: None,
+            package: None,
         }
     }
 
@@ -4735,6 +4863,7 @@ mod openable_roots_delete_tests {
             batch_id: None,
             platform: "bilibili".into(),
             updated_at: None,
+            package: None,
         }
     }
 
@@ -4776,7 +4905,7 @@ mod openable_roots_delete_tests {
         let updater = crate::updater::UpdaterService::inert_test(Arc::clone(&settings_handle));
         let state = AppState {
             app_dir: root.path().to_path_buf(),
-            auth: AuthManager::new(root.path().join("cache")),
+            auth: std::sync::Arc::new(AuthManager::new(root.path().join("cache"))),
             downloads,
             settings: settings_handle,
             updater,
@@ -5955,6 +6084,7 @@ mod space_batch_tests {
             batch_id: None,
             platform: "youtube".into(),
             updated_at: None,
+            package: None,
         }
     }
 
@@ -6777,7 +6907,7 @@ mod restart_cookie_tests {
             cookie_notice: None,
             db_notice: None,
             app_dir: root.path().to_path_buf(),
-            auth: AuthManager::new(cache_dir),
+            auth: std::sync::Arc::new(AuthManager::new(cache_dir)),
             downloads,
             settings: settings_handle,
             updater,
@@ -6842,6 +6972,7 @@ mod restart_cookie_tests {
             batch_id: None,
             platform: "bilibili".into(),
             updated_at: None,
+            package: None,
         }
     }
 
@@ -8548,6 +8679,144 @@ mod save_settings_tests {
             state.updater.snapshot().phase,
             UpdatePhase::Ready,
             "only the switch may discard a ready package"
+        );
+    }
+}
+
+/// Offline package backfill: a done Bilibili video row (v0.5.0 rows carry no
+/// manifest, logged-out downloads skipped the subtitles) re-generates the
+/// package beside its existing output file and persists the manifest without
+/// moving the row's completion time.
+#[cfg(test)]
+mod offline_package_backfill_tests {
+    use super::openable_roots_delete_tests::state_with_history;
+    use super::*;
+    use crate::bilibili_favorites::test_support::TestServer;
+    use crate::models::{PackageArtifactKind, PackageArtifactStatus};
+
+    fn done_job(id: &str, output: &Path) -> DownloadJob {
+        DownloadJob {
+            id: id.into(),
+            url: "https://www.bilibili.com/video/BV1xx411c7mD".into(),
+            video_id: "BV1xx411c7mD".into(),
+            page_index: 1,
+            format_id: "80".into(),
+            audio_format: None,
+            title: "示例视频".into(),
+            uploader: "UP主".into(),
+            output_template: "%(title)s.%(ext)s".into(),
+            status: JobStatus::Done,
+            progress: 1.0,
+            error: None,
+            output_path: Some(output.to_string_lossy().into()),
+            thumbnail_url: None,
+            duration_secs: Some(120),
+            file_size: None,
+            created_at: None,
+            batch_id: None,
+            platform: "bilibili".into(),
+            updated_at: None,
+            package: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn backfill_generates_the_package_beside_an_existing_output_file() {
+        let (root, state) = state_with_history(|root| {
+            let save = root.join("save");
+            std::fs::create_dir_all(&save).unwrap();
+            std::fs::write(save.join("demo.mp4"), b"video").unwrap();
+            vec![done_job("job-backfill", &save.join("demo.mp4"))]
+        });
+        let before = state
+            .downloads
+            .find("job-backfill")
+            .unwrap()
+            .unwrap()
+            .updated_at
+            .expect("a fresh row carries an updated_at");
+        let server = TestServer::start(vec![
+            (
+                200,
+                serde_json::json!({
+                    "code": 0,
+                    "data": {
+                        "pages": [{"cid": 4242}],
+                        "desc": "简介",
+                        "owner": {"name": "view UP"},
+                        "tname": "知识"
+                    }
+                })
+                .to_string(),
+            ),
+            (
+                200,
+                "<?xml version=\"1.0\"?><i><d p=\"1.0,1,25,16777215,0,0,0,0\">hi</d></i>"
+                    .to_string(),
+            ),
+        ]);
+
+        let updated = backfill_offline_package_at(&state, "job-backfill", server.base_url())
+            .await
+            .unwrap();
+
+        let package = updated.package.as_ref().expect("manifest persisted");
+        assert_eq!(package.artifacts.len(), 4);
+        assert_eq!(package.artifacts[0].kind, PackageArtifactKind::Subtitle);
+        assert_eq!(package.artifacts[0].status, PackageArtifactStatus::Skipped);
+        assert_eq!(
+            package.artifacts[0].message.as_deref(),
+            Some("未登录，未下载字幕")
+        );
+        assert_eq!(package.artifacts[1].kind, PackageArtifactKind::Danmaku);
+        assert_eq!(package.artifacts[1].status, PackageArtifactStatus::Done);
+        assert_eq!(package.artifacts[2].kind, PackageArtifactKind::Cover);
+        assert_eq!(package.artifacts[2].status, PackageArtifactStatus::Skipped);
+        assert_eq!(package.artifacts[3].kind, PackageArtifactKind::Nfo);
+        assert_eq!(package.artifacts[3].status, PackageArtifactStatus::Done);
+        let save = root.path().join("save");
+        assert!(save.join("demo.danmaku.ass").is_file());
+        assert!(save.join("demo.nfo").is_file());
+        // Persisted, not just in the returned value, and the completion time
+        // the row had is unchanged by a backfill.
+        let stored = state.downloads.find("job-backfill").unwrap().unwrap();
+        assert_eq!(stored.package, updated.package);
+        assert_eq!(stored.updated_at.as_deref(), Some(before.as_str()));
+    }
+
+    #[tokio::test]
+    async fn backfill_rejects_ineligible_rows() {
+        let (root, state) = state_with_history(|root| {
+            let save = root.join("save");
+            std::fs::create_dir_all(&save).unwrap();
+            let mut audio = done_job("job-audio", &save.join("a.m4a"));
+            audio.audio_format = Some("m4a".into());
+            std::fs::write(save.join("a.m4a"), b"x").unwrap();
+            let mut youtube = done_job("job-yt", &save.join("y.mp4"));
+            youtube.platform = "youtube".into();
+            std::fs::write(save.join("y.mp4"), b"x").unwrap();
+            let mut running = done_job("job-running", &save.join("r.mp4"));
+            running.status = JobStatus::Running;
+            let missing = done_job("job-missing", &save.join("gone.mp4"));
+            vec![audio, youtube, running, missing]
+        });
+        let _ = root;
+        for (id, needle) in [
+            ("job-audio", "纯音频"),
+            ("job-yt", "只有 B 站视频"),
+            ("job-running", "已完成"),
+            ("job-missing", "输出文件不存在"),
+        ] {
+            let err = backfill_offline_package_impl(&state, id).await.unwrap_err();
+            assert!(
+                err.to_string().contains(needle),
+                "{id}: unexpected error {err}"
+            );
+        }
+        assert!(
+            backfill_offline_package_impl(&state, "no-such-job")
+                .await
+                .is_err()
         );
     }
 }

@@ -54,6 +54,8 @@ const STRING_ENUMS: Record<string, string[]> = {
   // The TS union lives in types.ts; the Rust enum and the toApiError runtime
   // list are pinned to the same fixture by errorKindContract.test.ts.
   ApiErrorKind: ["cancelled", "auth_expired", "db", "io"],
+  PackageArtifactKind: ["subtitle", "danmaku", "cover", "nfo"],
+  PackageArtifactStatus: ["done", "skipped", "failed"],
 };
 
 for (const [struct, sample] of Object.entries(FIXTURE)) {

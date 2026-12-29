@@ -123,6 +123,13 @@ pub fn find_work_product(work: &Path) -> Option<PathBuf> {
     find_work_product_pass(work, true).or_else(|| find_work_product_pass(work, false))
 }
 
+/// [`find_work_product`] without the non-media fallback: with the offline
+/// package writing sidecars into the work dir, a sidecar left behind by an
+/// interrupted relocation must not be delivered as the download product.
+pub fn find_work_media_product(work: &Path) -> Option<PathBuf> {
+    find_work_product_pass(work, true)
+}
+
 /// True when the work dir still holds yt-dlp stream fragments (`.f<id>.` names).
 /// A finished product must not be relocated while fragments coexist: a killed
 /// merge leaves a half-written `….temp.<ext>` next to them, and the temp file

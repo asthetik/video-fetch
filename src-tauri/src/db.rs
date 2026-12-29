@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{AppError, AppResult};
-use crate::models::{DownloadJob, JobConflict, JobStatus, VideoMeta};
+use crate::models::{DownloadJob, JobConflict, JobStatus, OfflinePackage, VideoMeta};
 use crate::resolve_cache;
 
 const SCHEMA: &str = r#"
@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   error TEXT,
   output_path TEXT,
   output_path_exact BLOB,
+  package TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -44,6 +45,24 @@ fn column_exists(conn: &Connection, table: &str, column: &str) -> AppResult<bool
         .query_map([], |row| row.get(1))?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(cols.iter().any(|c| c == column))
+}
+
+/// Serialize the offline package manifest for the `jobs.package` column.
+fn package_to_column(package: &Option<OfflinePackage>) -> Option<String> {
+    package.as_ref().and_then(|p| serde_json::to_string(p).ok())
+}
+
+/// Parse `jobs.package`; a corrupt value degrades to None with a log line so
+/// one bad row cannot fail every list_jobs call.
+fn package_from_column(raw: Option<String>) -> Option<OfflinePackage> {
+    let raw = raw?;
+    match serde_json::from_str::<OfflinePackage>(&raw) {
+        Ok(package) => Some(package),
+        Err(e) => {
+            tracing::warn!(target: "core", "db: jobs.package 解析失败，按无离线包处理: {e}");
+            None
+        }
+    }
 }
 
 pub struct Db {
@@ -212,6 +231,7 @@ impl Db {
             ("uploader", "TEXT"),
             ("output_path_exact", "BLOB"),
             ("batch_id", "TEXT"),
+            ("package", "TEXT"),
         ] {
             if !column_exists(&conn, "jobs", col)? {
                 conn.execute(&format!("ALTER TABLE jobs ADD COLUMN {col} {kind}"), [])?;
@@ -311,10 +331,10 @@ impl Db {
                 id, url, video_id, page_index, format_id, audio_format, title, uploader,
                 output_template, batch_id, platform,
                 status, progress, error, output_path, thumbnail_url, duration_secs, file_size,
-                created_at, updated_at
+                package, created_at, updated_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                COALESCE(?19, datetime('now')), COALESCE(?20, strftime('%Y-%m-%d %H:%M:%f', 'now'))
+                ?19, COALESCE(?20, datetime('now')), COALESCE(?21, strftime('%Y-%m-%d %H:%M:%f', 'now'))
             )",
             params![
                 job.id,
@@ -335,6 +355,7 @@ impl Db {
                 job.thumbnail_url,
                 job.duration_secs.map(|v| v as i64),
                 job.file_size.map(|v| v as i64),
+                package_to_column(&job.package),
                 job.created_at,
                 job.updated_at,
             ],
@@ -380,6 +401,7 @@ impl Db {
                 thumbnail_url = ?14,
                 duration_secs = ?15,
                 file_size = ?16,
+                package = ?17,
                 updated_at = strftime('%Y-%m-%d %H:%M:%f', 'now')
             WHERE id = ?1",
             params![
@@ -399,7 +421,21 @@ impl Db {
                 job.thumbnail_url,
                 job.duration_secs.map(|v| v as i64),
                 job.file_size.map(|v| v as i64),
+                package_to_column(&job.package),
             ],
+        )?;
+        if updated == 0 {
+            return Err(AppError::Message(MISSING_JOB_MESSAGE.into()));
+        }
+        Ok(())
+    }
+
+    /// Write just the offline package column: a backfill happens long after
+    /// the row finished and must not move its completion time (updated_at).
+    pub fn set_job_package(&self, id: &str, package: &Option<OfflinePackage>) -> AppResult<()> {
+        let updated = self.conn.execute(
+            "UPDATE jobs SET package = ?2 WHERE id = ?1",
+            params![id, package_to_column(package)],
         )?;
         if updated == 0 {
             return Err(AppError::Message(MISSING_JOB_MESSAGE.into()));
@@ -432,7 +468,7 @@ impl Db {
                 id, url, video_id, page_index, format_id, title, output_template,
                 status, progress, error, output_path, audio_format,
                 thumbnail_url, duration_secs, file_size, created_at, uploader,
-                batch_id, platform, updated_at
+                batch_id, platform, updated_at, package
             FROM jobs
             ORDER BY created_at DESC, id DESC",
         )?;
@@ -459,6 +495,7 @@ impl Db {
                 batch_id: row.get(17)?,
                 platform: row.get(18)?,
                 updated_at: row.get(19)?,
+                package: package_from_column(row.get(20)?),
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
@@ -477,7 +514,7 @@ impl Db {
                 id, url, video_id, page_index, format_id, title, output_template,
                 status, progress, error, output_path, audio_format,
                 thumbnail_url, duration_secs, file_size, created_at, uploader,
-                batch_id, platform, updated_at
+                batch_id, platform, updated_at, package
             FROM jobs
             WHERE id = ?1",
         )?;
@@ -505,6 +542,7 @@ impl Db {
                     batch_id: row.get(17)?,
                     platform: row.get(18)?,
                     updated_at: row.get(19)?,
+                    package: package_from_column(row.get(20)?),
                 })
             })
             .optional()?;
@@ -1614,6 +1652,7 @@ mod tests {
             batch_id: None,
             platform: "bilibili".into(),
             updated_at: None,
+            package: None,
         }
     }
 
@@ -1639,6 +1678,7 @@ mod tests {
             batch_id: None,
             platform: "bilibili".into(),
             updated_at: None,
+            package: None,
         }
     }
 

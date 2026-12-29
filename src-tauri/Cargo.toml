@@ -59,6 +59,8 @@ percent-encoding = "2.3.2"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["fmt", "env-filter", "time", "local-time"] }
 tauri-plugin-updater = "2.14.1"
+quick-xml = "0.42"
+flate2 = "1"
 
 [dev-dependencies]
 tempfile = "3.27.0"
