@@ -3,7 +3,7 @@
   "//": "SHA-256 pins for artifacts downloaded by fetch_sidecars.py. Update with --update-pins; see the script docstring.",
   "ffmpeg_snapshot": {
     "version": "9.1",
-    "btbn_tag": "autobuild-2026-12-25-12-42",
+    "btbn_tag": "autobuild-2027-01-01-12-40",
     "macos_build": "1795207104_9.1"
   },
   "deno_snapshot": {
@@ -16,10 +16,10 @@
     "deno-x86_64-pc-windows-msvc.zip@v2.9.10": "a450f28de01bcad49005eb4a1963883e871c19a0a1f642292882e5d079f3482d",
     "deno-x86_64-unknown-linux-gnu.zip@v2.9.10": "8ce63c0f2940d01c56d01c24669876398f2308ace98791f0648e882e09cb2b63",
     "ffmpeg-macos-arm64-1795207104_9.1.zip": "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1",
-    "ffmpeg-n9.1-60-g6e8d120833-linux64-gpl-9.1.tar.xz": "b75c5db7d7af78463d7cf2ef577006f4b63c537eab4ce92a0404e26e87445a41",
-    "ffmpeg-n9.1-60-g6e8d120833-linuxarm64-gpl-9.1.tar.xz": "39197f9bbf2170a367d9e244e1ec48504e211a700797fe04578b4e01b58309f5",
-    "ffmpeg-n9.1-60-g6e8d120833-win64-gpl-9.1.zip": "dfd6b08aa009a7d467909773db285e85d7574734591012a2e6d1356c3dabf29e",
-    "ffmpeg-n9.1-60-g6e8d120833-winarm64-gpl-9.1.zip": "302579ba574c5a6b1fe8aa88df4a981d1040b0543f4f30758c34ac5020a53453",
+    "ffmpeg-n9.1-71-g6642cd76fc-linux64-gpl-9.1.tar.xz": "a5f3c9e656a67604a86d818a5969d95eba7da92312153ad24996a2d3a5460755",
+    "ffmpeg-n9.1-71-g6642cd76fc-linuxarm64-gpl-9.1.tar.xz": "9111bb56460f7ef96c226d07f381fd8205f360c00f3cd9627540b5228ddacb19",
+    "ffmpeg-n9.1-71-g6642cd76fc-win64-gpl-9.1.zip": "bd92a2ce234acab5a4aad3fa49aac435b793b2885a710f5fadbf910b2a8088fb",
+    "ffmpeg-n9.1-71-g6642cd76fc-winarm64-gpl-9.1.zip": "7cc940c972e2334d052a596cc317f331e0fa1323a347d86f345bf914b5c9dc24",
     "yt-dlp.exe@2026.12.12": "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6",
     "yt-dlp_arm64.exe@2026.12.12": "3d672ebda85418e572033f6239c9f93f1c93b0db4f85460a84e62333e3e2a229",
     "yt-dlp_linux@2026.12.12": "57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a",
@@ -36,10 +36,10 @@
     },
     "ffmpeg": {
       "aarch64-apple-darwin": "bc18dd239c4e699e080f0d92d3707004a160da54e12f8d4946e4145080143d40",
-      "x86_64-unknown-linux-gnu": "641bd9fad2d9b7d30024eb5be1822411eff12a22b7e3aa2ade17d3f734914c74",
-      "aarch64-unknown-linux-gnu": "c336ad1df0f428e49d572a70c0bf5465fb5664540c5b74f11c557c1cf18fed81",
-      "x86_64-pc-windows-msvc": "c37b55c0dc57fdac971cb6ebf638963f38f8c64c398eb3130904d236d77a667b",
-      "aarch64-pc-windows-msvc": "96ad9656642ecb6d42740bfa27a6ab5d8b6baf11ba9066cee80c1042505f2a58"
+      "x86_64-unknown-linux-gnu": "211958604d4ecfee914f308cd20406f021fee0ee16a70d19fbd720309d81a91d",
+      "aarch64-unknown-linux-gnu": "a263e5353fbfc0313780486e88a305f7aa0c5e930aa8fa847bf11d97a0a5d297",
+      "x86_64-pc-windows-msvc": "f4b230fa669a329d737f63b23911c5784bc87bae92051c1966664af7dc0252de",
+      "aarch64-pc-windows-msvc": "dd935ed84c609deafb857afa1d63963042e089d06f8a0d49ce20f5345b0d0260"
     },
     "yt-dlp": {
       "aarch64-apple-darwin": "1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619",

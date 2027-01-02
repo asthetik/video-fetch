@@ -93,7 +93,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 YTDLP_DOWNLOAD_BASE = "https://github.com/yt-dlp/yt-dlp/releases/download"
-FFMPEG_BTBN_TAG = "autobuild-2026-12-25-12-42"
+FFMPEG_BTBN_TAG = "autobuild-2027-01-01-12-40"
 FFMPEG_BTBN_BASE = (
     "https://github.com/BtbN/FFmpeg-Builds/releases/download/" + FFMPEG_BTBN_TAG
 )
