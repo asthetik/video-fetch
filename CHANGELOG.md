@@ -2,11 +2,17 @@
 
 本项目的版本说明集中记录于此，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## 未发布
+## [0.5.1] - 2027-01-02
+
+### Changed
+
+- 依赖：随包 sidecar：yt-dlp 维持 2026.12.12；ffmpeg（Linux / Windows）升至 BtbN 9.1 快照 `n9.1-71-g6642cd76fc`（autobuild 2027-01-01-12-40），macOS 维持 martin-riedl `1795207104_9.1`；Deno 维持 v2.9.10。
+- 测试基建：侧包探测退出码映射测试改为直接对合成的 `ExitStatus` 断言，不再写完脚本立即 spawn，消除 Linux 上偶发的 `Text file busy`（ETXTBSY）失败。
 
 ### Fixed
 
 - 修复未登录解析 B 站视频时最高清晰度只有 480P 的问题：playurl 请求补齐网页端指纹参数（`dm_img_list` / `dm_img_str` / `dm_cover_img_str` / `dm_img_inter`），未登录时再附带 `try_look=1`（与 yt-dlp 一致），未登录也能解析出最高 1080P 的清晰度列表；解析缓存代际升级为 `*_g4`，修复前缓存的旧清晰度列表自动失效。
+- 依赖例行更新：前端 lucide-react 升至 1.98.0、motion 升至 15.1.0、@fontsource/jetbrains-mono 升至 6.0.3；后端 serde_json 升至 1.0.158、thiserror 升至 2.0.31、tokio 升至 1.55.1、async-trait 升至 0.1.96、reqwest 升至 0.13.6、tiny_http 升至 0.12.4，cargo 锁内依赖同步刷新（tower-http 升至 0.7.1、flate2 升至 1.2.0、quick-xml 升至 0.43.0、syn 升至 3.0.15、proc-macro2 升至 1.0.113、wry 升至 0.58.3、tao 升至 0.38.1、zbus 升至 5.19.3、wasm-bindgen 升至 0.2.132、web-sys 升至 0.3.109）。
 
 ## [0.5.0] - 2026-12-26
 
